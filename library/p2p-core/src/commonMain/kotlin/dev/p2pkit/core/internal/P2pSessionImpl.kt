@@ -284,7 +284,7 @@ internal class P2pSessionImpl(
             scope = scope,
             random = random,
             logger = logger,
-            monotonicClock = clock
+            monotonicClock = cleanupClock
         )
     }
     private val fileTransferDispatcher: FileTransferDispatcher get() = fileTransferDispatcherLazy.value

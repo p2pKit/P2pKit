@@ -64,8 +64,8 @@ internal class FrameReader(
                         inputOffset += frameSize
                         continue
                     }
-                    // Partial frame starting at inputOffset: size buffer once to exact frameSize.
-                    ensureCapacity(frameSize)
+                    // Partial frame starting at inputOffset: grow buffer only for received bytes
+                    // so declared future payload lengths never force upfront memory allocation.
                     val copied = appendFrom(bytes, inputOffset, bytes.size - inputOffset)
                     inputOffset += copied
                     break
@@ -87,7 +87,7 @@ internal class FrameReader(
                 val header = inspectHeader()
                 val frameSize = ProtocolConstants.HEADER_SIZE + header.payloadLength
                 if (buffered < frameSize) {
-                    ensureCapacity(frameSize)
+                    // Grow only for actual received bytes to avoid pre-allocating declared lengths.
                     val copied = appendFrom(
                         source = bytes,
                         sourceOffset = inputOffset,

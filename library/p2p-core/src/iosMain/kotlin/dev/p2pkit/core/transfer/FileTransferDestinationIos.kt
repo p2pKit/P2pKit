@@ -125,55 +125,59 @@ internal class IosDurableFileDestination(
         createdSink
     }
 
-    override suspend fun commit() = withLock {
-        when (state) {
-            IosDestinationState.COMMITTED -> return
-            IosDestinationState.ABORTED ->
-                throw IllegalStateException("Cannot commit an aborted destination")
-            IosDestinationState.NEW ->
-                throw IllegalStateException("Cannot commit destination before openSink()")
-            IosDestinationState.OPEN -> Unit
+    override suspend fun commit() {
+        withLock {
+            when (state) {
+                IosDestinationState.COMMITTED -> return@withLock
+                IosDestinationState.ABORTED ->
+                    throw IllegalStateException("Cannot commit an aborted destination")
+                IosDestinationState.NEW ->
+                    throw IllegalStateException("Cannot commit destination before openSink()")
+                IosDestinationState.OPEN -> Unit
+            }
+            val activeSink = checkNotNull(sink) { "Destination has no open staging sink" }
+            val temp = checkNotNull(stagingPath) { "Destination has no staging file" }
+            activeSink.syncAndClose()
+            sink = null
+            if (rename(temp, normalizedTarget) != 0) {
+                throw IOException("Failed to atomically publish $normalizedTarget (errno=$errno)")
+            }
+            stagingPath = null
+            state = IosDestinationState.COMMITTED
+            syncDirectory(parentDir)
         }
-        val activeSink = checkNotNull(sink) { "Destination has no open staging sink" }
-        val temp = checkNotNull(stagingPath) { "Destination has no staging file" }
-        activeSink.syncAndClose()
-        sink = null
-        if (rename(temp, normalizedTarget) != 0) {
-            throw IOException("Failed to atomically publish $normalizedTarget (errno=$errno)")
-        }
-        stagingPath = null
-        state = IosDestinationState.COMMITTED
-        syncDirectory(parentDir)
     }
 
-    override suspend fun abort(cause: P2pError.FileTransferFailed?) = withLock {
-        if (state == IosDestinationState.COMMITTED) return
-        state = IosDestinationState.ABORTED
-        var primaryFailure: Throwable? = null
-        val activeSink = sink
-        if (activeSink != null) {
-            try {
-                activeSink.close()
-                sink = null
-            } catch (error: Throwable) {
-                primaryFailure = error
-            }
-        }
-        val temp = stagingPath
-        if (temp != null) {
-            val unlinkResult = unlink(temp)
-            if (unlinkResult == 0 || errno == ENOENT) {
-                stagingPath = null
-            } else {
-                val unlinkError = IOException("Failed to delete staging file $temp (errno=$errno)")
-                if (primaryFailure != null) {
-                    primaryFailure.addSuppressed(unlinkError)
-                } else {
-                    primaryFailure = unlinkError
+    override suspend fun abort(cause: P2pError.FileTransferFailed?) {
+        withLock {
+            if (state == IosDestinationState.COMMITTED) return@withLock
+            state = IosDestinationState.ABORTED
+            var primaryFailure: Throwable? = null
+            val activeSink = sink
+            if (activeSink != null) {
+                try {
+                    activeSink.close()
+                    sink = null
+                } catch (error: Throwable) {
+                    primaryFailure = error
                 }
             }
+            val temp = stagingPath
+            if (temp != null) {
+                val unlinkResult = unlink(temp)
+                if (unlinkResult == 0 || errno == ENOENT) {
+                    stagingPath = null
+                } else {
+                    val unlinkError = IOException("Failed to delete staging file $temp (errno=$errno)")
+                    if (primaryFailure != null) {
+                        primaryFailure.addSuppressed(unlinkError)
+                    } else {
+                        primaryFailure = unlinkError
+                    }
+                }
+            }
+            primaryFailure?.let { throw it }
         }
-        primaryFailure?.let { throw it }
     }
 
     private inline fun <T> withLock(block: () -> T): T {

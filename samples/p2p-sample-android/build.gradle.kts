@@ -1,10 +1,6 @@
 import dev.p2pkit.build.ApplicationReleaseVersion
 import dev.p2pkit.build.GenerateSampleReleaseIdentityTask
 import dev.p2pkit.build.GitCommitValueSource
-import org.gradle.api.tasks.InputDirectory
-import org.gradle.api.tasks.Internal
-import org.gradle.api.tasks.PathSensitive
-import org.gradle.api.tasks.PathSensitivity
 import org.gradle.process.CommandLineArgumentProvider
 import java.time.Duration
 
@@ -129,17 +125,10 @@ tasks.withType<Test>().configureEach {
     val robolectricDir = prepareRobolectricSdk.map { it.destinationDir }
     val temporaryFiles = layout.buildDirectory.dir("host-test-tmp")
     jvmArgumentProviders.add(
-        object : CommandLineArgumentProvider {
-            @get:InputDirectory
-            @get:PathSensitive(PathSensitivity.RELATIVE)
-            val sdks = robolectricDir
-
-            @get:Internal
-            val tmpDir = temporaryFiles
-
-            override fun asArguments(): Iterable<String> = listOf(
-                "-Drobolectric.dependency.dir=${sdks.get().absolutePath}",
-                "-Djava.io.tmpdir=${tmpDir.get().asFile.absolutePath}",
+        CommandLineArgumentProvider {
+            listOf(
+                "-Drobolectric.dependency.dir=${robolectricDir.get().absolutePath}",
+                "-Djava.io.tmpdir=${temporaryFiles.get().asFile.absolutePath}",
             )
         }
     )
