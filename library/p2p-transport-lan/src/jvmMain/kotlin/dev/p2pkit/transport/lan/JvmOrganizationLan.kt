@@ -77,7 +77,8 @@ internal fun organizationJvmSelection(
 
 /** Unlike ordinary discovery, strict selection cannot discard an interface whose flags are unreadable. */
 private fun readStrictJvmLanInterfaces(): List<JvmLanInterfaceSnapshot>? = runCatching {
-    readWindowsIpSocketSnapshot()?.interfaces ?: strictJvmLanInterfaces(NetworkInterface.getNetworkInterfaces().toList())
+    readWindowsIpSocketSnapshot()?.interfaces
+        ?: strictJvmLanInterfaces(NetworkInterface.getNetworkInterfaces().toList())
 }.getOrNull()
 
 private fun strictJvmLanInterfaces(networks: List<NetworkInterface>): List<JvmLanInterfaceSnapshot> =

@@ -478,7 +478,9 @@ public class AndroidNetworkProvisioningManager internal constructor(
             // Bounded like the hotspot wait: the approval dialog can sit
             // unanswered indefinitely (AUDIT-2026-06 fix).
             withTimeoutOrNull(OS_CALLBACK_TIMEOUT_MS) { wifi.joinWifiNetwork(credentials) }
-                ?: JoinResult.Failed("join timed out after ${OS_CALLBACK_TIMEOUT_MS / 1000}s (no user approval / no matching network)")
+                ?: JoinResult.Failed(
+                    "join timed out after ${OS_CALLBACK_TIMEOUT_MS / 1000}s (no user approval / no matching network)"
+                )
         } catch (e: CancellationException) {
             if (isClosingOrClosed()) return@withLock closedJoinNetworkResult()
             commitIfOpen {

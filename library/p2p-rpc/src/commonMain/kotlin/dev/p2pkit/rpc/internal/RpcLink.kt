@@ -175,7 +175,8 @@ internal class SessionRpcLink(
                             // in the same short session gate that orders revocation and ticket start.
                             if (!item.beginAuthorized {
                                 clock.now() < item.expiresAt && session.state.value == ConnectionState.Connected &&
-                                    session.connectionInfo.value.generation == item.generation && isActive && !closed.value
+                                    session.connectionInfo.value.generation == item.generation &&
+                                    isActive && !closed.value
                             }) continue
                             val message = if (item.message.kind == WireKind.Invoke) item.message.copy(
                                 budgetMillis = minOf(item.message.budgetMillis.toLong(), item.expiresAt - clock.now())

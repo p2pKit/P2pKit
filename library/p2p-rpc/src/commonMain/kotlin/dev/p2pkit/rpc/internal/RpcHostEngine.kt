@@ -364,7 +364,8 @@ internal class RpcHostEngine(
                     val admit: () -> Boolean = admit@{
                         if (clock.now() >= firstDeadline) { deadlineExpired = true; return@admit false }
                         if (closed || !trusted(pin) || (activePerPeer[pin] ?: 0) >= limits.callsPerClient ||
-                            records.size >= limits.totalRecords || (recordsPerPeer[pin] ?: 0) >= limits.recordsPerClient ||
+                            records.size >= limits.totalRecords ||
+                            (recordsPerPeer[pin] ?: 0) >= limits.recordsPerClient ||
                             (running >= limits.runningCalls && pending.size >= limits.queuedCalls)
                         ) { rejected = true; return@admit false }
                         val resultBytes = RpcBodyCodec.encodingAllowance(procedure.resultLimit)
@@ -584,7 +585,8 @@ internal class RpcHostEngine(
             } catch (failure: Exception) {
                 terminal = response(record, WireKind.Failure, code = when {
                     record.executionBegan.value -> WireFailure.HandlerFailed.code
-                    failure is RpcFailure && failure.kind == RpcFailureKind.Unauthorized -> WireFailure.AccessRevoked.code
+                    failure is RpcFailure && failure.kind == RpcFailureKind.Unauthorized ->
+                        WireFailure.AccessRevoked.code
                     else -> WireFailure.InvalidPayload.code
                 })
             } catch (failure: Throwable) {

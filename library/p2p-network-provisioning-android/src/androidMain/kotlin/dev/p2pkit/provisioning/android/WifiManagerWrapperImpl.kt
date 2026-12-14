@@ -224,7 +224,9 @@ internal class WifiManagerWrapperImpl(
                             if (cont.isActive) {
                                 runCatching {
                                     cont.resume(
-                                        JoinResult.Failed("another provisioning manager owns the process network binding")
+                                        JoinResult.Failed(
+                                            "another provisioning manager owns the process network binding"
+                                        )
                                     )
                                 }
                             }
@@ -299,7 +301,9 @@ internal class WifiManagerWrapperImpl(
                         if (cont.isActive) {
                             runCatching {
                                 cont.resume(
-                                    JoinResult.Failed("network unavailable — user declined, SSID not found, or wrong passphrase")
+                                    JoinResult.Failed(
+                                        "network unavailable — user declined, SSID not found, or wrong passphrase"
+                                    )
                                 )
                             }
                         }
@@ -311,7 +315,9 @@ internal class WifiManagerWrapperImpl(
                         if (cont.isActive) {
                             runCatching {
                                 cont.resume(
-                                    JoinResult.Failed("network unavailable — user declined, SSID not found, or wrong passphrase")
+                                    JoinResult.Failed(
+                                        "network unavailable — user declined, SSID not found, or wrong passphrase"
+                                    )
                                 )
                             }
                         }

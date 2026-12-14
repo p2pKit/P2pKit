@@ -1505,13 +1505,19 @@ internal class P2pSessionImpl(
                             event.secureOffer
                         )
                         is ProtocolEvent.FileAccept -> fileTransferDispatcher.onFileAccept(event.transferId)
-                        is ProtocolEvent.FileReject -> fileTransferDispatcher.onFileReject(event.transferId, event.reason)
+                        is ProtocolEvent.FileReject -> fileTransferDispatcher.onFileReject(
+                            event.transferId,
+                            event.reason
+                        )
                         is ProtocolEvent.FileData -> fileTransferDispatcher.onFileData(event.frame)
                         is ProtocolEvent.FileDone -> fileTransferDispatcher.onFileDone(event.transferId)
                         is ProtocolEvent.FileFinish -> fileTransferDispatcher.onFileFinish(event.payload)
                         is ProtocolEvent.FileCommit -> fileTransferDispatcher.onFileCommit(event.payload)
                         is ProtocolEvent.FileResult -> fileTransferDispatcher.onFileResult(event.payload)
-                        is ProtocolEvent.FileCancel -> fileTransferDispatcher.onFileCancel(event.transferId, event.reason)
+                        is ProtocolEvent.FileCancel -> fileTransferDispatcher.onFileCancel(
+                            event.transferId,
+                            event.reason
+                        )
                     }
                 } catch (failure: Throwable) {
                     handleRouteFailure(failure, epoch, pongFailure = event is ProtocolEvent.Ping)

@@ -4,33 +4,44 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-violations=0
-
-while IFS= read -r file; do
-    if [[ ! -f "$ROOT/$file" ]]; then
-        continue
-    fi
-    if awk '
-        BEGIN { err = 0 }
-        /^import[[:space:]]+.*\.\*[[:space:]]*$/ {
-            printf "%s:%d: wildcard import is forbidden: %s\n", FILENAME, NR, $0 > "/dev/stderr"
-            err = 1
-        }
-        length($0) > 120 {
-            printf "%s:%d: line exceeds 120 characters (%d chars)\n", FILENAME, NR, length($0) > "/dev/stderr"
-            err = 1
-        }
-        END { exit err }
-    ' "$ROOT/$file"; then
-        :
-    else
-        violations=1
-    fi
-done < <(git -C "$ROOT" ls-files 'library/*/src/*Main/**/*.kt' | LC_ALL=C sort)
-
-if [[ "$violations" -ne 0 ]]; then
-    echo "FATAL: Kotlin style violations detected in library/ main sources" >&2
+if command -v python3 >/dev/null 2>&1; then
+    PYTHON_BIN="python3"
+elif command -v python >/dev/null 2>&1; then
+    PYTHON_BIN="python"
+else
+    echo "FATAL: python3 or python is required" >&2
     exit 1
 fi
 
-echo "RESULT: PASS — library/ main Kotlin sources satisfy 120-char line limit and no wildcard imports"
+"$PYTHON_BIN" - "$ROOT" <<'PY'
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+files = subprocess.check_output(
+    ["git", "-C", str(root), "ls-files", "library/*/src/*Main/**/*.kt"],
+    text=True,
+).splitlines()
+
+wildcard_re = re.compile(r"^import\s+.*\.\*\s*$")
+violations = []
+for rel in sorted(files):
+    path = root / rel
+    if not path.is_file():
+        continue
+    for idx, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if wildcard_re.match(line):
+            violations.append(f"{rel}:{idx}: wildcard import is forbidden: {line}")
+        if len(line) > 120:
+            violations.append(f"{rel}:{idx}: line exceeds 120 characters ({len(line)} chars)")
+
+if violations:
+    for item in violations:
+        print(item, file=sys.stderr)
+    print("FATAL: Kotlin style violations detected in library/ main sources", file=sys.stderr)
+    sys.exit(1)
+
+print("RESULT: PASS — library/ main Kotlin sources satisfy 120-char line limit and no wildcard imports")
+PY
