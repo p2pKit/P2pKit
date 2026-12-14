@@ -208,18 +208,22 @@ internal open class SocketRawConnection(
     }
 
     private suspend fun monitorWriteDeadlines() {
+        val selfJob = currentCoroutineContext()[Job]
         try {
             while (currentCoroutineContext().isActive && !socketClosed.get()) {
-                val deadline: Long
-                val generation: Long
-                synchronized(watchdogLock) {
+                var deadline = 0L
+                var generation = 0L
+                val hasWork = synchronized(watchdogLock) {
                     deadline = writeDeadlineNanos
                     generation = writeGeneration
                     if (deadline == 0L) {
-                        writeWatchdog = null
-                        return
+                        if (writeWatchdog === selfJob) writeWatchdog = null
+                        false
+                    } else {
+                        true
                     }
                 }
+                if (!hasWork) return
                 val remainingMillis = ((deadline - System.nanoTime() + 999_999L) / 1_000_000L).coerceAtLeast(1L)
                 delay(remainingMillis)
                 val shouldTimeout = synchronized(watchdogLock) {
@@ -238,7 +242,7 @@ internal open class SocketRawConnection(
             }
         } finally {
             synchronized(watchdogLock) {
-                if (writeWatchdog === currentCoroutineContext()[Job]) {
+                if (writeWatchdog === selfJob) {
                     writeWatchdog = null
                 }
             }

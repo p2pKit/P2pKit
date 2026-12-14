@@ -44,13 +44,13 @@ internal suspend fun restrictAppleLanParameters(
                 pending.exchange(null)
                 nw_path_monitor_cancel(monitor)
             }
-            pending.store { path ->
+            pending.store({ path ->
                 val result = p2pkit_nw_restrict_lan_parameters(
                     parameters, path, policy.interfaceName, policy.localAddress, port?.toString()
                 )
                 nw_path_monitor_cancel(monitor)
                 if (continuation.isActive) continuation.resume(result)
-            }
+            })
             continuation.invokeOnCancellation { cancelMonitor() }
             nw_path_monitor_set_queue(monitor, queue)
             nw_path_monitor_set_update_handler(monitor) { path ->
