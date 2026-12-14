@@ -35,7 +35,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Shared JVM/Android [RawConnection] implementation over [java.net.Socket].
+ * Shared JVM/Android `RawConnection` implementation over `java.net.Socket`.
  *
  * Connected production channels/native sockets suspend on a shared readiness backend. Short
  * nonblocking syscalls run on bounded workers, never on the readiness thread or UI dispatcher.
@@ -87,7 +87,7 @@ internal open class SocketRawConnection(
      * enclosing cancellation of the caller must not kill the watchdog while
      * the un-interruptible `out.write()` is still parked (the watchdog's
      * `socket.close()` is the only thing that can unblock it). And
-     * deliberately on [Dispatchers.Default], not the shared IO pool, so a
+     * deliberately on `Dispatchers.Default`, not the shared IO pool, so a
      * saturated IO pool cannot starve the very timeout that recovers it.
      * Cancelled in [close].
      */
