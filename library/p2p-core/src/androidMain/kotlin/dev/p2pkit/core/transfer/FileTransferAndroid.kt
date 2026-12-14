@@ -7,10 +7,16 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import dev.p2pkit.core.P2pSession
 import dev.p2pkit.core.internal.P2pSessionImpl
+import dev.p2pkit.core.internal.blockingFileReadDispatcher
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.io.Buffer
 import kotlinx.io.RawSource
 import kotlinx.io.asSource
-import kotlinx.coroutines.Dispatchers
 
 /**
  * Send a file identified by a content [Uri] (typically from the Storage Access
@@ -45,26 +51,7 @@ import kotlinx.coroutines.Dispatchers
 @Suppress("DEPRECATION")
 public suspend fun P2pSession.sendFile(context: Context, uri: Uri): P2pFileTransfer {
     val cr = context.contentResolver
-    val descriptor = cr.openAssetFileDescriptor(uri, "r")
-        ?: throw IllegalArgumentException("Cannot open URI for reading: $uri")
-    val (displayName, queriedSize, mimeType) = try {
-        queryUriMetadata(cr, uri)
-    } catch (e: Throwable) {
-        runCatching { descriptor.close() }
-        throw e
-    }
-    val resolvedSize = try {
-        resolveStableSize(uri, queriedSize, descriptor.length)
-    } catch (e: Throwable) {
-        runCatching { descriptor.close() }
-        throw e
-    }
-    val source = try {
-        AssetFileRawSource(descriptor, descriptor.createInputStream().asSource())
-    } catch (e: Throwable) {
-        runCatching { descriptor.close() }
-        throw e
-    }
+    val (displayName, queriedSize, mimeType, resolvedSize, source) = openUriSourceOffMain(cr, uri)
     if (this !is P2pSessionImpl || !usesAuthenticatedFileTransfer) {
         return try {
             sendFile(displayName, resolvedSize, mimeType, source)
@@ -96,6 +83,64 @@ public suspend fun P2pSession.sendFile(context: Context, uri: Uri): P2pFileTrans
         }
     }
     return sendFile(name = displayName, mimeType = mimeType, source = prepared)
+}
+
+private data class OpenedUriSource(
+    val displayName: String,
+    val queriedSize: Long?,
+    val mimeType: String?,
+    val resolvedSize: Long,
+    val source: RawSource
+)
+
+private suspend fun openUriSourceOffMain(cr: ContentResolver, uri: Uri): OpenedUriSource {
+    var openedResult: OpenedUriSource? = null
+    var openFailure: Throwable? = null
+    try {
+        withContext(blockingFileReadDispatcher() + NonCancellable) {
+            try {
+                openedResult = openUriSourceBlocking(cr, uri)
+            } catch (e: Throwable) {
+                openFailure = e
+            }
+        }
+    } catch (cancelled: CancellationException) {
+        openedResult?.let { runCatching { it.source.close() } }
+        throw cancelled
+    }
+    openFailure?.let { throw it }
+    val opened = checkNotNull(openedResult)
+    try {
+        currentCoroutineContext().ensureActive()
+    } catch (cancelled: CancellationException) {
+        runCatching { opened.source.close() }
+        throw cancelled
+    }
+    return opened
+}
+
+private fun openUriSourceBlocking(cr: ContentResolver, uri: Uri): OpenedUriSource {
+    val descriptor = cr.openAssetFileDescriptor(uri, "r")
+        ?: throw IllegalArgumentException("Cannot open URI for reading: $uri")
+    val (displayName, queriedSize, mimeType) = try {
+        queryUriMetadata(cr, uri)
+    } catch (e: Throwable) {
+        runCatching { descriptor.close() }
+        throw e
+    }
+    val resolvedSize = try {
+        resolveStableSize(uri, queriedSize, descriptor.length)
+    } catch (e: Throwable) {
+        runCatching { descriptor.close() }
+        throw e
+    }
+    val source = try {
+        AssetFileRawSource(descriptor, descriptor.createInputStream().asSource())
+    } catch (e: Throwable) {
+        runCatching { descriptor.close() }
+        throw e
+    }
+    return OpenedUriSource(displayName, queriedSize, mimeType, resolvedSize, source)
 }
 
 internal fun resolveStableSize(uri: Uri, queriedSize: Long?, descriptorSize: Long): Long {

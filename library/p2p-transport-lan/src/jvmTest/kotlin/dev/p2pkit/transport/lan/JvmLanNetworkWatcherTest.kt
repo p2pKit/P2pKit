@@ -1,6 +1,7 @@
 package dev.p2pkit.transport.lan
 
 import java.net.InetAddress
+import java.net.SocketException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -152,6 +153,40 @@ class JvmLanNetworkWatcherTest {
         watcher.start(boundTarget = wifi)
         runCurrent()
         assertTrue(watcher.isActive())
+        watcher.stop()
+    }
+
+    @Test
+    fun transientIoExceptionRetriesWithoutRetiringWatcher() = runTest {
+        val wifiA = target("wifiA", "192.168.10.2")
+        val wifiB = target("wifiB", "192.168.20.2")
+        val reads = AtomicInteger()
+        val changes = mutableListOf<Pair<JvmLanBindTarget?, JvmLanBindTarget?>>()
+        val watcher = JvmLanNetworkWatcher(
+            scope = this,
+            pollIntervalMillis = 100,
+            snapshotContext = Dispatchers.Unconfined,
+            currentTarget = {
+                when (reads.getAndIncrement()) {
+                    0 -> throw SocketException("transient interface switch")
+                    else -> wifiB
+                }
+            },
+            targetChanged = { previous, next, admit ->
+                if (admit()) changes += previous to next
+            }
+        )
+
+        watcher.start(boundTarget = wifiA)
+        runCurrent()
+        assertTrue(watcher.isActive(), "transient IOException must keep watcher alive")
+        assertEquals(wifiA, watcher.observedTarget())
+
+        advanceTimeBy(100)
+        runCurrent()
+        assertTrue(watcher.isActive())
+        assertEquals(wifiB, watcher.observedTarget())
+        assertEquals(listOf(wifiA to wifiB), changes)
         watcher.stop()
     }
 

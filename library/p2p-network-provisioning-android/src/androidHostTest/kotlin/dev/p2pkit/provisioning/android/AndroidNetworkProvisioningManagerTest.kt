@@ -591,12 +591,12 @@ class AndroidNetworkProvisioningManagerTest {
             assertIs<NetworkProvisioningError.HotspotStopped>(withTimeout(2_000) { failure.await() }.error)
             assertEquals(NetworkProvisioningState.JoiningNetwork, mgr.state.value)
             assertEquals(NetworkState.Unknown, mgr.networkState.value)
-            assertFalse(hotspot.isClosed, "cleanup is still serialized behind the OS join wait")
+            // Hotspot cleanup runs on hotspotLock without blocking behind the 60 s OS join wait.
+            withTimeout(2_000) { hotspot.firstCloseAttempt.await() }
+            assertTrue(hotspot.isClosed)
             release.complete(Unit)
             assertIs<JoinNetworkResult.Joined>(withTimeout(2_000) { join.await() })
-            withTimeout(2_000) { hotspot.firstCloseAttempt.await() }
-            // An already-active join is refused without publishing state. It
-            // also waits behind the callback's complete lifecycle transaction.
+            // An already-active join is refused without publishing state.
             assertIs<JoinNetworkResult.Failed>(mgr.joinLocalNetwork(testCreds))
             assertEquals(NetworkProvisioningState.JoinedNetwork, mgr.state.value)
             assertEquals(network, mgr.networkState.value)
@@ -633,13 +633,13 @@ class AndroidNetworkProvisioningManagerTest {
             assertIs<NetworkProvisioningError.JoinFailed>(withTimeout(2_000) { failure.await() }.error)
             assertEquals(NetworkProvisioningState.StartingLocalNetwork, mgr.state.value)
             assertEquals(NetworkState.Unknown, mgr.networkState.value)
-            assertFalse(joined.isClosed, "cleanup is still serialized behind the OS hotspot wait")
+            // Join cleanup runs on joinLock without blocking behind the 60 s OS hotspot wait.
+            withTimeout(2_000) { joined.firstCloseAttempt.await() }
+            assertTrue(joined.isClosed)
             release.complete(Unit)
             assertIs<LocalNetworkResult.Started>(withTimeout(2_000) { start.await() })
             val hosted = assertIs<NetworkState.LocalNetworkHosted>(mgr.networkState.value)
-            withTimeout(2_000) { joined.firstCloseAttempt.await() }
-            // Repeated start observes the existing reservation without a new
-            // publication, and settles the preceding callback transaction.
+            // Repeated start observes the existing reservation without a new publication.
             assertIs<LocalNetworkResult.Started>(mgr.startLocalNetwork())
             assertEquals(NetworkProvisioningState.LocalNetworkRunning, mgr.state.value)
             assertEquals(hosted, mgr.networkState.value)
@@ -729,6 +729,35 @@ class AndroidNetworkProvisioningManagerTest {
     }
 
     @Test
+    fun stopLocalNetworkCompletesImmediatelyWhileJoinAwaitsApproval() = runBlocking<Unit> {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val network = NetworkState.ConnectedToWifi(null, listOf("192.168.43.55"))
+        val wifi = FakeWifiManagerWrapper(
+            FakeWifiManagerWrapper.Behavior.StartAndJoin(
+                testCreds, listOf("192.168.43.1"), network,
+                joinEntered = entered, joinRelease = release
+            )
+        )
+        val mgr = AndroidNetworkProvisioningManager(ctx(), wifi)
+        try {
+            assertIs<LocalNetworkResult.Started>(mgr.startLocalNetwork())
+            val hotspot = assertNotNull(wifi.lastHandle)
+            val join = async { mgr.joinLocalNetwork(testCreds) }
+            withTimeout(2_000) { entered.await() }
+            withTimeout(2_000) { mgr.stopLocalNetwork() }
+            assertTrue(hotspot.isClosed, "stopLocalNetwork must not block behind a pending OS join wait")
+            assertEquals(NetworkProvisioningState.JoiningNetwork, mgr.state.value)
+            release.complete(Unit)
+            assertIs<JoinNetworkResult.Joined>(withTimeout(2_000) { join.await() })
+            assertEquals(NetworkProvisioningState.JoinedNetwork, mgr.state.value)
+        } finally {
+            release.complete(Unit)
+            mgr.close()
+        }
+    }
+
+    @Test
     fun shutdownOwnsTerminalHotspotCleanupWhileAnotherAcquisitionIsPending() = runBlocking<Unit> {
         for (cancelParent in listOf(false, true)) {
             val parent = Job()
@@ -738,6 +767,7 @@ class AndroidNetworkProvisioningManagerTest {
                 FakeWifiManagerWrapper.Behavior.StartAndJoin(
                     testCreds, listOf("192.168.43.1"),
                     NetworkState.ConnectedToWifi(null, listOf("192.168.43.55")),
+                    hotspotCloseFailures = 1,
                     joinEntered = entered, joinRelease = release
                 )
             )
@@ -745,19 +775,21 @@ class AndroidNetworkProvisioningManagerTest {
             try {
                 assertIs<LocalNetworkResult.Started>(mgr.startLocalNetwork())
                 val hotspot = assertNotNull(wifi.lastHandle)
-                val failure = async(start = CoroutineStart.UNDISPATCHED) {
-                    mgr.events.filterIsInstance<NetworkProvisioningEvent.Failed>().first()
+                val failures = async(start = CoroutineStart.UNDISPATCHED) {
+                    mgr.events.filterIsInstance<NetworkProvisioningEvent.Failed>().take(2).toList()
                 }
                 val join = async { mgr.joinLocalNetwork(testCreds) }
                 withTimeout(2_000) { entered.await() }
                 hotspot.simulateSystemStop("pending cleanup at shutdown")
-                assertIs<NetworkProvisioningError.HotspotStopped>(withTimeout(2_000) { failure.await() }.error)
+                val observed = withTimeout(2_000) { failures.await() }
+                assertIs<NetworkProvisioningError.HotspotStopped>(observed[0].error)
+                assertIs<NetworkProvisioningError.CleanupFailed>(observed[1].error)
                 assertFalse(hotspot.isClosed)
                 if (cancelParent) parent.cancelAndJoin() else mgr.close()
                 val result = assertIs<JoinNetworkResult.Failed>(withTimeout(2_000) { join.await() })
                 assertIs<NetworkProvisioningError.ManagerClosed>(result.error)
                 assertTrue(hotspot.isClosed)
-                assertEquals(1, hotspot.closeAttempts)
+                assertEquals(2, hotspot.closeAttempts)
                 assertNull(wifi.lastJoinHandle)
                 assertEquals(NetworkProvisioningState.Closed, mgr.state.value)
                 assertEquals(NetworkState.Unknown, mgr.networkState.value)

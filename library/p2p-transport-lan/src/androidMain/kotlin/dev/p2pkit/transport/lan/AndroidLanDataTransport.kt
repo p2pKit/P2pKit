@@ -15,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -83,8 +84,9 @@ internal class AndroidLanDataTransport(
     private val retainedSocketCleanup = mutableSetOf<Socket>()
     private val inboundAdmission = PerSourceAdmissionLimiter()
     private val io = AndroidLanIo(policy != null)
-    private val pathWatchdog = policy?.let {
-        SocketPathWatchdog(CoroutineScope(SupervisorJob() + io.setup)) {
+    private val pathWatchdogScope = policy?.let { CoroutineScope(SupervisorJob() + io.setup) }
+    private val pathWatchdog = pathWatchdogScope?.let { scope ->
+        SocketPathWatchdog(scope) {
             readAndroidSocketPathSnapshot(networkState)
         }
     }
@@ -592,8 +594,12 @@ internal class AndroidLanDataTransport(
 
     override suspend fun close(): Unit = startMutex.withLock {
         if (!closed) closed = true
-        stopLocked(preserveRestartPort = false)
-        networkState?.clear()
+        try {
+            stopLocked(preserveRestartPort = false)
+        } finally {
+            pathWatchdogScope?.cancel()
+            networkState?.clear()
+        }
     }
 
     private fun stopLocked(preserveRestartPort: Boolean) {

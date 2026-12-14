@@ -31,9 +31,13 @@ internal class DefaultP2pProtocol(
         sessionState: ProtocolSessionState
     ) {
         val limit = sessionState.restrictedApplicationBytes
-        if (limit != null && (message !is P2pMessage.Binary ||
-            message.sizeBytes > limit || message.metadata.isNotEmpty())
-        ) {
+        val restricted = limit != null || sessionProfile != null
+        if (restricted && message !is P2pMessage.Binary) {
+            throw P2pError.ProtocolError("Message is not permitted by the restricted profile")
+        }
+        if (limit != null && (message as P2pMessage.Binary).let {
+            it.sizeBytes > limit || it.metadata.isNotEmpty()
+        }) {
             throw P2pError.ProtocolError("Message is not permitted by the restricted profile")
         }
         val sendLease = sessionProfile?.payloadBudget?.reserveOrThrow(

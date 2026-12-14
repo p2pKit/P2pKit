@@ -110,14 +110,15 @@ internal class Reassembler(
                 "totalChunks ${frame.totalChunks} exceeds maximum ${ProtocolConstants.MAX_TOTAL_CHUNKS}"
             )
         }
-        if (frame.messageId !in pending &&
-            pending.size >= (if (sessionState?.restrictedApplicationBytes == null) {
-                ProtocolConstants.MAX_PENDING_REASSEMBLIES
-            } else 8)
-        ) {
+        val maxPending = if (sessionState?.restrictedApplicationBytes == null) {
+            ProtocolConstants.MAX_PENDING_REASSEMBLIES
+        } else {
+            8
+        }
+        if (frame.messageId !in pending && pending.size >= maxPending) {
             throw P2pError.ProtocolError(
                 "Too many concurrent partial messages (${pending.size}); " +
-                    "max ${ProtocolConstants.MAX_PENDING_REASSEMBLIES}"
+                    "max $maxPending"
             )
         }
 
@@ -190,7 +191,7 @@ internal class Reassembler(
             throw P2pError.ProtocolError(
                 "Aggregate pending reassembly bytes ($aggregate, after messageId=" +
                     "${frame.messageId}) exceed " +
-                    "MAX_TOTAL_PENDING_BYTES (${ProtocolConstants.MAX_TOTAL_PENDING_BYTES})"
+                    "MAX_TOTAL_PENDING_BYTES ($pendingMaximum)"
             )
         }
         payloadBudget?.reserveOrThrow(frame.payload.size.toLong() + 256)?.let(state.leases::add)

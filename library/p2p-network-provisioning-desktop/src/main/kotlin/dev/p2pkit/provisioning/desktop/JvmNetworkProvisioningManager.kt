@@ -18,6 +18,7 @@ import dev.p2pkit.core.provisioning.ProvisioningContext
 import dev.p2pkit.core.provisioning.WifiCredentials
 import java.net.Inet4Address
 import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.SocketException
 import java.util.Collections
@@ -74,7 +75,7 @@ public class JvmNetworkProvisioningManager private constructor(
     private val ctx: ProvisioningContext,
     pollIntervalMillisInput: Long,
     private val addressScanner: NetworkAddressScanner,
-    dispatcher: CoroutineDispatcher
+    private val dispatcher: CoroutineDispatcher
 ) : NetworkProvisioningManager {
 
     private val pollIntervalMillis: Long = pollIntervalMillisInput.also {
@@ -160,7 +161,7 @@ public class JvmNetworkProvisioningManager private constructor(
         runManagerOperation({ throw NetworkProvisioningError.ManagerClosed() }) {
             ensureOpen()
             val port = ctx.lanTcpPort() ?: return@runManagerOperation null
-            val ips = withContext(Dispatchers.IO) { addressScanner.scan() }
+            val ips = withContext(dispatcher) { addressScanner.scan() }
             ensureOpen()
             if (ips.isEmpty()) return@runManagerOperation null
             ManualConnectionInfo(
@@ -385,26 +386,40 @@ internal fun collectNonLoopbackAddresses(): List<String> {
             continue
         }
         for (addr in addresses) {
-            val host = addr.hostAddress ?: continue
-            when (addr) {
-                is Inet4Address -> candidates += NetworkAddressCandidate(
-                    hostAddress = host,
-                    interfaceActive = true,
-                    linkLocal = addr.isLinkLocalAddress,
-                    siteLocal = addr.isSiteLocalAddress
-                )
-                is Inet6Address -> if (!addr.isLinkLocalAddress) {
-                    candidates += NetworkAddressCandidate(
-                        hostAddress = host,
-                        interfaceActive = true,
-                        linkLocal = false,
-                        siteLocal = addr.isSiteLocalAddress
-                    )
-                }
-            }
+            toNetworkAddressCandidate(addr)?.let { candidates += it }
         }
     }
     return selectUsableNetworkAddresses(candidates)
+}
+
+internal fun toNetworkAddressCandidate(addr: InetAddress): NetworkAddressCandidate? {
+    if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isMulticastAddress) return null
+    val host = addr.hostAddress ?: return null
+    return when (addr) {
+        is Inet4Address -> NetworkAddressCandidate(
+            hostAddress = host,
+            interfaceActive = true,
+            linkLocal = addr.isLinkLocalAddress,
+            siteLocal = addr.isSiteLocalAddress
+        )
+        is Inet6Address -> {
+            if (addr.isLinkLocalAddress || addr.isSiteLocalAddress) return null
+            val cleanHost = host.substringBefore('%')
+            if (cleanHost.isBlank()) return null
+            NetworkAddressCandidate(
+                hostAddress = cleanHost,
+                interfaceActive = true,
+                linkLocal = false,
+                siteLocal = isIpv6UniqueLocal(addr)
+            )
+        }
+        else -> null
+    }
+}
+
+private fun isIpv6UniqueLocal(addr: Inet6Address): Boolean {
+    val bytes = addr.address
+    return bytes.size == 16 && (bytes[0].toInt() and 0xFE) == 0xFC
 }
 
 internal data class NetworkAddressCandidate(

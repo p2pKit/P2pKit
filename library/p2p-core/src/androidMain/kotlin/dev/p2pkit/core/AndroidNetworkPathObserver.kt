@@ -107,7 +107,7 @@ public class AndroidNetworkPathObserver internal constructor(
         }
         try {
             monitor.register(listener)
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             synchronized(callbackStateLock) {
                 callbackState.detach(generation)?.let { _status.value = it }
             }
@@ -120,7 +120,7 @@ public class AndroidNetworkPathObserver internal constructor(
             ?: return@withLock
         try {
             monitor.unregister()
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             // Keep ownership and the live generation so a later close retries
             // the exact registration instead of leaking it and attaching a
             // second callback on restart.
@@ -159,6 +159,8 @@ private class ConnectivityManagerNetworkPathMonitor(context: Context) : AndroidN
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+            // Match local-only Wi-Fi/hotspots without upstream internet (e.g. LOHS).
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
         connectivity.registerNetworkCallback(request, cb)
         callback = cb

@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -86,8 +87,9 @@ internal class JvmLanDataTransport(
     private val retainedSocketCleanup = mutableSetOf<Socket>()
     private val inboundAdmission = PerSourceAdmissionLimiter()
     private val io = JvmLanIo(policy != null)
-    private val pathWatchdog = policy?.let {
-        SocketPathWatchdog(CoroutineScope(SupervisorJob() + io.setup)) {
+    private val pathWatchdogScope = policy?.let { CoroutineScope(SupervisorJob() + io.setup) }
+    private val pathWatchdog = pathWatchdogScope?.let { scope ->
+        SocketPathWatchdog(scope) {
             if (macBinding == null) readJvmLanSocketSnapshot() else macBinding.pathSnapshot()
         }
     }
@@ -552,7 +554,11 @@ internal class JvmLanDataTransport(
 
     override suspend fun close(): Unit = startMutex.withLock {
         if (!closed) closed = true
-        stopLocked(preserveRestartPort = false)
+        try {
+            stopLocked(preserveRestartPort = false)
+        } finally {
+            pathWatchdogScope?.cancel()
+        }
     }
 
     private fun stopLocked(preserveRestartPort: Boolean) {

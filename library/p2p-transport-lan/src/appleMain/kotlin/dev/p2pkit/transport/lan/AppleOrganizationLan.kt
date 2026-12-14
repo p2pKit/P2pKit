@@ -15,10 +15,14 @@ import platform.Network.nw_path_monitor_create
 import platform.Network.nw_path_monitor_set_queue
 import platform.Network.nw_path_monitor_set_update_handler
 import platform.Network.nw_path_monitor_start
+import platform.Network.nw_path_t
 import platform.darwin.dispatch_queue_t
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.resume
 
 /** A bounded native path snapshot supplies the actual interface object required by Network.framework. */
+@OptIn(ExperimentalAtomicApi::class)
 internal suspend fun restrictAppleLanParameters(
     parameters: nw_parameters_t,
     policy: OrganizationLan,
@@ -33,28 +37,26 @@ internal suspend fun restrictAppleLanParameters(
                 continuation.resume(false)
                 return@suspendCancellableCoroutine
             }
-            val settled = kotlin.concurrent.AtomicInt(0)
-            fun stop() {
-                // The native update handler is nonnull, unlike listener/browser callbacks.
-                // Retire its captured state with a noncapturing replacement before cancellation.
-                nw_path_monitor_set_update_handler(monitor) { _ -> }
+            // Capture continuation/policy through an atomic slot cleared on settle or cancel
+            // instead of mutating nw_path_monitor_set_update_handler after start/across threads.
+            val pending = AtomicReference<((nw_path_t) -> Unit)?>(null)
+            fun cancelMonitor() {
+                pending.exchange(null)
                 nw_path_monitor_cancel(monitor)
             }
-            continuation.invokeOnCancellation {
-                settled.compareAndSet(0, 1)
-                stop()
+            pending.store { path ->
+                val result = p2pkit_nw_restrict_lan_parameters(
+                    parameters, path, policy.interfaceName, policy.localAddress, port?.toString()
+                )
+                nw_path_monitor_cancel(monitor)
+                if (continuation.isActive) continuation.resume(result)
             }
+            continuation.invokeOnCancellation { cancelMonitor() }
             nw_path_monitor_set_queue(monitor, queue)
             nw_path_monitor_set_update_handler(monitor) { path ->
-                if (settled.compareAndSet(0, 1)) {
-                    val result = p2pkit_nw_restrict_lan_parameters(
-                        parameters, path, policy.interfaceName, policy.localAddress, port?.toString()
-                    )
-                    stop()
-                    if (continuation.isActive) continuation.resume(result)
-                }
+                pending.exchange(null)?.invoke(path)
             }
-            if (settled.value == 0) nw_path_monitor_start(monitor) else stop()
+            if (pending.load() != null) nw_path_monitor_start(monitor) else nw_path_monitor_cancel(monitor)
         }
     }
     if (allowed != true) throw P2pError.ConnectionFailed("Selected organization LAN path cannot be verified")

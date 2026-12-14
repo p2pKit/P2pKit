@@ -47,16 +47,29 @@ internal class PendingNativeRequest {
 
     private val lock = Any()
     private var owner: Token? = null
+    private var abandoned: Boolean = false
 
     fun tryBegin(): Token? = synchronized(lock) {
-        if (owner != null) null else Token().also { owner = it }
+        if (owner != null) null else Token().also {
+            owner = it
+            abandoned = false
+        }
+    }
+
+    fun markAbandoned(token: Token) = synchronized(lock) {
+        if (owner === token) abandoned = true
     }
 
     fun complete(token: Token) = synchronized(lock) {
-        if (owner === token) owner = null
+        if (owner === token) {
+            owner = null
+            abandoned = false
+        }
     }
 
     fun isPending(): Boolean = synchronized(lock) { owner != null }
+
+    fun isAbandoned(): Boolean = synchronized(lock) { owner != null && abandoned }
 }
 
 /**

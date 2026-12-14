@@ -99,6 +99,37 @@ class AndroidDurableFileDestinationAndroidHostTest {
     }
 
     @Test
+    fun tempPrefixPreservesUtf16SurrogateBoundaryAndAtomicStagingRetriesEexist() = runBlocking {
+        val emojiAtBoundary = "${"a".repeat(47)}\uD83D\uDE00.bin"
+        val prefix = tempPrefix(emojiAtBoundary)
+        assertEquals(".p2pkit-${"a".repeat(47)}.", prefix)
+        assertFalse(prefix.any { it.isHighSurrogate() || it.isLowSurrogate() })
+
+        withTempDirectory("p2pkit-android-atomic-open-") { directory ->
+            var attempts = 0
+            val modes = mutableListOf<Int>()
+            val existingError = IOException("EEXIST")
+            val (staging, stream) = createAndOpenAndroidStagingFile(
+                stagingParent = directory,
+                targetName = "received.bin",
+                openExclusive = { path, _, mode ->
+                    attempts += 1
+                    modes += mode
+                    if (attempts == 1) throw existingError
+                    assertTrue(File(path).createNewFile())
+                    FileDescriptor()
+                },
+                wrapDescriptor = { FileOutputStream(File(directory, "wrapped-$attempts.part"), false) },
+                isAlreadyExists = { it === existingError }
+            )
+            stream.close()
+            assertEquals(2, attempts)
+            assertEquals(listOf(0x180, 0x180), modes)
+            assertTrue(staging.name.startsWith(".p2pkit-received.bin.") && staging.name.endsWith(".part"))
+        }
+    }
+
+    @Test
     fun stagingPermissionsAreAppliedBeforeOpeningPayloadStream() = runBlocking {
         withTempDirectory("p2pkit-android-permissions-") { directory ->
             val target = File(directory, "received.bin")

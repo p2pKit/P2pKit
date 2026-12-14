@@ -275,7 +275,13 @@ private enum class DestinationState {
  */
 private const val MAX_TEMP_PREFIX_NAME_CHARS: Int = 48
 
-private fun tempPrefix(targetName: String): String = ".p2pkit-${targetName.take(MAX_TEMP_PREFIX_NAME_CHARS)}."
+internal fun tempPrefix(targetName: String): String {
+    var end = minOf(targetName.length, MAX_TEMP_PREFIX_NAME_CHARS)
+    if (end > 0 && targetName[end - 1].isHighSurrogate()) {
+        end -= 1
+    }
+    return ".p2pkit-${targetName.substring(0, end)}."
+}
 
 private data class AbortFailure(val resource: String, val cause: Throwable)
 

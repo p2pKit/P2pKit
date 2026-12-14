@@ -96,7 +96,8 @@ public class AndroidNetworkProvisioningManager internal constructor(
     )
     override val events: Flow<NetworkProvisioningEvent> = _events.asSharedFlow()
 
-    private val lifecycleLock = Mutex()
+    private val hotspotLock = Mutex()
+    private val joinLock = Mutex()
     private val closeLock = Mutex()
     private val closeAttemptLock = Any()
     private val handleLock = Any()
@@ -108,7 +109,7 @@ public class AndroidNetworkProvisioningManager internal constructor(
     private var stateOwner: Any? = null
     private var networkStateOwner: Any? = null
     // Unlike the resource/kind owners above, this identifies one API call.
-    // A caller cancelled before acquiring lifecycleLock owns no publication.
+    // A caller cancelled before acquiring its operation lock owns no publication.
     private var acquisitionStateOwner: Any? = null
     @kotlin.concurrent.Volatile
     private var handle: HotspotHandle? = null
@@ -154,7 +155,7 @@ public class AndroidNetworkProvisioningManager internal constructor(
     private suspend fun startLocalNetworkTransaction(
         config: LocalNetworkConfig,
         operationOwner: Any
-    ): LocalNetworkResult = lifecycleLock.withLock {
+    ): LocalNetworkResult = hotspotLock.withLock {
         if (isClosingOrClosed()) return@withLock closedLocalNetworkResult()
         if (config.preferredSsidPrefix != null) {
             ctx.logger.debug(
@@ -210,14 +211,20 @@ public class AndroidNetworkProvisioningManager internal constructor(
         }
 
         // Bounded: the OS callback can simply never arrive on some OEMs;
-        // an unbounded suspend here held lifecycleLock forever, wedging
-        // every other provisioning API (AUDIT-2026-06 fix).
+        // an unbounded suspend here held hotspotLock forever, wedging
+        // every other hotspot API (AUDIT-2026-06 fix).
         val startResult = try {
             withTimeoutOrNull(OS_CALLBACK_TIMEOUT_MS) { wifi.startLocalOnlyHotspot() }
                 ?: HotspotStartResult.Failed(reasonCode = -1)
         } catch (e: CancellationException) {
             if (isClosingOrClosed()) return@withLock closedLocalNetworkResult()
-            commitStateIfOpen(hotspotOperation) { _state.value = NetworkProvisioningState.Idle }
+            commitIfOpen {
+                if (acquisitionStateOwner === operationOwner) {
+                    _state.value = NetworkProvisioningState.Idle
+                    stateOwner = null
+                    acquisitionStateOwner = null
+                }
+            }
             throw e
         } catch (e: Throwable) {
             val mapped = mapStartException(e)
@@ -342,7 +349,7 @@ public class AndroidNetworkProvisioningManager internal constructor(
      * called (decision #8c, 2026-07-04).
      */
     override suspend fun stopLocalNetwork(): Unit = runManagerOperation({}) {
-        lifecycleLock.withLock {
+        hotspotLock.withLock {
             val owned = synchronized(handleLock) {
                 if (isClosingOrClosed()) return@withLock
                 val resources = identityDistinct(
@@ -410,7 +417,7 @@ public class AndroidNetworkProvisioningManager internal constructor(
     private suspend fun joinLocalNetworkTransaction(
         credentials: WifiCredentials,
         operationOwner: Any
-    ): JoinNetworkResult = lifecycleLock.withLock {
+    ): JoinNetworkResult = joinLock.withLock {
         if (isClosingOrClosed()) return@withLock closedJoinNetworkResult()
         if (!wifi.isSpecifierJoinSupported) {
             return@withLock JoinNetworkResult.Unsupported(
@@ -420,7 +427,7 @@ public class AndroidNetworkProvisioningManager internal constructor(
         if (joinHandle != null) {
             // AUDIT-2026-07 (PRM-16, decision #8c): joinHandle is only
             // ever non-null after a join has *completed successfully* and
-            // is still active (an in-flight join holds lifecycleLock, so
+            // is still active (an in-flight join holds joinLock, so
             // concurrent callers wait rather than reach this branch) —
             // word the refusal for that state, not "in progress".
             return@withLock JoinNetworkResult.Failed(
@@ -436,7 +443,7 @@ public class AndroidNetworkProvisioningManager internal constructor(
             commitStateIfOpen(joinOperation) { _state.value = NetworkProvisioningState.Failed(error) }
             return@withLock JoinNetworkResult.Failed(error)
         }
-        retryWrapperOwnedCleanup("joining a network")?.let { error ->
+        retryWrapperOwnedCleanup("joining a network", wifi::closePendingJoinResources)?.let { error ->
             commitStateIfOpen(joinOperation) {
                 _state.value = NetworkProvisioningState.Failed(error)
                 _events.tryEmit(NetworkProvisioningEvent.Failed(error))
@@ -470,7 +477,13 @@ public class AndroidNetworkProvisioningManager internal constructor(
                 ?: JoinResult.Failed("join timed out after ${OS_CALLBACK_TIMEOUT_MS / 1000}s (no user approval / no matching network)")
         } catch (e: CancellationException) {
             if (isClosingOrClosed()) return@withLock closedJoinNetworkResult()
-            commitStateIfOpen(joinOperation) { _state.value = NetworkProvisioningState.Idle }
+            commitIfOpen {
+                if (acquisitionStateOwner === operationOwner) {
+                    _state.value = NetworkProvisioningState.Idle
+                    stateOwner = null
+                    acquisitionStateOwner = null
+                }
+            }
             throw e
         } catch (e: Throwable) {
             val mapped = mapStartException(e)
@@ -550,7 +563,7 @@ public class AndroidNetworkProvisioningManager internal constructor(
             retainedJoinCleanup += firing
             publishResourceFailure(firing, NetworkProvisioningError.JoinFailed("join released: $reason"))
         }
-        lifecycleLock.withLock {
+        joinLock.withLock {
             val claimed = synchronized(handleLock) { retainedJoinCleanup.removeAll { it === firing } }
             if (!claimed) return@withLock
             // close() clears the process binding and unregisters its callback.
@@ -743,7 +756,7 @@ public class AndroidNetworkProvisioningManager internal constructor(
             retainedHotspotCleanup += firing
             publishResourceFailure(firing, NetworkProvisioningError.HotspotStopped(reason.source))
         }
-        lifecycleLock.withLock {
+        hotspotLock.withLock {
             val claimed = synchronized(handleLock) { retainedHotspotCleanup.removeAll { it === firing } }
             if (!claimed) return@withLock
             closeHotspotOrRetain(firing, "system hotspot stop")?.let { failure ->
@@ -907,8 +920,11 @@ public class AndroidNetworkProvisioningManager internal constructor(
         return failures
     }
 
-    private fun retryWrapperOwnedCleanup(context: String): NetworkProvisioningError.CleanupFailed? {
-        val failures = runCatching { wifi.closePendingResources() }
+    private fun retryWrapperOwnedCleanup(
+        context: String,
+        cleanup: () -> List<Throwable> = wifi::closePendingResources
+    ): NetworkProvisioningError.CleanupFailed? {
+        val failures = runCatching(cleanup)
             .getOrElse { listOf(it) }
         if (failures.isEmpty()) return null
         failures.forEach { failure ->

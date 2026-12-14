@@ -162,6 +162,7 @@ internal class WifiManagerWrapperImpl(
                 throw failure
             }
             cont.invokeOnCancellation {
+                hotspotRequest.markAbandoned(requestToken)
                 handleHolder.cancelAndTake()?.let(::closeOrRetain)
             }
         }
@@ -371,6 +372,17 @@ internal class WifiManagerWrapperImpl(
     override fun closePendingResources(): List<Throwable> = buildList {
         addAll(pendingCleanup.retryAll())
         if (hotspotRequest.isPending()) {
+            add(
+                IllegalStateException(
+                    "LocalOnlyHotspot request is still awaiting its terminal OS callback"
+                )
+            )
+        }
+    }
+
+    override fun closePendingJoinResources(): List<Throwable> = buildList {
+        addAll(pendingCleanup.retryAll())
+        if (hotspotRequest.isAbandoned()) {
             add(
                 IllegalStateException(
                     "LocalOnlyHotspot request is still awaiting its terminal OS callback"

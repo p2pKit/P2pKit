@@ -194,6 +194,18 @@ class MacBonjourTest {
         assertEquals(api.created.get(), api.closed.size.toLong())
     }
 
+    @Test fun browserIgnoresExcessPeersAtCapacityWithoutCrashing() {
+        val api = Fake(); val root = MacBonjourRef(api, 7); root.open(1, 2)
+        val queue = api.events.values.single()
+        repeat(MAX_TRACKED_LAN_PEERS + 5) { idx -> queue.add(frame(1, name = "peer-$idx")) }
+        val changes = mutableListOf<Pair<String, MacBonjourEvent?>>()
+        val browser = MacBonjourBrowser(registration, policy, 7, api, { name, event -> changes += name to event })
+        var iterations = 0
+        browser.run(root, { iterations++ < 25 }, {})
+        browser.verifyClosed(); root.close()
+        assertEquals(api.created.get(), api.closed.size.toLong())
+    }
+
     @Test fun repeatedCallbackFailureBackoffIsBoundedAndDoesNotResetAtEverySuccessfulOpen() {
         var time = 0L
         val backoff = MacBonjourFailureBackoff { time }

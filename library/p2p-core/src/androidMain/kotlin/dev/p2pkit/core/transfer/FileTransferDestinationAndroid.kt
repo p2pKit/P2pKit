@@ -1,5 +1,6 @@
 package dev.p2pkit.core.transfer
 
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import dev.p2pkit.core.P2pError
@@ -7,6 +8,7 @@ import java.io.File
 import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.SecureRandom
 import kotlinx.io.RawSink
 import kotlinx.io.asSink
 
@@ -74,8 +76,8 @@ internal class AndroidDurableFileDestination(
     private val deleteTemp: (File) -> Boolean = { it.delete() },
     private val usableSpace: (File) -> Long = { it.usableSpace },
     private val minimumFreeSpaceBytes: Long = DEFAULT_DURABLE_DESTINATION_MINIMUM_FREE_SPACE_BYTES,
-    private val openStream: (File) -> FileOutputStream = { FileOutputStream(it, false) },
-    private val chmod: (String, Int) -> Unit = Os::chmod,
+    private val openStream: (File) -> FileOutputStream = DEFAULT_ANDROID_OPEN_STREAM,
+    private val chmod: (String, Int) -> Unit = DEFAULT_ANDROID_CHMOD,
     private val rename: (String, String) -> Unit = Os::rename,
     private val openDirectory: (String) -> FileDescriptor = { Os.open(it, OsConstants.O_RDONLY, 0) },
     private val fsyncDirectory: (FileDescriptor) -> Unit = Os::fsync,
@@ -83,13 +85,16 @@ internal class AndroidDurableFileDestination(
     stagingDirectory: File? = null,
     private val sameFileSystem: (File, File) -> Boolean = { first, second ->
         Os.stat(first.absolutePath).st_dev == Os.stat(second.absolutePath).st_dev
-    }
+    },
+    private val isUnlinkedDirectory: (File) -> Boolean = ::isAndroidUnlinkedDirectory,
+    private val createStagingAtomically: ((File, String) -> Pair<File, FileOutputStream>)? = null
 ) : FileTransferDestination, StorageCapacityCheckingFileTransferDestination {
     private val target = target.absoluteFile
     private val parent = checkNotNull(this.target.parentFile) { "Target must have a parent directory" }
         .also { require(it.isDirectory) { "Target parent is not a directory: ${it.absolutePath}" } }
     private val stagingParent = stagingDirectory?.absoluteFile?.also {
         require(it.isDirectory && it.canonicalFile == it) { "Staging must be a non-symlink directory" }
+        requireAndroidUnlinkedDirectoryPath(it, isUnlinkedDirectory)
         require(sameFileSystem(parent, it)) { "Staging and target must use the same filesystem" }
     } ?: parent
 
@@ -119,10 +124,23 @@ internal class AndroidDurableFileDestination(
     override fun openSink(): RawSink = synchronized(this) {
         check(state == DestinationState.NEW) { "Destination was already opened or terminal" }
         try {
-            val staging = File.createTempFile(tempPrefix(target.name), ".part", stagingParent)
-            temp = staging
-            chmod(staging.absolutePath, 0x180) // 0600: owner read/write, no group/other access.
-            val opened = openStream(staging)
+            val atomicCreator = createStagingAtomically ?: if (
+                chmod === DEFAULT_ANDROID_CHMOD && openStream === DEFAULT_ANDROID_OPEN_STREAM
+            ) {
+                ::createAndOpenAndroidStagingFile
+            } else {
+                null
+            }
+            val opened = if (atomicCreator != null) {
+                val (staging, fileStream) = atomicCreator(stagingParent, target.name)
+                temp = staging
+                fileStream
+            } else {
+                val staging = File.createTempFile(tempPrefix(target.name), ".part", stagingParent)
+                temp = staging
+                chmod(staging.absolutePath, STAGING_FILE_MODE)
+                openStream(staging)
+            }
             stream = opened
             opened.asSink().also {
                 sink = it
@@ -250,7 +268,81 @@ private enum class DestinationState {
  */
 private const val MAX_TEMP_PREFIX_NAME_CHARS: Int = 48
 
-private fun tempPrefix(targetName: String): String = ".p2pkit-${targetName.take(MAX_TEMP_PREFIX_NAME_CHARS)}."
+internal fun tempPrefix(targetName: String): String {
+    var end = minOf(targetName.length, MAX_TEMP_PREFIX_NAME_CHARS)
+    if (end > 0 && targetName[end - 1].isHighSurrogate()) {
+        end -= 1
+    }
+    return ".p2pkit-${targetName.substring(0, end)}."
+}
+
+private const val STAGING_FILE_MODE: Int = 0x180 // 0600: owner read/write only.
+private const val MAX_STAGING_OPEN_ATTEMPTS: Int = 16
+private val ANDROID_STAGING_RANDOM: SecureRandom = SecureRandom()
+private val DEFAULT_ANDROID_OPEN_STREAM: (File) -> FileOutputStream = { FileOutputStream(it, false) }
+private val DEFAULT_ANDROID_CHMOD: (String, Int) -> Unit = Os::chmod
+
+private fun isAndroidUnlinkedDirectory(component: File): Boolean {
+    val stat = Os.lstat(component.path)
+    return OsConstants.S_ISDIR(stat.st_mode) && !OsConstants.S_ISLNK(stat.st_mode)
+}
+
+internal fun requireAndroidUnlinkedDirectoryPath(
+    directory: File,
+    isUnlinkedDirectory: (File) -> Boolean
+) {
+    var component: File? = directory
+    while (component != null) {
+        require(isUnlinkedDirectory(component)) { "Staging must be a non-symlink directory" }
+        component = component.parentFile
+    }
+}
+
+internal fun createAndOpenAndroidStagingFile(
+    stagingParent: File,
+    targetName: String,
+    openExclusive: (String, Int, Int) -> FileDescriptor = Os::open,
+    closeDescriptor: (FileDescriptor) -> Unit = Os::close,
+    wrapDescriptor: (FileDescriptor) -> FileOutputStream = { FileOutputStream(it) },
+    nextRandomToken: () -> String = ::randomStagingHexToken,
+    isAlreadyExists: (Throwable) -> Boolean = { it is ErrnoException && it.errno == OsConstants.EEXIST }
+): Pair<File, FileOutputStream> {
+    val prefix = tempPrefix(targetName)
+    val flags = OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_NOFOLLOW
+    repeat(MAX_STAGING_OPEN_ATTEMPTS) {
+        val candidate = File(stagingParent, "$prefix${nextRandomToken()}.part")
+        val fd = try {
+            openExclusive(candidate.absolutePath, flags, STAGING_FILE_MODE)
+        } catch (error: Throwable) {
+            if (isAlreadyExists(error)) return@repeat
+            throw error
+        }
+        val opened = try {
+            wrapDescriptor(fd)
+        } catch (failure: Throwable) {
+            runCatching { closeDescriptor(fd) }.exceptionOrNull()?.let { closeFailure ->
+                if (closeFailure !== failure) failure.addSuppressed(closeFailure)
+            }
+            runCatching { candidate.delete() }
+            throw failure
+        }
+        return candidate to opened
+    }
+    throw IOException("Failed to create unique staging file in ${stagingParent.absolutePath}")
+}
+
+private fun randomStagingHexToken(): String {
+    val bytes = ByteArray(16)
+    ANDROID_STAGING_RANDOM.nextBytes(bytes)
+    val chars = CharArray(bytes.size * 2)
+    val hex = "0123456789abcdef"
+    for (index in bytes.indices) {
+        val value = bytes[index].toInt() and 0xFF
+        chars[index * 2] = hex[value ushr 4]
+        chars[index * 2 + 1] = hex[value and 0x0F]
+    }
+    return chars.concatToString()
+}
 
 private data class AbortFailure(val resource: String, val cause: Throwable)
 

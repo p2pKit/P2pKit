@@ -23,6 +23,7 @@ import dev.p2pkit.core.provisioning.ProvisioningContext
 import dev.p2pkit.core.provisioning.WifiCredentials
 import dev.p2pkit.core.provisioning.WifiPassword
 import dev.p2pkit.core.provisioning.WifiSecurityType
+import java.net.InetAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -518,6 +519,53 @@ class JvmNetworkProvisioningManagerTest {
                 )
             )
         )
+    }
+
+    @Test
+    fun inetAddressFilteringRejectsLoopbackWildcardMulticastDeprecatedIpv6AndRanksUla() {
+        val raw = listOf(
+            InetAddress.getByName("127.0.0.1"),
+            InetAddress.getByName("0.0.0.0"),
+            InetAddress.getByName("224.0.0.1"),
+            InetAddress.getByName("169.254.1.5"),
+            InetAddress.getByName("::1"),
+            InetAddress.getByName("::"),
+            InetAddress.getByName("ff02::1"),
+            InetAddress.getByName("fe80::1"),
+            InetAddress.getByName("fec0::1"),
+            InetAddress.getByName("2001:db8::9"),
+            InetAddress.getByName("fd12:3456:789a::1"),
+            InetAddress.getByName("192.168.10.5")
+        )
+        val selected = selectUsableNetworkAddresses(raw.mapNotNull(::toNetworkAddressCandidate))
+        assertEquals(listOf("fd12:3456:789a:0:0:0:0:1", "192.168.10.5", "2001:db8:0:0:0:0:0:9"), selected)
+        assertTrue(selected.none { '%' in it })
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun getManualConnectionInfoUsesInjectedDispatcher() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var scanned = false
+        val mgr = JvmNetworkProvisioningManager(
+            ctx(lanTcpPort = 42_000),
+            60_000,
+            {
+                scanned = true
+                listOf("192.168.1.99")
+            },
+            dispatcher
+        )
+        try {
+            val deferred = async { mgr.getManualConnectionInfo() }
+            assertFalse(scanned, "address scan must run on the injected dispatcher")
+            runCurrent()
+            val info = assertNotNull(deferred.await())
+            assertEquals(listOf("192.168.1.99"), info.hostAddresses)
+            assertEquals(42_000, info.port)
+        } finally {
+            mgr.close()
+        }
     }
 
     @OptIn(ExperimentalP2pApi::class)

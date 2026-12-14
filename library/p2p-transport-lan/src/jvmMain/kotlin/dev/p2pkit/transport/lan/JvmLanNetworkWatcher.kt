@@ -1,5 +1,7 @@
 package dev.p2pkit.transport.lan
 
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -72,15 +74,18 @@ internal class JvmLanNetworkWatcher(
             while (currentCoroutineContext().isActive) {
                 val next = try {
                     withContext(snapshotContext) { currentTarget() }
+                } catch (cancelled: CancellationException) {
+                    retireGeneration(owner)
+                    throw cancelled
+                } catch (error: IOException) {
+                    // Transient interface-enumeration / socket error during network switch:
+                    // keep watcher alive and retry on the next poll interval.
+                    JvmLanDiag.log("watcher", "transient topology read error (${error.message}); retrying")
+                    delay(pollIntervalMillis)
+                    continue
                 } catch (error: Throwable) {
-                    synchronized(gate) {
-                        if (generation === owner) {
-                            owner.active = false
-                            generation = null
-                            observed = null
-                            watcherJob = null
-                        }
-                    }
+                    retireGeneration(owner)
+                    if (error !is Exception) throw error
                     return@launch
                 }
                 val shouldContinue = synchronized(gate) {
@@ -121,5 +126,16 @@ internal class JvmLanNetworkWatcher(
             watcherJob.also { watcherJob = null }
         }
         retiredJob?.cancel()
+    }
+
+    private fun retireGeneration(owner: Generation) {
+        synchronized(gate) {
+            if (generation === owner) {
+                owner.active = false
+                generation = null
+                observed = null
+                watcherJob = null
+            }
+        }
     }
 }

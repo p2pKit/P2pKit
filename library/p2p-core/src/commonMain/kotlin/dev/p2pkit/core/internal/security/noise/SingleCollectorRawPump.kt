@@ -2,6 +2,7 @@ package dev.p2pkit.core.internal.security.noise
 
 import dev.p2pkit.core.ConnectionState
 import dev.p2pkit.core.PayloadBudget
+import dev.p2pkit.core.internal.blockingCleanupDispatcher
 import dev.p2pkit.core.reserveOrThrow
 import dev.p2pkit.core.transport.RawConnection
 import kotlinx.coroutines.CancellationException
@@ -55,7 +56,7 @@ internal class SingleCollectorRawPump(
     )
     private val readMutex = Mutex()
     private val rawCloseMutex = Mutex()
-    private val rawCloseScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val rawCloseScope = CoroutineScope(SupervisorJob() + blockingCleanupDispatcher())
     private var currentChunk: ByteArray? = null
     private var currentOffset: Int = 0
     private var rawCloseAttempted: Boolean = false
@@ -167,10 +168,12 @@ internal class SingleCollectorRawPump(
                     NoiseProtocolException("Timed out stopping the secure raw collector"),
                 )
             }
-            currentChunk?.wipe()
-            currentChunk = null
-            currentOffset = 0
             chunks.cancel()
+            readMutex.withLock {
+                currentChunk?.wipe()
+                currentChunk = null
+                currentOffset = 0
+            }
             buffersDetached.value = true
             collectorJob.invokeOnCompletion {
                 if (buffersDetached.value) bufferAllowance?.release()
