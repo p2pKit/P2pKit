@@ -67,12 +67,22 @@ public sealed class P2pMessage {
      * @property metadata immutable metadata transmitted by negotiated secure
      *   sessions; explicit legacy protocol v1 does not transmit it.
      */
-    public class Binary(
-        bytes: ByteArray,
-        metadata: Map<String, String> = emptyMap()
+    public class Binary private constructor(
+        private val content: ByteArray,
+        metadata: Map<String, String>,
+        @Suppress("UNUSED_PARAMETER") adopt: Unit
     ) : P2pMessage() {
 
-        private val content: ByteArray = bytes.copyOf()
+        public constructor(
+            bytes: ByteArray,
+            metadata: Map<String, String> = emptyMap()
+        ) : this(bytes.copyOf(), metadata, Unit)
+
+        internal constructor(
+            adoptedBytes: ByteArray,
+            metadata: Map<String, String>,
+            copy: Boolean
+        ) : this(if (copy) adoptedBytes.copyOf() else adoptedBytes, metadata, Unit)
 
         /**
          * Allocates a fresh full defensive copy on **every** access (O(n) time and memory).
@@ -80,6 +90,9 @@ public sealed class P2pMessage {
          * in a local value for repeated use, or cache its length if only the size is needed.
          */
         public val bytes: ByteArray get() = content.copyOf()
+
+        /** Internal read-only view for zero-copy framing/hashing; callers must never mutate. */
+        internal val rawBytes: ByteArray get() = content
 
         /** Payload size without allocating a defensive copy. */
         public val sizeBytes: Int get() = content.size

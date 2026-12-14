@@ -1,0 +1,355 @@
+@file:OptIn(
+    kotlinx.cinterop.BetaInteropApi::class,
+    kotlinx.cinterop.ExperimentalForeignApi::class
+)
+
+package dev.p2pkit.core.transfer
+
+import dev.p2pkit.core.P2pError
+import kotlinx.cinterop.ObjCObjectVar
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
+import kotlinx.io.Buffer
+import kotlinx.io.IOException
+import kotlinx.io.RawSink
+import platform.Foundation.NSError
+import platform.Foundation.NSFileManager
+import platform.Foundation.NSFileSystemFreeSize
+import platform.Foundation.NSLock
+import platform.Foundation.NSNumber
+import platform.posix.EEXIST
+import platform.posix.EINTR
+import platform.posix.ENOENT
+import platform.posix.O_CREAT
+import platform.posix.O_EXCL
+import platform.posix.O_NOFOLLOW
+import platform.posix.O_RDONLY
+import platform.posix.O_WRONLY
+import platform.posix.S_IFDIR
+import platform.posix.S_IFMT
+import platform.posix.S_IRUSR
+import platform.posix.S_IWUSR
+import platform.posix.close
+import platform.posix.errno
+import platform.posix.fcntl
+import platform.posix.fsync
+import platform.posix.open
+import platform.posix.rename
+import platform.posix.stat
+import platform.posix.unlink
+import platform.posix.write
+import kotlin.random.Random
+
+/**
+ * Create a temporary-file, file-fsync, atomic-rename destination for [targetPath].
+ *
+ * Construction creates no staging file; the single staging sink is acquired only
+ * by [FileTransferDestination.openSink]. The target's parent directory must
+ * already exist. Staging is created atomically in the target's parent directory
+ * with `O_CREAT | O_EXCL | O_NOFOLLOW` and owner-only permissions (`0600`).
+ * Commit flushes the staging file with `F_FULLFSYNC` (falling back to `fsync`
+ * if unsupported by the filesystem), atomically renames it into [targetPath],
+ * and fsyncs the parent directory.
+ *
+ * The standard receive path retains 64 MiB of usable space after the advertised
+ * file size fits; use the overload to choose a different headroom.
+ */
+public fun durableFileDestination(targetPath: String): FileTransferDestination =
+    durableFileDestination(targetPath, DEFAULT_DURABLE_DESTINATION_MINIMUM_FREE_SPACE_BYTES)
+
+/**
+ * Create a durable iOS destination that retains at least [minimumFreeSpaceBytes]
+ * after the offered file's declared size fits in the target volume.
+ *
+ * The standard receive path checks this before opening the staging sink via
+ * `NSFileManager.attributesOfFileSystemForPath` (`NSFileSystemFreeSize`). It
+ * is a preflight rather than a reservation: other processes can still change
+ * filesystem capacity while a transfer is running.
+ */
+public fun durableFileDestination(
+    targetPath: String,
+    minimumFreeSpaceBytes: Long
+): FileTransferDestination = IosDurableFileDestination(
+    targetPath = targetPath,
+    minimumFreeSpaceBytes = minimumFreeSpaceBytes
+)
+
+internal class IosDurableFileDestination(
+    targetPath: String,
+    private val minimumFreeSpaceBytes: Long = DEFAULT_DURABLE_DESTINATION_MINIMUM_FREE_SPACE_BYTES,
+    private val usableSpaceProvider: (String) -> Long = ::iosUsableSpaceBytes
+) : FileTransferDestination, StorageCapacityCheckingFileTransferDestination {
+    private val normalizedTarget: String
+    private val parentDir: String
+    private val targetFileName: String
+    private val lock = NSLock()
+    private var stagingPath: String? = null
+    private var sink: PosixFdRawSink? = null
+    private var state: IosDestinationState = IosDestinationState.NEW
+
+    init {
+        require(targetPath.isNotBlank()) { "Target path must not be blank" }
+        require(minimumFreeSpaceBytes >= 0) { "minimumFreeSpaceBytes must be non-negative" }
+        val trimmed = targetPath.trimEnd('/')
+        val slash = trimmed.lastIndexOf('/')
+        require(slash >= 0 && slash < trimmed.length - 1) {
+            "Target path must include a parent directory and file name: $targetPath"
+        }
+        parentDir = if (slash == 0) "/" else trimmed.substring(0, slash)
+        targetFileName = trimmed.substring(slash + 1)
+        require(targetFileName.isNotEmpty() && targetFileName != "." && targetFileName != "..") {
+            "Invalid target file name: $targetFileName"
+        }
+        requireDirectoryExists(parentDir)
+        normalizedTarget = trimmed
+    }
+
+    override fun requireAvailableStorage(expectedSizeBytes: Long) = withLock {
+        val available = usableSpaceProvider(parentDir)
+        if (!hasRequiredStorageCapacity(
+                availableBytes = available,
+                expectedSizeBytes = expectedSizeBytes,
+                minimumFreeSpaceBytes = minimumFreeSpaceBytes
+            )
+        ) {
+            throw IOException(
+                "Insufficient usable space for $expectedSizeBytes-byte transfer while retaining " +
+                    "$minimumFreeSpaceBytes bytes"
+            )
+        }
+    }
+
+    override fun openSink(): RawSink = withLock {
+        check(state == IosDestinationState.NEW) { "Destination cannot open sink in state $state" }
+        val (path, fd) = createPrivateStagingFile(parentDir, targetFileName)
+        val createdSink = PosixFdRawSink(fd)
+        stagingPath = path
+        sink = createdSink
+        state = IosDestinationState.OPEN
+        createdSink
+    }
+
+    override suspend fun commit() {
+        withLock {
+            when (state) {
+                IosDestinationState.COMMITTED -> return@withLock
+                IosDestinationState.ABORTED ->
+                    throw IllegalStateException("Cannot commit an aborted destination")
+                IosDestinationState.NEW ->
+                    throw IllegalStateException("Cannot commit destination before openSink()")
+                IosDestinationState.OPEN -> Unit
+            }
+            val activeSink = checkNotNull(sink) { "Destination has no open staging sink" }
+            val temp = checkNotNull(stagingPath) { "Destination has no staging file" }
+            activeSink.syncAndClose()
+            sink = null
+            if (rename(temp, normalizedTarget) != 0) {
+                throw IOException("Failed to atomically publish $normalizedTarget (errno=$errno)")
+            }
+            stagingPath = null
+            state = IosDestinationState.COMMITTED
+            syncDirectory(parentDir)
+        }
+    }
+
+    override suspend fun abort(cause: P2pError.FileTransferFailed?) {
+        withLock {
+            if (state == IosDestinationState.COMMITTED) return@withLock
+            state = IosDestinationState.ABORTED
+            var primaryFailure: Throwable? = null
+            val activeSink = sink
+            if (activeSink != null) {
+                try {
+                    activeSink.close()
+                    sink = null
+                } catch (error: Throwable) {
+                    primaryFailure = error
+                }
+            }
+            val temp = stagingPath
+            if (temp != null) {
+                val unlinkResult = unlink(temp)
+                if (unlinkResult == 0 || errno == ENOENT) {
+                    stagingPath = null
+                } else {
+                    val unlinkError = IOException("Failed to delete staging file $temp (errno=$errno)")
+                    if (primaryFailure != null) {
+                        primaryFailure.addSuppressed(unlinkError)
+                    } else {
+                        primaryFailure = unlinkError
+                    }
+                }
+            }
+            primaryFailure?.let { throw it }
+        }
+    }
+
+    private inline fun <T> withLock(block: () -> T): T {
+        lock.lock()
+        return try {
+            block()
+        } finally {
+            lock.unlock()
+        }
+    }
+}
+
+private enum class IosDestinationState {
+    NEW,
+    OPEN,
+    COMMITTED,
+    ABORTED,
+}
+
+private const val IOS_SINK_BUFFER_BYTES: Int = 64 * 1024
+private const val IOS_HEX_CHARS: String = "0123456789abcdef"
+private const val DARWIN_F_FULLFSYNC: Int = 51
+
+private fun requireDirectoryExists(path: String) = memScoped {
+    val info = alloc<stat>()
+    if (stat(path, info.ptr) != 0 || (info.st_mode.toInt() and S_IFMT) != S_IFDIR) {
+        throw IllegalArgumentException("Target parent is not a directory: $path")
+    }
+}
+
+private fun iosUsableSpaceBytes(path: String): Long = memScoped {
+    val error = alloc<ObjCObjectVar<NSError?>>()
+    error.value = null
+    val attributes = NSFileManager.defaultManager.attributesOfFileSystemForPath(path, error = error.ptr)
+        ?: throw IOException(
+            "Failed to inspect free space for $path: " +
+                (error.value?.localizedDescription ?: "unknown error")
+        )
+    val freeSize = attributes[NSFileSystemFreeSize] as? NSNumber
+        ?: throw IOException("Filesystem attributes for $path omitted NSFileSystemFreeSize")
+    val freeBytes = freeSize.unsignedLongLongValue
+    if (freeBytes > Long.MAX_VALUE.toULong()) Long.MAX_VALUE else freeBytes.toLong()
+}
+
+internal fun iosTempPrefix(targetName: String): String {
+    val builder = StringBuilder(minOf(targetName.length, 48))
+    var i = 0
+    while (i < targetName.length) {
+        val ch = targetName[i]
+        if (ch.isHighSurrogate() && i + 1 < targetName.length && targetName[i + 1].isLowSurrogate()) {
+            if (builder.length + 2 > 48) break
+            builder.append(ch)
+            builder.append(targetName[i + 1])
+            i += 2
+            continue
+        }
+        if (builder.length + 1 > 48) break
+        builder.append(if (ch.isLetterOrDigit() || ch == '.' || ch == '-' || ch == '_') ch else '_')
+        i++
+    }
+    val safe = builder.toString().ifEmpty { "file" }
+    return ".p2pkit-$safe."
+}
+
+private fun createPrivateStagingFile(parentDir: String, targetName: String): Pair<String, Int> {
+    val prefix = iosTempPrefix(targetName)
+    val entropy = ByteArray(12)
+    val hex = CharArray(entropy.size * 2)
+    val flags = O_WRONLY or O_CREAT or O_EXCL or O_NOFOLLOW
+    val mode = S_IRUSR or S_IWUSR
+    repeat(32) {
+        Random.Default.nextBytes(entropy)
+        for (i in entropy.indices) {
+            val v = entropy[i].toInt() and 0xFF
+            hex[i * 2] = IOS_HEX_CHARS[v ushr 4]
+            hex[i * 2 + 1] = IOS_HEX_CHARS[v and 0x0F]
+        }
+        val candidate = "$parentDir/$prefix${hex.concatToString()}.part"
+        val fd = open(candidate, flags, mode)
+        if (fd >= 0) {
+            return candidate to fd
+        }
+        val code = errno
+        if (code != EEXIST) {
+            throw IOException("Failed to create private staging file in $parentDir (errno=$code)")
+        }
+    }
+    throw IOException("Failed to allocate unique staging file in $parentDir after repeated collisions")
+}
+
+private fun syncDirectory(directoryPath: String) {
+    val fd = open(directoryPath, O_RDONLY)
+    if (fd < 0) {
+        throw IOException("Failed to open directory $directoryPath for fsync (errno=$errno)")
+    }
+    try {
+        if (fsync(fd) != 0) {
+            throw IOException("Failed to fsync directory $directoryPath (errno=$errno)")
+        }
+    } finally {
+        close(fd)
+    }
+}
+
+private class PosixFdRawSink(
+    private var fd: Int
+) : RawSink {
+    private val scratch = ByteArray(IOS_SINK_BUFFER_BYTES)
+
+    override fun write(source: Buffer, byteCount: Long) {
+        require(byteCount >= 0L) { "byteCount ($byteCount) < 0" }
+        check(fd >= 0) { "Sink is closed" }
+        var remaining = byteCount
+        scratch.usePinned { pinned ->
+            while (remaining > 0L) {
+                val chunk = minOf(remaining, scratch.size.toLong()).toInt()
+                val readCount = source.readAtMostTo(scratch, 0, chunk)
+                if (readCount <= 0) {
+                    throw IOException("Unexpected EOF while draining source buffer")
+                }
+                var written = 0
+                while (written < readCount) {
+                    val result = write(fd, pinned.addressOf(written), (readCount - written).toULong())
+                    if (result > 0L) {
+                        written += result.toInt()
+                    } else if (result < 0L) {
+                        val code = errno
+                        if (code == EINTR) continue
+                        throw IOException("POSIX write failed (errno=$code)")
+                    } else {
+                        throw IOException("POSIX write returned 0 bytes")
+                    }
+                }
+                remaining -= readCount.toLong()
+            }
+        }
+    }
+
+    override fun flush() {
+        check(fd >= 0) { "Sink is closed" }
+    }
+
+    fun syncAndClose() {
+        val current = fd
+        check(current >= 0) { "Sink is already closed" }
+        try {
+            if (fcntl(current, DARWIN_F_FULLFSYNC) != 0 && fsync(current) != 0) {
+                throw IOException("Failed to fsync staging file (errno=$errno)")
+            }
+        } finally {
+            fd = -1
+            if (close(current) != 0) {
+                throw IOException("Failed to close staging file descriptor (errno=$errno)")
+            }
+        }
+    }
+
+    override fun close() {
+        val current = fd
+        if (current >= 0) {
+            fd = -1
+            if (close(current) != 0) {
+                throw IOException("Failed to close staging file descriptor (errno=$errno)")
+            }
+        }
+    }
+}

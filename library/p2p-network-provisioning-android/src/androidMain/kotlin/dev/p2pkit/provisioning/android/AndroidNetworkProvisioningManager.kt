@@ -217,7 +217,13 @@ public class AndroidNetworkProvisioningManager internal constructor(
                 ?: HotspotStartResult.Failed(reasonCode = -1)
         } catch (e: CancellationException) {
             if (isClosingOrClosed()) return@withLock closedLocalNetworkResult()
-            commitStateIfOpen(hotspotOperation) { _state.value = NetworkProvisioningState.Idle }
+            commitIfOpen {
+                if (acquisitionStateOwner === operationOwner) {
+                    _state.value = NetworkProvisioningState.Idle
+                    stateOwner = null
+                    acquisitionStateOwner = null
+                }
+            }
             throw e
         } catch (e: Throwable) {
             val mapped = mapStartException(e)
@@ -281,8 +287,9 @@ public class AndroidNetworkProvisioningManager internal constructor(
                     val read = readHotspotCredentials(h)
                     val creds = read.getOrNull()
                     val credentialFailure = read.exceptionOrNull()
+                    val ips = if (credentialFailure == null) collectInterfaceIPs() else emptyList()
                     val result = if (credentialFailure == null) {
-                        buildStartedResult(creds)
+                        buildStartedResult(creds, ips)
                     } else {
                         LocalNetworkResult.Failed(mapStartException(credentialFailure))
                     }
@@ -310,7 +317,10 @@ public class AndroidNetworkProvisioningManager internal constructor(
                         }
                         return@withLock failureResult
                     }
-                    val networkState = buildStartedNetworkState(creds)
+                    val networkState = NetworkState.LocalNetworkHosted(
+                        credentials = creds,
+                        localIpAddresses = ips
+                    )
                     if (!commitStateIfOpen(h) {
                             networkStateOwner = h
                             _networkState.value = networkState
@@ -436,7 +446,7 @@ public class AndroidNetworkProvisioningManager internal constructor(
             commitStateIfOpen(joinOperation) { _state.value = NetworkProvisioningState.Failed(error) }
             return@withLock JoinNetworkResult.Failed(error)
         }
-        retryWrapperOwnedCleanup("joining a network")?.let { error ->
+        retryWrapperOwnedCleanup("joining a network", wifi::closePendingJoinResources)?.let { error ->
             commitStateIfOpen(joinOperation) {
                 _state.value = NetworkProvisioningState.Failed(error)
                 _events.tryEmit(NetworkProvisioningEvent.Failed(error))
@@ -467,10 +477,18 @@ public class AndroidNetworkProvisioningManager internal constructor(
             // Bounded like the hotspot wait: the approval dialog can sit
             // unanswered indefinitely (AUDIT-2026-06 fix).
             withTimeoutOrNull(OS_CALLBACK_TIMEOUT_MS) { wifi.joinWifiNetwork(credentials) }
-                ?: JoinResult.Failed("join timed out after ${OS_CALLBACK_TIMEOUT_MS / 1000}s (no user approval / no matching network)")
+                ?: JoinResult.Failed(
+                    "join timed out after ${OS_CALLBACK_TIMEOUT_MS / 1000}s (no user approval / no matching network)"
+                )
         } catch (e: CancellationException) {
             if (isClosingOrClosed()) return@withLock closedJoinNetworkResult()
-            commitStateIfOpen(joinOperation) { _state.value = NetworkProvisioningState.Idle }
+            commitIfOpen {
+                if (acquisitionStateOwner === operationOwner) {
+                    _state.value = NetworkProvisioningState.Idle
+                    stateOwner = null
+                    acquisitionStateOwner = null
+                }
+            }
             throw e
         } catch (e: Throwable) {
             val mapped = mapStartException(e)
@@ -692,9 +710,10 @@ public class AndroidNetworkProvisioningManager internal constructor(
     }
 
     private suspend fun buildStartedResult(
-        credentials: WifiCredentials?
+        credentials: WifiCredentials?,
+        hosts: List<String>? = null
     ): LocalNetworkResult {
-        val info = buildManualInfo()
+        val info = buildManualInfo(hosts)
         return if (credentials != null && credentials.ssid != null) {
             LocalNetworkResult.Started(credentials = credentials, manualConnectionInfo = info)
         } else if (info != null) {
@@ -710,9 +729,9 @@ public class AndroidNetworkProvisioningManager internal constructor(
         }
     }
 
-    private suspend fun buildManualInfo(): ManualConnectionInfo? {
+    private suspend fun buildManualInfo(preScannedHosts: List<String>? = null): ManualConnectionInfo? {
         val port = ctx.lanTcpPort() ?: return null
-        val hosts = collectInterfaceIPs()
+        val hosts = preScannedHosts ?: collectInterfaceIPs()
         if (hosts.isEmpty()) return null
         return ManualConnectionInfo(
             hostAddresses = hosts,
@@ -722,16 +741,6 @@ public class AndroidNetworkProvisioningManager internal constructor(
             deviceName = ctx.localDeviceName,
             fingerprint = ctx.localFingerprint,
             pairingQr = ctx.localPairingQr
-        )
-    }
-
-    private suspend fun buildStartedNetworkState(
-        creds: WifiCredentials?
-    ): NetworkState.LocalNetworkHosted {
-        val ips = collectInterfaceIPs()
-        return NetworkState.LocalNetworkHosted(
-            credentials = creds,
-            localIpAddresses = ips
         )
     }
 
@@ -907,8 +916,11 @@ public class AndroidNetworkProvisioningManager internal constructor(
         return failures
     }
 
-    private fun retryWrapperOwnedCleanup(context: String): NetworkProvisioningError.CleanupFailed? {
-        val failures = runCatching { wifi.closePendingResources() }
+    private fun retryWrapperOwnedCleanup(
+        context: String,
+        cleanup: () -> List<Throwable> = wifi::closePendingResources
+    ): NetworkProvisioningError.CleanupFailed? {
+        val failures = runCatching(cleanup)
             .getOrElse { listOf(it) }
         if (failures.isEmpty()) return null
         failures.forEach { failure ->

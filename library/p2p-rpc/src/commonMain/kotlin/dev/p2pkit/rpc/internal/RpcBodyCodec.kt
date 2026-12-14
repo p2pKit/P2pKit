@@ -156,24 +156,49 @@ internal class JsonPreflight(private val text: String) {
 
     private fun string() {
         if (!take('"')) invalid()
+        var pendingHighSurrogate = false
         while (at < text.length) {
             val char = text[at++]
-            when {
-                char == '"' -> return
-                char < ' ' -> invalid()
-                char == '\\' -> {
-                    if (at >= text.length) invalid()
-                    when (text[at++]) {
-                        '"', '\\', '/', 'b', 'f', 'n', 'r', 't' -> Unit
-                        'u' -> repeat(4) {
-                            if (at >= text.length || text[at++] !in "0123456789abcdefABCDEF") invalid()
-                        }
-                        else -> invalid()
-                    }
+            if (char == '"') {
+                if (pendingHighSurrogate) invalid()
+                return
+            }
+            if (char < ' ') invalid()
+            val codeUnit: Char = if (char == '\\') {
+                if (at >= text.length) invalid()
+                when (val escaped = text[at++]) {
+                    '"', '\\', '/', 'b', 'f', 'n', 'r', 't' -> escaped
+                    'u' -> readHexCodeUnit()
+                    else -> invalid()
                 }
+            } else {
+                char
+            }
+            if (pendingHighSurrogate) {
+                if (!codeUnit.isLowSurrogate()) invalid()
+                pendingHighSurrogate = false
+            } else if (codeUnit.isHighSurrogate()) {
+                pendingHighSurrogate = true
+            } else if (codeUnit.isLowSurrogate()) {
+                invalid()
             }
         }
         invalid()
+    }
+
+    private fun readHexCodeUnit(): Char {
+        if (at + 4 > text.length) invalid()
+        var value = 0
+        repeat(4) {
+            val digit = when (val c = text[at++]) {
+                in '0'..'9' -> c - '0'
+                in 'a'..'f' -> c - 'a' + 10
+                in 'A'..'F' -> c - 'A' + 10
+                else -> invalid()
+            }
+            value = (value shl 4) or digit
+        }
+        return Char(value)
     }
 
     private fun number() {

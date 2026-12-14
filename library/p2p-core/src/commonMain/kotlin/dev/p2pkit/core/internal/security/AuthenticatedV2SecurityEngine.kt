@@ -80,11 +80,11 @@ internal class AuthenticatedV2SecurityEngine(
         var localPrivate: ByteArray? = null
         var localPublic: ByteArray? = null
         var localStatic: NoiseKeyPair? = null
+        var localStaticOwnedByTask = false
         var pump: SingleCollectorRawPump? = null
-        var handshakeTask: Deferred<Result<SecureV2HandshakeOutcome>>? = null
+        var handshakeTask: Deferred<Result<Pair<SecureV2HandshakeOutcome, PeerIdentity>>>? = null
         val outcomeLease = HandshakeOutcomeLease()
         var outcome: SecureV2HandshakeOutcome? = null
-        var remoteIdentity: PeerIdentity? = null
         var returned = false
 
         try {
@@ -97,20 +97,25 @@ internal class AuthenticatedV2SecurityEngine(
                 privateKey = localPrivate,
                 publicKey = localPublic,
             )
-            localStatic = NoiseKeyPair(localPrivate, localPublic)
+            val taskLocalStatic = NoiseKeyPair(localPrivate, localPublic)
+            localStatic = taskLocalStatic
 
             pump = SingleCollectorRawPump(rawConnection, parentScope, sessionProfile?.payloadBudget)
             // A raw transport write may be implemented with blocking,
             // non-cancellable I/O. Run the exchange as a kit-owned sibling so
             // cancellation of this caller can close the sole pump immediately,
             // unblocking that I/O before waiting for the task to terminate.
+            // Transfer localStatic ownership to the task so a timed-out join
+            // never wipes the private key while driver.establish() is reading it.
+            localStaticOwnedByTask = true
             handshakeTask = parentScope.async {
+                var taskRemoteIdentity: PeerIdentity? = null
                 try {
                     val established = driver.establish(
                         pump = pump,
                         role = role,
                         appId = appId.value,
-                        localStatic = localStatic,
+                        localStatic = taskLocalStatic,
                         authorizeRemoteStatic = { remoteStatic ->
                             deriveAndAuthorizeRemote(
                                 namespace = namespace,
@@ -119,15 +124,19 @@ internal class AuthenticatedV2SecurityEngine(
                                 expectedPeerId = expectedPeerId,
                                 expectedFingerprint = expectedFingerprint,
                                 sessionProfile = sessionProfile,
-                            ).also { remoteIdentity = it }
+                            ).also { taskRemoteIdentity = it }
                             true
                         },
                     )
+                    val verifiedIdentity = taskRemoteIdentity
+                        ?: throw P2pError.AuthenticationFailed(
+                            "Authenticated protocol v2 completed without a remote identity",
+                        )
                     val accepted = withContext(NonCancellable) {
                         outcomeLease.publish(established)
                     }
                     if (accepted) {
-                        Result.success(established)
+                        Result.success(established to verifiedIdentity)
                     } else {
                         withContext(NonCancellable) {
                             val cleanupFailure = disposeAbandonedHandshakeOutcome(established)
@@ -145,18 +154,16 @@ internal class AuthenticatedV2SecurityEngine(
                     // they cannot cancel a non-supervisor owner before this
                     // boundary converts them to the stable public error model.
                     Result.failure(cause)
+                } finally {
+                    taskLocalStatic.destroy()
                 }
             }
-            val completedOutcome = handshakeTask.await().getOrThrow()
+            val (completedOutcome, identity) = handshakeTask.await().getOrThrow()
             beforeHandshakeOutcomeClaimForTest?.invoke()
             currentCoroutineContext().ensureActive()
             outcomeLease.claim(completedOutcome)
             outcome = completedOutcome
 
-            val identity = remoteIdentity
-                ?: throw P2pError.AuthenticationFailed(
-                    "Authenticated protocol v2 completed without a remote identity",
-                )
             val secureConnection = AuthenticatedSecureConnection(
                 delegate = outcome.connection,
                 peerIdentity = identity,
@@ -181,10 +188,10 @@ internal class AuthenticatedV2SecurityEngine(
             }
         } finally {
             outcome?.clearMetadata()
-            localStatic?.destroy()
+            if (!localStaticOwnedByTask) localStatic?.destroy()
             localPrivate?.wipe()
             localPublic?.wipe()
-            if (!returned) remoteIdentity = null
+            if (!returned) outcome = null
         }
     }
 
@@ -313,7 +320,7 @@ internal class AuthenticatedV2SecurityEngine(
     private suspend fun cleanupFailedConnection(
         rawConnection: RawConnection,
         pump: SingleCollectorRawPump?,
-        handshakeTask: Deferred<Result<SecureV2HandshakeOutcome>>?,
+        handshakeTask: Deferred<Result<Pair<SecureV2HandshakeOutcome, PeerIdentity>>>?,
         outcome: SecureV2HandshakeOutcome?,
         outcomeLease: HandshakeOutcomeLease,
     ): Throwable? = withContext(NonCancellable) {

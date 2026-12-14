@@ -5,7 +5,10 @@ import dev.p2pkit.core.PayloadLease
 import dev.p2pkit.rpc.RpcFailure
 import dev.p2pkit.rpc.RpcFailureKind
 import dev.p2pkit.rpc.RpcFailurePhase
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.TimeSource
 
 internal fun interface RpcClock { fun now(): Long }
@@ -16,23 +19,24 @@ internal class MonotonicRpcClock : RpcClock {
 }
 
 /** One handle per owner. A final release drops the byte-array reference as well as its allowance. */
+@OptIn(ExperimentalAtomicApi::class)
 internal class OwnedBytes private constructor(private val storage: Storage) {
     private class Storage(bytes: ByteArray, val lease: PayloadLease) {
-        val references = MutableStateFlow(1)
-        val data = MutableStateFlow<ByteArray?>(bytes)
+        val references = AtomicInt(1)
+        val data = AtomicReference<ByteArray?>(bytes)
     }
 
-    private val released = MutableStateFlow(false)
+    private val released = AtomicBoolean(false)
     val bytes: ByteArray get() {
-        check(!released.value) { "Released payload handle" }
-        return checkNotNull(storage.data.value)
+        check(!released.load()) { "Released payload handle" }
+        return checkNotNull(storage.data.load())
     }
     val size: Int get() = bytes.size
 
     fun retain(): OwnedBytes {
-        check(!released.value)
+        check(!released.load())
         while (true) {
-            val current = storage.references.value
+            val current = storage.references.load()
             check(current > 0)
             if (storage.references.compareAndSet(current, current + 1)) return OwnedBytes(storage)
         }
@@ -41,11 +45,11 @@ internal class OwnedBytes private constructor(private val storage: Storage) {
     fun release() {
         if (!released.compareAndSet(false, true)) return
         while (true) {
-            val current = storage.references.value
+            val current = storage.references.load()
             check(current > 0)
             if (storage.references.compareAndSet(current, current - 1)) {
                 if (current == 1) {
-                    storage.data.value = null
+                    storage.data.store(null)
                     storage.lease.release()
                 }
                 return
@@ -73,17 +77,37 @@ internal expect fun secureRpcBytes(size: Int): ByteArray
 internal fun newWireId(): String = secureRpcBytes(16).toHex()
 internal const val ZERO_ID: String = "00000000000000000000000000000000"
 
-internal fun ByteArray.toHex(): String = buildString(size * 2) {
-    for (byte in this@toHex) {
-        val value = byte.toInt() and 255
-        append("0123456789abcdef"[value ushr 4])
-        append("0123456789abcdef"[value and 15])
+private const val HEX_DIGITS: String = "0123456789abcdef"
+
+internal fun ByteArray.toHex(): String = toHexSlice(0, size)
+
+internal fun ByteArray.toHexSlice(offset: Int, length: Int): String {
+    val chars = CharArray(length * 2)
+    for (index in 0 until length) {
+        val value = this[offset + index].toInt() and 255
+        chars[index * 2] = HEX_DIGITS[value ushr 4]
+        chars[index * 2 + 1] = HEX_DIGITS[value and 15]
+    }
+    return chars.concatToString()
+}
+
+internal fun parseHex(text: String, size: Int): ByteArray =
+    ByteArray(size).also { writeHexTo(text, it, 0, size) }
+
+internal fun writeHexTo(text: String, destination: ByteArray, destOffset: Int, size: Int) {
+    require(text.length == size * 2) { "Expected ${size * 2} hex characters, got ${text.length}" }
+    for (index in 0 until size) {
+        val hi = hexNibble(text[index * 2])
+        val lo = hexNibble(text[index * 2 + 1])
+        require(hi >= 0 && lo >= 0) { "Invalid lowercase hex character" }
+        destination[destOffset + index] = ((hi shl 4) or lo).toByte()
     }
 }
 
-internal fun parseHex(text: String, size: Int): ByteArray {
-    require(text.length == size * 2 && text.all { it in '0'..'9' || it in 'a'..'f' })
-    return ByteArray(size) { index -> text.substring(index * 2, index * 2 + 2).toInt(16).toByte() }
+private fun hexNibble(char: Char): Int = when (char) {
+    in '0'..'9' -> char - '0'
+    in 'a'..'f' -> char - 'a' + 10
+    else -> -1
 }
 
 internal fun constantTimeSame(left: ByteArray, right: ByteArray): Boolean {

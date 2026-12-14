@@ -1,28 +1,27 @@
 package dev.p2pkit.core.internal
 
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.newFixedThreadPoolContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 
-@OptIn(DelicateCoroutinesApi::class)
+// Share the elastic kotlinx.coroutines Dispatchers.IO pool instead of eagerly
+// spawning 10 immortal fixed threads, while keeping each role isolated via
+// dedicated limitedParallelism(2) views so slow application cleanup cannot
+// starve protocol control or file I/O.
 private val p2pBlockingIoDispatcher: CoroutineDispatcher =
-    newFixedThreadPoolContext(2, "P2pKit-blocking-io")
+    Dispatchers.IO.limitedParallelism(2)
 
-@OptIn(DelicateCoroutinesApi::class)
 private val p2pCleanupDispatcher: CoroutineDispatcher =
-    newFixedThreadPoolContext(2, "P2pKit-resource-cleanup")
+    Dispatchers.IO.limitedParallelism(8)
 
-@OptIn(DelicateCoroutinesApi::class)
 private val p2pApplicationCleanupDispatcher: CoroutineDispatcher =
-    newFixedThreadPoolContext(2, "P2pKit-application-cleanup")
+    Dispatchers.IO.limitedParallelism(2)
 
-@OptIn(DelicateCoroutinesApi::class)
 private val p2pFileReadDispatcher: CoroutineDispatcher =
-    newFixedThreadPoolContext(2, "P2pKit-file-read")
+    Dispatchers.IO.limitedParallelism(2)
 
-@OptIn(DelicateCoroutinesApi::class)
 private val p2pProtocolDispatcher: CoroutineDispatcher =
-    newFixedThreadPoolContext(2, "P2pKit-protocol-control")
+    Dispatchers.IO.limitedParallelism(2)
 
 internal actual fun blockingIoDispatcher(): CoroutineDispatcher = p2pBlockingIoDispatcher
 

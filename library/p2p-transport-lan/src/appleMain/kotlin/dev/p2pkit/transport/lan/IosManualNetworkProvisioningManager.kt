@@ -18,9 +18,11 @@ import dev.p2pkit.core.provisioning.ProvisioningContext
 import dev.p2pkit.core.provisioning.WifiCredentials
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -56,20 +58,26 @@ import platform.Foundation.NSLock
  *   it via `nw_endpoint_create_host` — see
  *   [IosLanDataTransport.connect]'s manual-IP fallback branch.
  *
- * Address enumeration is a moment-in-time `getifaddrs` snapshot rather than
- * a path subscription. It includes active Wi-Fi/wired/AWDL IPv4 and IPv6
- * unicast addresses, preserves a validated zone on IPv6 link-local values,
- * and excludes loopback, wildcard, multicast, broadcast, cellular, and VPN
- * tunnel candidates. The list can still be empty when no eligible interface
- * exists or enumeration fails. [networkState] and [events] remain static;
- * [state] changes only for terminal [close].
+ * Address enumeration runs off the caller's dispatcher on `Dispatchers.IO`
+ * as a moment-in-time `getifaddrs` snapshot rather than a path subscription.
+ * It includes active Wi-Fi/wired/AWDL IPv4 and IPv6 unicast addresses,
+ * preserves a validated zone on IPv6 link-local values, and excludes loopback,
+ * wildcard, multicast, broadcast, cellular, and VPN tunnel candidates.
+ *
+ * When a TCP port is bound, [getManualConnectionInfo] still returns a non-null
+ * [ManualConnectionInfo] even if `hostAddresses` is empty (when no eligible
+ * interface exists or enumeration fails), so callers that rely on `info.port`
+ * and authenticated identity metadata can still display manual-entry guidance.
+ * [networkState] and [events] remain static; [state] changes only for terminal
+ * [close].
  */
 public class IosManualNetworkProvisioningManager internal constructor(
     private val ctx: ProvisioningContext,
     private val lifecycleHooks: IosManualProvisioningLifecycleHooks =
         IosManualProvisioningLifecycleHooks(),
     private val addressScanner: AppleInterfaceAddressScanner =
-        AppleInterfaceAddressScanner(::collectAppleInterfaceAddressSnapshot)
+        AppleInterfaceAddressScanner(::collectAppleInterfaceAddressSnapshot),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : NetworkProvisioningManager {
 
     private val scopeJob = SupervisorJob(parent = ctx.parentJob)
@@ -135,7 +143,7 @@ public class IosManualNetworkProvisioningManager internal constructor(
             val port = ctx.lanTcpPort() ?: return@runManagerOperation null
             lifecycleHooks.beforeManualInfoResult()
             ensureOpen()
-            val addressSnapshot = addressScanner.scan()
+            val addressSnapshot = withContext(ioDispatcher) { addressScanner.scan() }
             ensureOpen()
             addressSnapshot.enumerationErrorCode?.let { errorCode ->
                 ctx.logger.warn(

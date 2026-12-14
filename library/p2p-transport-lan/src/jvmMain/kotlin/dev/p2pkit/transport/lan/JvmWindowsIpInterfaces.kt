@@ -7,7 +7,10 @@ internal fun readWindowsIpSocketSnapshot(): JvmLanSocketSnapshot? {
     if (!System.getProperty("os.name").startsWith("Windows")) return null
     val boot = ModuleLayer.boot()
     val module = boot.findModule("dev.p2pkit.rpc.windows.loader").orElse(null) ?: return null
-    check(Runtime.version().feature() == 21 && module.isNamed && !module.descriptor.isAutomatic && module.layer === boot)
+    check(
+        Runtime.version().feature() == 21 && module.isNamed &&
+            !module.descriptor.isAutomatic && module.layer === boot
+    )
     val type = Class.forName(module, "dev.p2pkit.rpc.windows.loader.WindowsIpInterfaces")
     check(type != null && type.module === module)
     val raw = type.getMethod("snapshotOrNull").invoke(null) ?: return null

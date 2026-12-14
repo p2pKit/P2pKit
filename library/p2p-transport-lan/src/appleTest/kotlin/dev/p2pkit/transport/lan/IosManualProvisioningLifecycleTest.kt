@@ -18,9 +18,15 @@ import dev.p2pkit.core.provisioning.ProvisioningContext
 import dev.p2pkit.core.provisioning.WifiCredentials
 import dev.p2pkit.core.provisioning.WifiPassword
 import dev.p2pkit.core.provisioning.WifiSecurityType
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -282,6 +288,44 @@ class IosManualProvisioningLifecycleTest {
                 operationRelease.complete(Unit)
                 manager.close()
             }
+        }
+    }
+
+    @OptIn(ExperimentalAtomicApi::class)
+    @Test
+    fun getManualConnectionInfoScansOnInjectedIoDispatcherAndPreservesEmptyAddressResult() = runBlocking<Unit> {
+        val dispatchCount = AtomicInt(0)
+        val scanDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                dispatchCount.fetchAndAdd(1)
+                Dispatchers.Default.dispatch(context, block)
+            }
+        }
+        var scanned = false
+        val manager = IosManualNetworkProvisioningManager(
+            ctx = ProvisioningContext(
+                appId = AppId("ios-provisioning-io-scan"),
+                localPeerId = PeerId("local"),
+                localDeviceName = "iPhone",
+                config = NetworkProvisioningConfig(),
+                logger = P2pLogger.NoOp,
+                lanTcpPort = { 42_000 },
+                manualPeerRegistrar = RejectingRegistrar
+            ),
+            addressScanner = AppleInterfaceAddressScanner {
+                scanned = true
+                AppleInterfaceAddressSnapshot(candidates = emptyList())
+            },
+            ioDispatcher = scanDispatcher
+        )
+        try {
+            val info = withTimeout(2_000) { manager.getManualConnectionInfo() }
+            assertTrue(scanned, "address scanner must execute")
+            assertTrue(dispatchCount.load() >= 1, "address scanner must dispatch on injected I/O dispatcher")
+            assertEquals(42_000, info?.port)
+            assertEquals(emptyList<String>(), info?.hostAddresses)
+        } finally {
+            manager.close()
         }
     }
 }

@@ -7,6 +7,9 @@ import java.util.IdentityHashMap
 internal class MacSocketPoller(private val api: MacLanCalls, private val async: MacLanAsyncCalls) : SocketPoller<Long> {
     private val wakeRead: MacLanHandle
     private val wakeWrite: MacLanHandle
+    private var handles = LongArray(0)
+    private var operations = IntArray(0)
+    private var ready = IntArray(0)
 
     init {
         val output = LongArray(2)
@@ -27,12 +30,24 @@ internal class MacSocketPoller(private val api: MacLanCalls, private val async: 
     }
 
     override fun select(interests: List<SocketInterest<Long>>): IntArray {
-        val handles = interests.map { it.key }.toLongArray()
-        val operations = interests.map { it.operations }.toIntArray()
-        val ready = IntArray(interests.size)
+        val count = interests.size
+        if (handles.size != count) {
+            handles = LongArray(count)
+            operations = IntArray(count)
+            ready = IntArray(count)
+        } else {
+            ready.fill(0)
+        }
+        for (index in 0 until count) {
+            val interest = interests[index]
+            handles[index] = interest.key
+            operations[index] = interest.operations
+        }
         val result = async.pollMany(wakeRead.value(), handles, operations, ready)
         if (result != 0) throw macSocketError("readiness batch", result)
-        check(ready.all { it in 0..3 }) { "Invalid native readiness result" }
+        for (index in 0 until count) {
+            check(ready[index] in 0..3) { "Invalid native readiness result" }
+        }
         return ready
     }
 

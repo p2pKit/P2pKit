@@ -2,10 +2,12 @@ package dev.p2pkit.core.transfer
 
 import dev.p2pkit.core.P2pSession
 import dev.p2pkit.core.internal.P2pSessionImpl
-import kotlinx.io.asSource
+import dev.p2pkit.core.internal.security.Sha256Hasher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.io.Buffer
 import kotlinx.io.RawSource
+import kotlinx.io.asSource
 import java.io.File
 import java.io.FileInputStream
 
@@ -56,18 +58,18 @@ internal fun prepareJvmFileSource(
     file: File,
     openStream: () -> FileInputStream = { file.inputStream() }
 ): PreparedFileSource {
-    val hash = openStream().asSource().use { hashPreparedSource(it) }
+    val hash = openStream().use { hashFileInputStream(it) }
     return object : PreparedFileSource {
         override val sizeBytes: Long = hash.sizeBytes
         override val sha256: Sha256Digest = hash.digest
 
         override fun open(): RawSource {
             val stream = openStream()
-            val source = stream.asSource()
+            val source = BufferedFileInputRawSource(stream)
             try {
                 // A path stat followed by open has its own race; compare bytes from the actual
                 // opened descriptor instead. This also works when a filesystem has no fileKey.
-                if (hashPreparedSource(source, expectedSizeBytes = hash.sizeBytes) != hash) {
+                if (hashFileInputStream(stream, expectedSizeBytes = hash.sizeBytes) != hash) {
                     throw PreparedSourceChangedException("Prepared file changed before transmission")
                 }
                 stream.channel.position(0)
@@ -81,5 +83,63 @@ internal fun prepareJvmFileSource(
                 throw failure
             }
         }
+    }
+}
+
+private const val JVM_FILE_BUFFER_BYTES: Int = 64 * 1024
+
+/**
+ * Direct-stream SHA-256 into the platform hardware hasher with a single 64 KiB
+ * reusable scratch buffer — avoids kotlinx.io 8 KiB segment splitting and
+ * per-chunk ByteArray allocations while preserving the exact `expectedSizeBytes + 1`
+ * growth-probe cap.
+ */
+private fun hashFileInputStream(
+    stream: FileInputStream,
+    expectedSizeBytes: Long? = null
+): PreparedSourceHash {
+    val hasher = Sha256Hasher()
+    val scratch = ByteArray(JVM_FILE_BUFFER_BYTES)
+    var total = 0L
+    while (true) {
+        val request = if (expectedSizeBytes != null) {
+            val remaining = expectedSizeBytes - total
+            if (remaining == 0L) 1 else minOf(remaining, scratch.size.toLong()).toInt()
+        } else {
+            scratch.size
+        }
+        val read = stream.read(scratch, 0, request)
+        if (read == -1) break
+        check(read > 0) { "FileInputStream returned 0 bytes for a positive read request" }
+        if (expectedSizeBytes != null && read.toLong() > expectedSizeBytes - total) {
+            throw PreparedSourceChangedException("Prepared file grew before transmission")
+        }
+        hasher.update(scratch, 0, read)
+        total += read.toLong()
+    }
+    if (expectedSizeBytes != null && total != expectedSizeBytes) {
+        throw PreparedSourceChangedException("Prepared file shrank before transmission")
+    }
+    return PreparedSourceHash(total, hasher.finish())
+}
+
+/** Reads 64 KiB at a time from [FileInputStream] instead of kotlinx.io's 8 KiB default segments. */
+private class BufferedFileInputRawSource(
+    private val stream: FileInputStream
+) : RawSource {
+    private val scratch = ByteArray(JVM_FILE_BUFFER_BYTES)
+
+    override fun readAtMostTo(sink: Buffer, byteCount: Long): Long {
+        require(byteCount >= 0L) { "byteCount ($byteCount) < 0" }
+        if (byteCount == 0L) return 0L
+        val toRead = minOf(byteCount, scratch.size.toLong()).toInt()
+        val read = stream.read(scratch, 0, toRead)
+        if (read == -1) return -1L
+        sink.write(scratch, 0, read)
+        return read.toLong()
+    }
+
+    override fun close() {
+        stream.close()
     }
 }

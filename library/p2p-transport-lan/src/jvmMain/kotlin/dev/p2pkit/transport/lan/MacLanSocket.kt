@@ -356,6 +356,15 @@ internal class MacLanServerSocket(
         }
         try {
             while (true) {
+                // Wait for an incoming connection BEFORE allocating a MacLanSocket holder
+                // so an idle listener does not churn objects at 10 Hz.
+                val ready = api.poll(owned.value(), 0, 1_000)
+                if (ready < 0) {
+                    if (errors.interrupted(-ready)) continue
+                    throw macSocketError("accept poll", -ready)
+                }
+                if (ready == 0) continue
+
                 // All JVM holders/ledger storage exist BEFORE native accept can create an owned descriptor.
                 val output = LongArray(1)
                 val child = childFactory?.invoke(index) ?:
@@ -387,8 +396,6 @@ internal class MacLanServerSocket(
                     } catch (cleanup: Throwable) { if (cleanup !== failure) failure.addSuppressed(cleanup) }
                     throw failure
                 }
-                val ready = api.poll(owned.value(), 0, 100)
-                if (ready < 0 && !errors.interrupted(-ready)) throw macSocketError("accept poll", -ready)
             }
         } finally {
             synchronized(acceptGate) { accepting--; acceptGate.notifyAll() }

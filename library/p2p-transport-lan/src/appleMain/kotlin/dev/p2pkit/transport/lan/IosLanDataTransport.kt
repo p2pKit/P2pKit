@@ -802,7 +802,10 @@ internal class IosLanDataTransport(
                 nw_endpoint_create_host(hint.host!!, hint.port!!.toString())
             }
             ?: run {
-                IosLanDebug.log("connect", "ABORT peer=$pid8 — no transport available (no cached endpoint, no manual-IP hint)")
+                IosLanDebug.log(
+                    "connect",
+                    "ABORT peer=$pid8 — no transport available (no cached endpoint, no manual-IP hint)"
+                )
                 throw P2pError.NoTransportAvailable(peer.publicPeer)
             }
         return connectEndpoint(endpoint, expectedGeneration, CONNECT_TIMEOUT_MILLIS) { reason ->
@@ -1018,7 +1021,10 @@ internal class IosLanDataTransport(
         startMutex.withLock {
             val firstClose = !closed
             if (firstClose) {
-                IosLanDebug.log("data", "close: cancelling path monitor, foreground observer, listener, and incoming channel")
+                IosLanDebug.log(
+                    "data",
+                    "close: cancelling path monitor, foreground observer, listener, and incoming channel"
+                )
                 closed = true
                 stopStartedResources(closeQueue = true, clearEndpoints = true)
             }

@@ -1476,30 +1476,66 @@ struct ContentView: View {
         }
         let offer = pending.offer
         let sessionId = pending.id.sessionId
-        let fm = FileManager.default
+        let needsInboxCleanup = !cleanedTransferDirectories.contains(inbox.path)
+        let required = UInt64(max(0, offer.sizeBytes))
+        let rawName = offer.name
+        enum IncomingStagingOutcome: Sendable {
+            case ready(URL)
+            case cleanupFailed
+            case insufficientSpace
+            case claimFailed
+        }
+        let stagingOutcome: IncomingStagingOutcome
         do {
-            if !cleanedTransferDirectories.contains(inbox.path) {
-                try cleanupStaleTransferParts(in: inbox, fileManager: fm)
-                cleanedTransferDirectories.insert(inbox.path)
+            stagingOutcome = try await runLifecycle.prepare(run) {
+                let bgFm = FileManager()
+                if needsInboxCleanup {
+                    do {
+                        try cleanupStaleTransferParts(in: inbox, fileManager: bgFm)
+                    } catch {
+                        return .cleanupFailed
+                    }
+                }
+                let attrs = (try? bgFm.attributesOfFileSystem(forPath: inbox.path)) ?? [:]
+                let free = (attrs[.systemFreeSize] as? NSNumber)?.uint64Value ?? 0
+                guard free >= required + 1_048_576 else {
+                    return .insufficientSpace
+                }
+                guard let claimed = claimUniqueDestination(in: inbox, rawName: rawName, fileManager: bgFm) else {
+                    return .claimFailed
+                }
+                return .ready(claimed)
             }
         } catch {
+            return
+        }
+        guard runLifecycle.acceptsWork(run), !Task.isCancelled else {
+            if case .ready(let dest) = stagingOutcome {
+                try? FileManager.default.removeItem(at: dest)
+            }
+            return
+        }
+        let dest: URL
+        switch stagingOutcome {
+        case .cleanupFailed:
             appendMessage("file offer '\(offer.name)': cannot prepare inbox dir — rejecting", kind: .error)
             try? await offer.reject(reason: "receiver storage unavailable")
             return
-        }
-        let required = UInt64(max(0, offer.sizeBytes))
-        let attrs = (try? fm.attributesOfFileSystem(forPath: inbox.path)) ?? [:]
-        let free = (attrs[.systemFreeSize] as? NSNumber)?.uint64Value ?? 0
-        guard free >= required + 1_048_576 else {
+        case .insufficientSpace:
+            if needsInboxCleanup { cleanedTransferDirectories.insert(inbox.path) }
             appendMessage("file offer '\(offer.name)' rejected: insufficient free space", kind: .error)
             try? await offer.reject(reason: "receiver free space is insufficient")
             return
-        }
-        guard let dest = claimUniqueDestination(in: inbox, rawName: offer.name, fileManager: fm) else {
+        case .claimFailed:
+            if needsInboxCleanup { cleanedTransferDirectories.insert(inbox.path) }
             appendMessage("file offer '\(offer.name)': cannot claim destination — rejecting", kind: .error)
             try? await offer.reject(reason: "receiver could not open destination")
             return
+        case .ready(let claimed):
+            if needsInboxCleanup { cleanedTransferDirectories.insert(inbox.path) }
+            dest = claimed
         }
+        let fm = FileManager.default
         let destination: AtomicFileTransferDestination
         do {
             destination = try AtomicFileTransferDestination(target: dest)

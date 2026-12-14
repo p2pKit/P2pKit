@@ -25,3 +25,9 @@ LICENSE text eol=lf
 # The CI public recipient is SHA-256 pinned as exact Git bytes on every host.
 # Windows autocrlf must not rewrite the armor before that integrity check.
 .github/ci-evidence-recipient.asc text eol=lf
+
+# Keep shell, Python, and Ruby maintenance scripts LF-normalized on every host
+# so Windows checkouts with core.autocrlf=true never inject CRLF shebang errors.
+*.sh text eol=lf
+*.py text eol=lf
+*.rb text eol=lf

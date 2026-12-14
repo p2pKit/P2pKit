@@ -4,7 +4,9 @@ import java.io.File
 import java.io.FileDescriptor
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -24,6 +26,7 @@ class OwnedStagingDirectoryAndroidHostTest {
             var moves = 0
             val destination = AndroidDurableFileDestination(target, stagingDirectory = stage,
                 sameFileSystem = { a, b -> Files.getFileStore(a.toPath()) == Files.getFileStore(b.toPath()) },
+                isUnlinkedDirectory = ::isHostUnlinkedDirectory,
                 chmod = { _, _ -> },
                 rename = { from, to ->
                     moves += 1
@@ -61,10 +64,34 @@ class OwnedStagingDirectoryAndroidHostTest {
                     assertEquals(stage, b)
                     checks += 1
                     false
-                })
+                },
+                isUnlinkedDirectory = ::isHostUnlinkedDirectory)
         }
         assertEquals(1, checks)
         assertTrue(stage.listFiles()!!.isEmpty())
+    }
+
+    @Test
+    fun ancestorSymlinkComponentIsRejectedEvenWhenNormalized() = withDirectories { parent, stage ->
+        val link = File(parent, "link")
+        val unnormalized = File(File(link, ".."), stage.name)
+        val visited = mutableListOf<String>()
+        assertFailsWith<IllegalArgumentException> {
+            requireAndroidUnlinkedDirectoryPath(unnormalized) { component ->
+                visited += component.name
+                component.name != "link"
+            }
+        }
+        assertTrue("link" in visited, "unnormalized ancestor path must inspect link component before traversing")
+    }
+
+    private fun isHostUnlinkedDirectory(component: File): Boolean {
+        val attributes = Files.readAttributes(
+            component.toPath(),
+            BasicFileAttributes::class.java,
+            LinkOption.NOFOLLOW_LINKS
+        )
+        return attributes.isDirectory && !attributes.isSymbolicLink && !attributes.isOther
     }
 
     private inline fun withDirectories(block: (File, File) -> Unit) {

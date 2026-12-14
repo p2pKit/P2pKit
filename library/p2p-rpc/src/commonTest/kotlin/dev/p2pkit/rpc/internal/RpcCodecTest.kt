@@ -56,9 +56,10 @@ class RpcCodecTest {
         val rejected = listOf(
             "{\"a\":1,\"a\":2}", "{\"a\":1,\"\\u0061\":2}", "[".repeat(34) + "0" + "]".repeat(34),
             "[1,]", "{\"a\":01}", "true false", "\"bad\nstring\"", "{\"x\":NaN}",
+            "\"\\uD800\"", "\"\\uD83Dabc\"", "\"\\uDC00\"", "\"\\uDC00\\uD800\"", "\"\\uD800\\uD800\"",
         )
         for (input in rejected) assertFailsWith<RpcFailure>(input) { JsonPreflight(input).validate() }
-        JsonPreflight("{\"a\":[true,false,null,-1.5e+2],\"b\":\"ok\"}").validate()
+        JsonPreflight("{\"a\":[true,false,null,-1.5e+2],\"b\":\"ok\",\"c\":\"\\uD83D\\uDE00\"}").validate()
     }
 
     @Test

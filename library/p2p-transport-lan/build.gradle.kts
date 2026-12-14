@@ -97,6 +97,11 @@ val embeddedJmdnsDependency = files(embeddedJmdnsJar.flatMap { it.archiveFile })
 extensions.configure<KotlinMultiplatformAndroidComponentsExtension> {
     val nativeSockets = tasks.register<BuildAndroidLanSocketsTask>("buildAndroidLanSockets") {
         sdkDirectory.set(sdkComponents.sdkDirectory)
+        ndkSourceProperties.set(
+            sdkComponents.sdkDirectory.map {
+                it.file("ndk/${BuildAndroidLanSocketsTask.NDK_VERSION}/source.properties")
+            }
+        )
         sourceDirectory.set(layout.projectDirectory.dir("src/nativeInterop/androidSockets"))
         jniDirectory.set(layout.buildDirectory.dir("generated/android-lan-sockets/jni"))
     }
@@ -392,7 +397,16 @@ val macTcpCommit = providers.of(GitCommitValueSource::class) {
 }
 val macTcpDirty = providers.of(GitDirtyValueSource::class) {
     parameters.rootDirectory.set(rootProject.layout.projectDirectory)
-    parameters.relevantPaths.set(listOf("."))
+    parameters.relevantPaths.set(
+        listOf(
+            "buildSrc/src",
+            "scripts/build-macos-jvm-tcp.py",
+            "library/p2p-transport-lan/build.gradle.kts",
+            "library/p2p-transport-lan/src/jvmMain",
+            "library/p2p-transport-lan/src/jvmAndroidMain",
+            "library/p2p-transport-lan/src/nativeInterop/macosJvm",
+        )
+    )
 }
 val macTcpStamp = tasks.register("generateMacTcpBuildStamp") {
     val output = layout.buildDirectory.dir("generated/mac-tcp-stamp")
@@ -449,14 +463,16 @@ tasks.register<Test>("macTcpNativeTest") {
     description = "Explicit scoped JNI loopback ownership and readback tests, not physical LAN qualification."
     dependsOn(stageMacTcp, "jvmTestClasses")
     val standard = tasks.named<Test>("jvmTest")
-    testClassesDirs = standard.get().testClassesDirs
-    classpath = standard.get().classpath + files(macTcpDirectory.map { it.file("p2pkit-macos-tcp-manifest.jar") })
+    testClassesDirs = files(standard.map { it.testClassesDirs })
+    classpath = files(standard.map { it.classpath }, macTcpDirectory.map { it.file("p2pkit-macos-tcp-manifest.jar") })
     filter {
         includeTestsMatching("dev.p2pkit.transport.lan.MacLanNativeIntegrationTest")
         includeTestsMatching("dev.p2pkit.transport.lan.MacLanArtifactTest")
         includeTestsMatching("dev.p2pkit.transport.lan.MacBonjourNativeIntegrationTest")
     }
-    systemProperty("dev.p2pkit.lan.macos.nativeDir", macTcpDirectory.get().asFile.absolutePath)
+    jvmArgumentProviders.add(CommandLineArgumentProvider {
+        listOf("-Ddev.p2pkit.lan.macos.nativeDir=${macTcpDirectory.get().asFile.absolutePath}")
+    })
 }
 // Explicit native suite is separate from portable check; absence of a native stage is never reported as a pass.
 tasks.named<Test>("jvmTest") {
@@ -471,8 +487,8 @@ tasks.register<Test>("macInstalledBundleTest") {
     description = "Checks development-bundle signatures, pinned bytes and admission with owned Mac ARM64 fixtures."
     dependsOn("jvmTestClasses")
     val standard = tasks.named<Test>("jvmTest")
-    testClassesDirs = standard.get().testClassesDirs
-    classpath = standard.get().classpath
+    testClassesDirs = files(standard.map { it.testClassesDirs })
+    classpath = files(standard.map { it.classpath })
     filter {
         includeTestsMatching("dev.p2pkit.transport.lan.MacLanInstalledBundleNativeTest")
         includeTestsMatching("dev.p2pkit.transport.lan.MacLanInstalledBundlePolicyTest")

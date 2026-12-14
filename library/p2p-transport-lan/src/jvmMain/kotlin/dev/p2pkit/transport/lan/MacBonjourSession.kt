@@ -65,16 +65,18 @@ internal class MacBonjourBrowser(
         var query: MacBonjourRef? = null
     }
     private val entries = linkedMapOf<String, Entry>()
+    private var capacityWarned = false
 
     fun run(browser: MacBonjourRef, running: () -> Boolean, ready: () -> Unit) {
         ready()
         try {
             while (running()) {
-                repeat(16) {
-                    browser.poll()?.let { event ->
-                        check(event.kind == 1 || event.kind == 2)
-                        if (event.name != registration.localPeerId.value) acceptBrowse(event)
-                    }
+                var drained = 0
+                while (drained < 16) {
+                    val event = browser.poll() ?: break
+                    check(event.kind == 1 || event.kind == 2)
+                    if (event.name != registration.localPeerId.value) acceptBrowse(event)
+                    drained++
                 }
                 val now = clock()
                 // Timeout/invalid TXT explicitly withdraws previous admission; no stale dial endpoint is retained.
@@ -123,12 +125,22 @@ internal class MacBonjourBrowser(
     private fun acceptBrowse(event: MacBonjourEvent) {
         when (event.kind) {
             1 -> if (event.name !in entries) {
-                if (entries.size >= MAX_TRACKED_LAN_PEERS) throw IOException("Scoped Bonjour peer capacity exceeded")
+                if (entries.size >= MAX_TRACKED_LAN_PEERS) {
+                    if (!capacityWarned) {
+                        capacityWarned = true
+                        JvmLanDiag.log(
+                            "bonjour",
+                            "scoped Bonjour peer capacity ($MAX_TRACKED_LAN_PEERS) reached; ignoring excess peers"
+                        )
+                    }
+                    return
+                }
                 entries[event.name] = Entry()
             }
             2 -> {
                 entries[event.name]?.query?.close()
                 entries.remove(event.name)
+                if (entries.size < MAX_TRACKED_LAN_PEERS) capacityWarned = false
                 publish(event.name, null)
             }
         }

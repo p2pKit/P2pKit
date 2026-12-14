@@ -3,7 +3,6 @@ package dev.p2pkit.core.transfer
 import dev.p2pkit.core.internal.security.Sha256Hasher
 import kotlinx.io.Buffer
 import kotlinx.io.RawSource
-import kotlinx.io.readByteArray
 
 internal data class PreparedSourceHash(val sizeBytes: Long, val digest: Sha256Digest)
 
@@ -12,6 +11,7 @@ internal fun hashPreparedSource(source: RawSource, expectedSizeBytes: Long? = nu
     require(expectedSizeBytes == null || expectedSizeBytes >= 0L)
     val hasher = Sha256Hasher()
     val buffer = Buffer()
+    val scratch = ByteArray(HASH_CHUNK_BYTES)
     var total = 0L
     while (true) {
         val request = expectedSizeBytes?.let { (it - total).coerceIn(1L, HASH_CHUNK_BYTES.toLong()) }
@@ -24,8 +24,13 @@ internal fun hashPreparedSource(source: RawSource, expectedSizeBytes: Long? = nu
         if (expectedSizeBytes != null && read > expectedSizeBytes - total) {
             throw PreparedSourceChangedException("Prepared file grew before transmission")
         }
-        val bytes = buffer.readByteArray(read.toInt())
-        hasher.update(bytes)
+        var remaining = read.toInt()
+        while (remaining > 0) {
+            val copied = buffer.readAtMostTo(scratch, 0, remaining)
+            check(copied > 0) { "Buffer returned $copied bytes while draining $remaining hashed bytes" }
+            hasher.update(scratch, 0, copied)
+            remaining -= copied
+        }
         total += read
     }
     if (expectedSizeBytes != null && total != expectedSizeBytes) {

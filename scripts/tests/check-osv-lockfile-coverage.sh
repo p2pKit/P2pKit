@@ -35,7 +35,14 @@ git -C "$ROOT" ls-files --error-unmatch "$UPSTREAM_SBOM" >/dev/null 2>&1 ||
     fail "OSV workflow must scan the exact upstream advisory inventory once"
 [[ "$(grep -Ec '^[[:space:]]+--sbom=' "$WORKFLOW" || true)" == "1" ]] ||
     fail "OSV workflow must not admit other upstream SBOM inputs"
-python3 "$ROOT/scripts/validate-sbom.py" --upstream-inventory
+if command -v python3 >/dev/null 2>&1; then
+    PYTHON_BIN="python3"
+elif command -v python >/dev/null 2>&1; then
+    PYTHON_BIN="python"
+else
+    fail "python3 or python is required to validate the upstream SBOM inventory"
+fi
+"$PYTHON_BIN" "$ROOT/scripts/validate-sbom.py" --upstream-inventory
 
 git -C "$ROOT" ls-files --error-unmatch "osv-scanner.toml" >/dev/null 2>&1 ||
     fail "OSV exception policy is not tracked"

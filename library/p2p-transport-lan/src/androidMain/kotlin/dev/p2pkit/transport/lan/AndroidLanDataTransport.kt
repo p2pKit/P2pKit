@@ -15,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -83,8 +84,9 @@ internal class AndroidLanDataTransport(
     private val retainedSocketCleanup = mutableSetOf<Socket>()
     private val inboundAdmission = PerSourceAdmissionLimiter()
     private val io = AndroidLanIo(policy != null)
-    private val pathWatchdog = policy?.let {
-        SocketPathWatchdog(CoroutineScope(SupervisorJob() + io.setup)) {
+    private val pathWatchdogScope = policy?.let { CoroutineScope(SupervisorJob() + io.setup) }
+    private val pathWatchdog = pathWatchdogScope?.let { scope ->
+        SocketPathWatchdog(scope) {
             readAndroidSocketPathSnapshot(networkState)
         }
     }
@@ -592,8 +594,12 @@ internal class AndroidLanDataTransport(
 
     override suspend fun close(): Unit = startMutex.withLock {
         if (!closed) closed = true
-        stopLocked(preserveRestartPort = false)
-        networkState?.clear()
+        try {
+            stopLocked(preserveRestartPort = false)
+        } finally {
+            pathWatchdogScope?.cancel()
+            networkState?.clear()
+        }
     }
 
     private fun stopLocked(preserveRestartPort: Boolean) {
@@ -731,19 +737,32 @@ internal class AndroidLanDataTransport(
         socket: Socket,
         boundNetwork: Network? = null,
         route: OutboundRoute? = null
-    ): AndroidRawConnection = AndroidRawConnection(
-        socket, io = io, pathAllowed = policy?.let { selected ->
-            { selected.allowsAndroidSocket(socket, networkState?.selectedRoute(), boundNetwork) }
-        }, outboundRoute = route,
-        watchPath = pathWatchdog?.let { monitor -> { rejected ->
-            monitor.register({ snapshot ->
-                checkNotNull(policy).allowsAndroidSocket(socket, snapshot.route, boundNetwork) { remote ->
-                    snapshot.completeLocalAddresses?.contains(remote) ?:
-                        (NetworkInterface.getByInetAddress(remote) != null)
+    ): AndroidRawConnection {
+        if (socket.channel != null) {
+            runCatching { socket.keepAlive = true }
+            runCatching {
+                if (socket.sendBufferSize < TARGET_SOCKET_BUFFER_BYTES) {
+                    socket.sendBufferSize = TARGET_SOCKET_BUFFER_BYTES
                 }
-            }, rejected)
-        } },
-    )
+                if (socket.receiveBufferSize < TARGET_SOCKET_BUFFER_BYTES) {
+                    socket.receiveBufferSize = TARGET_SOCKET_BUFFER_BYTES
+                }
+            }
+        }
+        return AndroidRawConnection(
+            socket, io = io, pathAllowed = policy?.let { selected ->
+                { selected.allowsAndroidSocket(socket, networkState?.selectedRoute(), boundNetwork) }
+            }, outboundRoute = route,
+            watchPath = pathWatchdog?.let { monitor -> { rejected ->
+                monitor.register({ snapshot ->
+                    checkNotNull(policy).allowsAndroidSocket(socket, snapshot.route, boundNetwork) { remote ->
+                        snapshot.completeLocalAddresses?.contains(remote) ?:
+                            (NetworkInterface.getByInetAddress(remote) != null)
+                    }
+                }, rejected)
+            } },
+        )
+    }
 
     internal fun isInboundAddressAllowedForTest(
         actual: java.net.InetAddress,

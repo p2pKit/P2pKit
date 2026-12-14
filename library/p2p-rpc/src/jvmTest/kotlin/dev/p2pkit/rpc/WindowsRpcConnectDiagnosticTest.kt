@@ -70,4 +70,32 @@ class WindowsRpcConnectDiagnosticTest {
         assertEquals("causes=" + List(8) { "OTHER:UNCLASSIFIED" }.joinToString(",") + ",TRUNCATED",
             windowsRpcFailureCodes(deep))
     }
+
+    @Test
+    fun defaultDiagnosticReportGatesStderrBehindOptInProperty() = runTest {
+        val originalProp = System.getProperty(WINDOWS_RPC_STDERR_DIAGNOSTICS_PROPERTY)
+        val originalErr = System.err
+        val capture = java.io.ByteArrayOutputStream()
+        try {
+            System.clearProperty(WINDOWS_RPC_STDERR_DIAGNOSTICS_PROPERTY)
+            System.setErr(java.io.PrintStream(capture, true, Charsets.UTF_8))
+            assertFailsWith<IOException> {
+                windowsRpcConnectDiagnostic { throw IOException("silent by default") }
+            }
+            assertEquals("", capture.toString(Charsets.UTF_8))
+
+            System.setProperty(WINDOWS_RPC_STDERR_DIAGNOSTICS_PROPERTY, "true")
+            assertFailsWith<IOException> {
+                windowsRpcConnectDiagnostic { throw IOException("opted in") }
+            }
+            assertTrue(capture.toString(Charsets.UTF_8).contains("P2PKIT_RPC_WINDOWS_CONNECT_FAILURE"))
+        } finally {
+            System.setErr(originalErr)
+            if (originalProp == null) {
+                System.clearProperty(WINDOWS_RPC_STDERR_DIAGNOSTICS_PROPERTY)
+            } else {
+                System.setProperty(WINDOWS_RPC_STDERR_DIAGNOSTICS_PROPERTY, originalProp)
+            }
+        }
+    }
 }

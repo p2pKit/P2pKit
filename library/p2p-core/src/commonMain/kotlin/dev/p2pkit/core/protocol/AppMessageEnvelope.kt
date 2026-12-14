@@ -41,7 +41,7 @@ internal object AppMessageEnvelope {
                 metadata = message.metadata
             }
             is P2pMessage.Binary -> {
-                content = message.bytes
+                content = message.rawBytes
                 type = TYPE_BINARY
                 metadata = message.metadata
             }
@@ -70,7 +70,7 @@ internal object AppMessageEnvelope {
             writer.sizedU32(value)
         }
         writer.u64(content.size.toLong())
-        writer.bytes(sha256(content).copyBytes())
+        writer.digest(sha256(content))
         writer.bytes(content)
         check(writer.position == output.size)
         return output
@@ -85,7 +85,7 @@ internal object AppMessageEnvelope {
         }
         val decoded = try {
             val reader = Reader(payload)
-            if (!reader.bytes(MAGIC.size).contentEquals(MAGIC)) {
+            if (!reader.matchesMagic(MAGIC)) {
                 throw P2pError.ProtocolError("Invalid application message envelope magic")
             }
             if (reader.u8() != VERSION) {
@@ -181,20 +181,20 @@ internal object AppMessageEnvelope {
                     "Application content length $contentLength exceeds maximum"
                 )
             }
-            val expectedDigest = reader.bytes(32)
+            val digestOffset = reader.consumeDigestOffset()
             if (contentLength > Int.MAX_VALUE || reader.remaining != contentLength.toInt()) {
                 throw P2pError.ProtocolError(
                     "Application content length does not match envelope bytes"
                 )
             }
             val content = reader.bytes(contentLength.toInt())
-            if (!sha256(content).copyBytes().contentEquals(expectedDigest)) {
+            if (!sha256(content).contentEqualsSlice(payload, digestOffset)) {
                 throw P2pError.ProtocolError("Application content SHA-256 mismatch")
             }
             val message = if (type == TYPE_TEXT) {
                 P2pMessage.Text(content.decodeStrictUtf8("application text content"), metadata)
             } else {
-                P2pMessage.Binary(content, metadata)
+                P2pMessage.Binary(content, metadata, copy = false)
             }
             DecodedEnvelope(sequence, message)
         } catch (failure: IllegalArgumentException) {
@@ -267,6 +267,10 @@ internal object AppMessageEnvelope {
             for (shift in 56 downTo 0 step 8) output[position++] = (value ushr shift).toByte()
         }
         fun bytes(value: ByteArray) { value.copyInto(output, position); position += value.size }
+        fun digest(value: dev.p2pkit.core.transfer.Sha256Digest) {
+            value.copyInto(output, position)
+            position += dev.p2pkit.core.transfer.Sha256Digest.SIZE_BYTES
+        }
         fun sizedU16(value: ByteArray) { u16(value.size); bytes(value) }
         fun sizedU32(value: ByteArray) { u32(value.size); bytes(value) }
     }
@@ -275,26 +279,51 @@ internal object AppMessageEnvelope {
         var position: Int = 0
             private set
         val remaining: Int get() = input.size - position
-        fun u8(): Int = bytes(1)[0].toInt() and 0xff
+        fun matchesMagic(expected: ByteArray): Boolean {
+            if (remaining < expected.size) throw P2pError.ProtocolError("Truncated application envelope")
+            for (i in expected.indices) {
+                if (input[position + i] != expected[i]) return false
+            }
+            position += expected.size
+            return true
+        }
+        fun consumeDigestOffset(): Int {
+            if (remaining < 32) throw P2pError.ProtocolError("Truncated application envelope")
+            val start = position
+            position += 32
+            return start
+        }
+        fun u8(): Int {
+            if (remaining < 1) throw P2pError.ProtocolError("Truncated application envelope")
+            return input[position++].toInt() and 0xff
+        }
         fun u16(): Int {
-            val value = bytes(2)
-            return ((value[0].toInt() and 0xff) shl 8) or (value[1].toInt() and 0xff)
+            if (remaining < 2) throw P2pError.ProtocolError("Truncated application envelope")
+            val b0 = input[position++].toInt() and 0xff
+            val b1 = input[position++].toInt() and 0xff
+            return (b0 shl 8) or b1
         }
         fun u32(): Int {
-            val value = bytes(4)
-            val decoded = ((value[0].toInt() and 0xff) shl 24) or
-                ((value[1].toInt() and 0xff) shl 16) or
-                ((value[2].toInt() and 0xff) shl 8) or (value[3].toInt() and 0xff)
+            if (remaining < 4) throw P2pError.ProtocolError("Truncated application envelope")
+            val b0 = input[position++].toInt() and 0xff
+            val b1 = input[position++].toInt() and 0xff
+            val b2 = input[position++].toInt() and 0xff
+            val b3 = input[position++].toInt() and 0xff
+            val decoded = (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
             if (decoded < 0) throw P2pError.ProtocolError("Unsigned length exceeds supported range")
             return decoded
         }
         fun u64(): Long {
-            val value = bytes(8)
-            if (value[0].toInt() and 0x80 != 0) {
+            if (remaining < 8) throw P2pError.ProtocolError("Truncated application envelope")
+            val first = input[position].toInt() and 0xff
+            if (first and 0x80 != 0) {
                 throw P2pError.ProtocolError("Unsigned 64-bit value exceeds supported range")
             }
             var result = 0L
-            for (byte in value) result = (result shl 8) or (byte.toLong() and 0xff)
+            for (i in 0 until 8) {
+                result = (result shl 8) or (input[position + i].toLong() and 0xff)
+            }
+            position += 8
             return result
         }
         fun bytes(count: Int): ByteArray {

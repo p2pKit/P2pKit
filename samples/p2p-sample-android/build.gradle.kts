@@ -1,6 +1,7 @@
 import dev.p2pkit.build.ApplicationReleaseVersion
 import dev.p2pkit.build.GenerateSampleReleaseIdentityTask
 import dev.p2pkit.build.GitCommitValueSource
+import org.gradle.process.CommandLineArgumentProvider
 import java.time.Duration
 
 plugins {
@@ -32,8 +33,8 @@ android {
     }
 
     // Shared retirement logic is compiled only into host/device validation, never the app.
-    sourceSets.getByName("test").kotlin.srcDir("src/runtimeValidation/kotlin")
-    sourceSets.getByName("androidTest").kotlin.srcDir("src/runtimeValidation/kotlin")
+    sourceSets.getByName("test").kotlin.directories.add("src/runtimeValidation/kotlin")
+    sourceSets.getByName("androidTest").kotlin.directories.add("src/runtimeValidation/kotlin")
 
     buildTypes {
         release {
@@ -121,9 +122,16 @@ tasks.withType<Test>().configureEach {
         .withNormalizer(ClasspathNormalizer::class.java)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.usePreinstrumentedJars", "true")
-    systemProperty("robolectric.dependency.dir", layout.buildDirectory.dir("robolectric-sdks").get().asFile)
+    val robolectricDir = prepareRobolectricSdk.map { it.destinationDir }
     val temporaryFiles = layout.buildDirectory.dir("host-test-tmp")
-    systemProperty("java.io.tmpdir", temporaryFiles.get().asFile)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf(
+                "-Drobolectric.dependency.dir=${robolectricDir.get().absolutePath}",
+                "-Djava.io.tmpdir=${temporaryFiles.get().asFile.absolutePath}",
+            )
+        }
+    )
     doFirst {
         val directory = temporaryFiles.get().asFile
         check(directory.isDirectory || directory.mkdirs()) { "Cannot create host-test temporary directory" }

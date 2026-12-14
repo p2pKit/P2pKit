@@ -112,7 +112,9 @@ internal fun HelloPayload.toPeer(): Peer = Peer(
     id = PeerId(peerId),
     name = deviceName,
     platform = parsePlatform(platform),
-    supportedTransports = supportedTransports.mapNotNull { runCatching { TransportKind.valueOf(it) }.getOrNull() }.toSet()
+    supportedTransports = supportedTransports
+        .mapNotNull { runCatching { TransportKind.valueOf(it) }.getOrNull() }
+        .toSet()
 )
 
 private fun parsePlatform(name: String): Platform =

@@ -729,6 +729,34 @@ class AndroidNetworkProvisioningManagerTest {
     }
 
     @Test
+    fun closeCancelsAwaitingJoinAndReleasesActiveHotspotWithoutWaitingForOsTimeout() = runBlocking<Unit> {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val network = NetworkState.ConnectedToWifi(null, listOf("192.168.43.55"))
+        val wifi = FakeWifiManagerWrapper(
+            FakeWifiManagerWrapper.Behavior.StartAndJoin(
+                testCreds, listOf("192.168.43.1"), network,
+                joinEntered = entered, joinRelease = release
+            )
+        )
+        val mgr = AndroidNetworkProvisioningManager(ctx(), wifi)
+        try {
+            assertIs<LocalNetworkResult.Started>(mgr.startLocalNetwork())
+            val hotspot = assertNotNull(wifi.lastHandle)
+            val join = async { mgr.joinLocalNetwork(testCreds) }
+            withTimeout(2_000) { entered.await() }
+            withTimeout(2_000) { mgr.close() }
+            assertTrue(hotspot.isClosed, "close() must release active hotspot without waiting on OS join timeout")
+            val result = assertIs<JoinNetworkResult.Failed>(withTimeout(2_000) { join.await() })
+            assertIs<NetworkProvisioningError.ManagerClosed>(result.error)
+            assertEquals(NetworkProvisioningState.Closed, mgr.state.value)
+        } finally {
+            release.complete(Unit)
+            mgr.close()
+        }
+    }
+
+    @Test
     fun shutdownOwnsTerminalHotspotCleanupWhileAnotherAcquisitionIsPending() = runBlocking<Unit> {
         for (cancelParent in listOf(false, true)) {
             val parent = Job()

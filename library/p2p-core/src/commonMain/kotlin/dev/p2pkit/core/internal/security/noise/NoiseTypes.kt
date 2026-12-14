@@ -12,6 +12,42 @@ internal enum class NoiseRole {
     Responder,
 }
 
+/** Reusable keyed ChaCha20-Poly1305 AEAD state owned by a single [NoiseCipherState]. */
+internal interface NoiseAeadCipher {
+    fun encrypt(
+        nonce: ByteArray,
+        associatedData: ByteArray,
+        plaintext: ByteArray,
+        plaintextOffset: Int = 0,
+        plaintextLength: Int = plaintext.size - plaintextOffset,
+    ): ByteArray
+
+    /**
+     * Encrypt directly into a 2-byte big-endian length-prefixed secure record frame
+     * `[lenHi, lenLo, ciphertext..., tag(16)]` in a single allocation.
+     */
+    fun encryptIntoLengthPrefixedFrame(
+        nonce: ByteArray,
+        associatedData: ByteArray,
+        plaintext: ByteArray,
+        plaintextOffset: Int = 0,
+        plaintextLength: Int = plaintext.size - plaintextOffset,
+    ): ByteArray {
+        val ciphertext = encrypt(nonce, associatedData, plaintext, plaintextOffset, plaintextLength)
+        return SecureRecordFrame.encode(ciphertext)
+    }
+
+    fun decrypt(
+        nonce: ByteArray,
+        associatedData: ByteArray,
+        ciphertext: ByteArray,
+        ciphertextOffset: Int = 0,
+        ciphertextLength: Int = ciphertext.size - ciphertextOffset,
+    ): ByteArray
+
+    fun destroy()
+}
+
 /**
  * Noise-only primitives. Implementations must delegate every primitive to the
  * explicitly selected platform cryptography provider.
@@ -34,6 +70,9 @@ internal interface NoiseCryptography {
         associatedData: ByteArray,
         ciphertext: ByteArray,
     ): ByteArray
+
+    /** Optional reusable keyed cipher avoiding per-record key decoding on the transport hot path. */
+    fun newChaCha20Poly1305Cipher(key: ByteArray): NoiseAeadCipher? = null
 }
 
 internal class NoiseKeyPair(

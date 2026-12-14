@@ -81,6 +81,12 @@ internal interface WifiManagerWrapper {
      * The default keeps host-test fakes source-compatible.
      */
     fun closePendingResources(): List<Throwable> = emptyList()
+
+    /**
+     * Retry native cleanup before a Wi-Fi join without treating an actively
+     * running concurrent hotspot acquisition as a cleanup failure.
+     */
+    fun closePendingJoinResources(): List<Throwable> = closePendingResources()
 }
 
 internal sealed class HotspotStartResult {

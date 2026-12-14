@@ -162,6 +162,7 @@ internal class WifiManagerWrapperImpl(
                 throw failure
             }
             cont.invokeOnCancellation {
+                hotspotRequest.markAbandoned(requestToken)
                 handleHolder.cancelAndTake()?.let(::closeOrRetain)
             }
         }
@@ -223,7 +224,9 @@ internal class WifiManagerWrapperImpl(
                             if (cont.isActive) {
                                 runCatching {
                                     cont.resume(
-                                        JoinResult.Failed("another provisioning manager owns the process network binding")
+                                        JoinResult.Failed(
+                                            "another provisioning manager owns the process network binding"
+                                        )
                                     )
                                 }
                             }
@@ -298,7 +301,9 @@ internal class WifiManagerWrapperImpl(
                         if (cont.isActive) {
                             runCatching {
                                 cont.resume(
-                                    JoinResult.Failed("network unavailable — user declined, SSID not found, or wrong passphrase")
+                                    JoinResult.Failed(
+                                        "network unavailable — user declined, SSID not found, or wrong passphrase"
+                                    )
                                 )
                             }
                         }
@@ -310,7 +315,9 @@ internal class WifiManagerWrapperImpl(
                         if (cont.isActive) {
                             runCatching {
                                 cont.resume(
-                                    JoinResult.Failed("network unavailable — user declined, SSID not found, or wrong passphrase")
+                                    JoinResult.Failed(
+                                        "network unavailable — user declined, SSID not found, or wrong passphrase"
+                                    )
                                 )
                             }
                         }
@@ -371,6 +378,17 @@ internal class WifiManagerWrapperImpl(
     override fun closePendingResources(): List<Throwable> = buildList {
         addAll(pendingCleanup.retryAll())
         if (hotspotRequest.isPending()) {
+            add(
+                IllegalStateException(
+                    "LocalOnlyHotspot request is still awaiting its terminal OS callback"
+                )
+            )
+        }
+    }
+
+    override fun closePendingJoinResources(): List<Throwable> = buildList {
+        addAll(pendingCleanup.retryAll())
+        if (hotspotRequest.isAbandoned()) {
             add(
                 IllegalStateException(
                     "LocalOnlyHotspot request is still awaiting its terminal OS callback"

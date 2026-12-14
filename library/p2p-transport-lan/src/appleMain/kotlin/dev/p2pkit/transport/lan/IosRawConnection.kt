@@ -246,7 +246,10 @@ internal class IosRawConnection private constructor(
             throw IllegalStateException("connection closed")
         }
         if (_state.value == ConnectionState.Connecting) {
-            IosLanDebug.log("conn", "write(${bytes.size}): state=Connecting, awaiting transition (<=${writeReadyTimeoutMillis}ms)")
+            IosLanDebug.log(
+                "conn",
+                "write(${bytes.size}): state=Connecting, awaiting transition (<=${writeReadyTimeoutMillis}ms)"
+            )
             val terminal = withTimeoutOrNull(writeReadyTimeoutMillis) {
                 _state.first { it != ConnectionState.Connecting }
             }
@@ -305,7 +308,10 @@ internal class IosRawConnection private constructor(
                             is_complete = false,
                             completion = sendCompletion@ { error ->
                                 if (error != null) {
-                                    IosLanDebug.log("conn", "write(${bytes.size}): completion ERROR — flipping state to Closed")
+                                    IosLanDebug.log(
+                                        "conn",
+                                        "write(${bytes.size}): completion ERROR — flipping state to Closed"
+                                    )
                                     // Flip state to Closed AND latch closed=true
                                     // before resuming with the exception. Without
                                     // this the session-level keep-alive only learns

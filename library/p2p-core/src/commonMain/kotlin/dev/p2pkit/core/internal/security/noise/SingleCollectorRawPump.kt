@@ -2,6 +2,7 @@ package dev.p2pkit.core.internal.security.noise
 
 import dev.p2pkit.core.ConnectionState
 import dev.p2pkit.core.PayloadBudget
+import dev.p2pkit.core.internal.blockingCleanupDispatcher
 import dev.p2pkit.core.reserveOrThrow
 import dev.p2pkit.core.transport.RawConnection
 import kotlinx.coroutines.CancellationException
@@ -49,15 +50,14 @@ internal class SingleCollectorRawPump(
 
     private val ownerJob = SupervisorJob(parentScope.coroutineContext[Job])
     private val ownerScope = CoroutineScope(parentScope.coroutineContext + ownerJob)
-    private val chunks = Channel<ByteArray>(
-        capacity = RAW_PUMP_CHANNEL_CAPACITY,
-        onUndeliveredElement = { bytes -> bytes.wipe() },
-    )
+    private val chunks = Channel<ByteArray>(capacity = RAW_PUMP_CHANNEL_CAPACITY)
     private val readMutex = Mutex()
     private val rawCloseMutex = Mutex()
-    private val rawCloseScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val rawCloseScope = CoroutineScope(SupervisorJob() + blockingCleanupDispatcher())
     private var currentChunk: ByteArray? = null
     private var currentOffset: Int = 0
+    @kotlin.concurrent.Volatile
+    private var closed: Boolean = false
     private var rawCloseAttempted: Boolean = false
     private var rawCloseTask: Deferred<Throwable?>? = null
 
@@ -69,12 +69,7 @@ internal class SingleCollectorRawPump(
                 while (offset < bytes.size) {
                     val end = minOf(offset + RAW_PUMP_SEGMENT_BYTES, bytes.size)
                     val segment = bytes.copyOfRange(offset, end)
-                    try {
-                        chunks.send(segment)
-                    } catch (cause: Throwable) {
-                        segment.wipe()
-                        throw cause
-                    }
+                    chunks.send(segment)
                     offset = end
                 }
             }
@@ -102,8 +97,20 @@ internal class SingleCollectorRawPump(
     suspend fun readExactlyOrNull(byteCount: Int): ByteArray? {
         require(byteCount >= 0) { "byteCount must not be negative" }
         if (byteCount == 0) return ByteArray(0)
+        val result = ByteArray(byteCount)
+        return if (readExactlyIntoOrNull(result, 0, byteCount)) result else null
+    }
+
+    suspend fun readExactlyIntoOrNull(
+        destination: ByteArray,
+        offset: Int = 0,
+        byteCount: Int = destination.size - offset,
+    ): Boolean {
+        require(byteCount >= 0 && offset >= 0 && offset <= destination.size - byteCount) {
+            "Invalid destination range"
+        }
+        if (byteCount == 0) return true
         return readMutex.withLock {
-            val result = ByteArray(byteCount)
             var resultOffset = 0
             try {
                 while (resultOffset < byteCount) {
@@ -115,8 +122,7 @@ internal class SingleCollectorRawPump(
                             val failure = received.exceptionOrNull()
                             if (failure != null) throw failure
                             if (resultOffset == 0) {
-                                result.wipe()
-                                return@withLock null
+                                return@withLock false
                             }
                             throw NoiseTransportEofException(
                                 "Raw connection ended after $resultOffset of $byteCount required bytes",
@@ -128,23 +134,24 @@ internal class SingleCollectorRawPump(
 
                     val copyCount = minOf(byteCount - resultOffset, chunk.size - currentOffset)
                     chunk.copyInto(
-                        destination = result,
-                        destinationOffset = resultOffset,
+                        destination = destination,
+                        destinationOffset = offset + resultOffset,
                         startIndex = currentOffset,
                         endIndex = currentOffset + copyCount,
                     )
                     resultOffset += copyCount
                     currentOffset += copyCount
                     if (currentOffset == chunk.size) {
-                        chunk.wipe()
                         currentChunk = null
                         currentOffset = 0
                     }
                 }
-                result
-            } catch (cause: Throwable) {
-                result.wipe()
-                throw cause
+                true
+            } finally {
+                if (closed) {
+                    currentChunk = null
+                    currentOffset = 0
+                }
             }
         }
     }
@@ -167,10 +174,16 @@ internal class SingleCollectorRawPump(
                     NoiseProtocolException("Timed out stopping the secure raw collector"),
                 )
             }
-            currentChunk?.wipe()
-            currentChunk = null
-            currentOffset = 0
+            closed = true
             chunks.cancel()
+            if (readMutex.tryLock()) {
+                try {
+                    currentChunk = null
+                    currentOffset = 0
+                } finally {
+                    readMutex.unlock()
+                }
+            }
             buffersDetached.value = true
             collectorJob.invokeOnCompletion {
                 if (buffersDetached.value) bufferAllowance?.release()

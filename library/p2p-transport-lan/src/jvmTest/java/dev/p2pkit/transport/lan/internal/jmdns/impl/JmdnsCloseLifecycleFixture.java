@@ -3,6 +3,7 @@ package dev.p2pkit.transport.lan.internal.jmdns.impl;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -54,7 +55,6 @@ public final class JmdnsCloseLifecycleFixture {
     private static final long STEP_MILLIS = 5_000;
     private static final long JOIN_MILLIS = 1_000;
     private static final int RESPONDER_QUERY_ID = 0x410;
-    private static final int LOCAL_QUERY_PORT = 45_002;
     private static final List<String> MODES = List.of(
             "control", "failed_recovery", "shared_close", "close_wins",
             "recovery_wins", "responder_close", "callback_executor", "cleanup_retry",
@@ -372,11 +372,15 @@ public final class JmdnsCloseLifecycleFixture {
         query.addQuestion(DNSQuestion.newQuestion(service.getQualifiedName(), DNSRecordType.TYPE_SRV,
                 DNSRecordClass.CLASS_IN, DNSRecordClass.NOT_UNIQUE));
         byte[] bytes = query.data();
+        int localQueryPort;
+        try (DatagramSocket ephemeralProbe = new DatagramSocket(0, f.address)) {
+            localQueryPort = ephemeralProbe.getLocalPort();
+        }
         DNSIncoming incoming = new DNSIncoming(new DatagramPacket(
-                bytes, bytes.length, f.address, LOCAL_QUERY_PORT));
+                bytes, bytes.length, f.address, localQueryPort));
         require(incoming.getId() == RESPONDER_QUERY_ID && !incoming.isMulticast(),
                 "real_query_discriminator_not_preserved");
-        f.dns.startResponder(incoming, f.address, LOCAL_QUERY_PORT);
+        f.dns.startResponder(incoming, f.address, localQueryPort);
         await(f.control.responderSendFailed, STEP_MILLIS, "real_responder_send_failure_missing");
         awaitCondition(() -> {
             JmDNSLifecycle.Snapshot snapshot = f.snapshot();

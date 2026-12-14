@@ -258,7 +258,8 @@ tasks.named<Test>("jvmTest") {
     doFirst {
         if (rpcJvmTestHost.get() == "windows") {
             val controls = verifyRpcWindowsLoaderJdk21.get().state
-            check(controls.executed && !controls.skipped && controls.failure == null) {
+            val failure: Throwable? = controls.failure
+            check(controls.executed && !controls.skipped && failure == null) {
                 "Windows RPC JVM tests require completed, unskipped adapter controls"
             }
         }

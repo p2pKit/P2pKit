@@ -35,7 +35,7 @@ internal class Chunker(
                 }
                 encoded to true
             }
-            is P2pMessage.Binary -> message.bytes to false
+            is P2pMessage.Binary -> message.rawBytes to false
         }
         if (bytes.size.toLong() > maxPayloadBytes) {
             throw P2pError.PayloadTooLarge(maxBytes = maxPayloadBytes, actualBytes = bytes.size.toLong())

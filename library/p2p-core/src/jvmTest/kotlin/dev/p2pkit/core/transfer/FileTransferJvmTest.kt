@@ -209,6 +209,28 @@ class FileTransferJvmTest {
     }
 
     @Test
+    fun durableDestinationPreservesUtf16SurrogateBoundaryInStagingPrefix() = runBlocking {
+        val emojiAtBoundary = "${"a".repeat(47)}\uD83D\uDE00.bin"
+        val prefix = tempPrefix(emojiAtBoundary)
+        assertEquals(".p2pkit-${"a".repeat(47)}.", prefix)
+        assertFalse(prefix.any { it.isHighSurrogate() || it.isLowSurrogate() })
+
+        val directory = Files.createTempDirectory("p2pkit-durable-surrogate-").toFile()
+        tempFiles.add(directory)
+        val target = File(directory, emojiAtBoundary)
+        val destination = durableFileDestination(target)
+        try {
+            val sink = destination.openSink()
+            val buffer = Buffer().apply { write(byteArrayOf(42)) }
+            sink.write(buffer, buffer.size)
+            destination.commit()
+            assertContentEquals(byteArrayOf(42), target.readBytes())
+        } finally {
+            destination.abort(cause = null)
+        }
+    }
+
+    @Test
     fun durableDestinationUsesSiblingStagingAndPrivatePosixPermissions() = runBlocking {
         val directory = Files.createTempDirectory("p2pkit-durable-permissions-").toFile()
         tempFiles.add(directory)

@@ -1,5 +1,6 @@
 import dev.p2pkit.build.P2pPomMetadata
 import kotlinx.validation.KotlinApiBuildTask
+import org.gradle.process.CommandLineArgumentProvider
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import java.time.Duration
 import javax.xml.parsers.DocumentBuilderFactory
@@ -69,9 +70,16 @@ tasks.withType<Test>().configureEach {
     // Robolectric must not download unchecked runtime JARs outside Gradle.
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.usePreinstrumentedJars", "true")
-    systemProperty("robolectric.dependency.dir", layout.buildDirectory.dir("robolectric-sdks").get().asFile)
+    val robolectricDir = prepareRobolectricSdks.map { it.destinationDir }
     val temporaryFiles = layout.buildDirectory.dir("host-test-tmp")
-    systemProperty("java.io.tmpdir", temporaryFiles.get().asFile)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf(
+                "-Drobolectric.dependency.dir=${robolectricDir.get().absolutePath}",
+                "-Djava.io.tmpdir=${temporaryFiles.get().asFile.absolutePath}",
+            )
+        }
+    )
     doFirst {
         val directory = temporaryFiles.get().asFile
         check(directory.isDirectory || directory.mkdirs()) { "Cannot create host-test temporary directory" }

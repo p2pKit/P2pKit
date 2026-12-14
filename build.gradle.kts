@@ -345,10 +345,66 @@ subprojects {
     }
 }
 
-val checkPublicConstantAbiPolicy = tasks.register<Exec>("checkPublicConstantAbiPolicy") {
+val checkPublicConstantAbiPolicy = tasks.register("checkPublicConstantAbiPolicy") {
     group = "verification"
     description = "Exercises the constant ABI guard against real compiled positive and negative fixtures."
-    commandLine("bash", layout.projectDirectory.file("scripts/tests/check-public-constant-abi.sh").asFile)
+    val sourceFile = layout.projectDirectory.file("buildSrc/src/main/java/dev/p2pkit/build/PublicConstantAbi.java")
+    val testFile = layout.projectDirectory.file("scripts/tests/PublicConstantAbiTest.java")
+    inputs.files(sourceFile, testFile)
+    doLast {
+        val isWindows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+        val binDir = file(System.getProperty("java.home")).resolve("bin")
+        val javac = binDir.resolve(if (isWindows) "javac.exe" else "javac")
+        val java = binDir.resolve(if (isWindows) "java.exe" else "java")
+        check(javac.isFile && java.isFile) { "JDK tools not found under ${binDir.absolutePath}" }
+        val tmpRoot = Files.createTempDirectory("p2pkit-constant-abi.")
+        try {
+            val runnerDir = tmpRoot.resolve("runner")
+            Files.createDirectories(runnerDir)
+            fun runChecked(label: String, command: List<String>) {
+                val process = ProcessBuilder(command)
+                    .redirectErrorStream(true)
+                    .start()
+                val output = process.inputStream.bufferedReader().use { it.readText() }
+                val exit = process.waitFor()
+                if (exit != 0) {
+                    throw GradleException("$label failed (exit $exit):\n$output")
+                }
+            }
+            runChecked(
+                "javac PublicConstantAbiTest",
+                listOf(
+                    javac.absolutePath,
+                    "-J-Xmx256m",
+                    "--release",
+                    "17",
+                    "-proc:none",
+                    "-encoding",
+                    "UTF-8",
+                    "-Xlint:all",
+                    "-Werror",
+                    "-d",
+                    runnerDir.toAbsolutePath().toString(),
+                    sourceFile.asFile.absolutePath,
+                    testFile.asFile.absolutePath,
+                ),
+            )
+            runChecked(
+                "java PublicConstantAbiTest",
+                listOf(
+                    java.absolutePath,
+                    "-Xmx256m",
+                    "-XX:ActiveProcessorCount=2",
+                    "-cp",
+                    runnerDir.toAbsolutePath().toString(),
+                    "dev.p2pkit.build.PublicConstantAbiTest",
+                    tmpRoot.toAbsolutePath().toString(),
+                ),
+            )
+        } finally {
+            tmpRoot.toFile().deleteRecursively()
+        }
+    }
 }
 
 val verifyBuildPluginSecurityFloors = tasks.register("verifyBuildPluginSecurityFloors") {

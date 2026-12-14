@@ -250,6 +250,8 @@ class NoiseXXHandshakeTest {
     fun providerCancellationIsPreservedAndCipherStillFailsClosed() {
         val cancellation = CancellationException("provider operation cancelled")
         val cancellingCryptography = object : NoiseCryptography by cryptography {
+            override fun newChaCha20Poly1305Cipher(key: ByteArray): NoiseAeadCipher? = null
+
             override fun chacha20Poly1305Encrypt(
                 key: ByteArray,
                 nonce: ByteArray,
