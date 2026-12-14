@@ -288,8 +288,8 @@ public class AndroidNetworkProvisioningManager internal constructor(
                     val read = readHotspotCredentials(h)
                     val creds = read.getOrNull()
                     val credentialFailure = read.exceptionOrNull()
+                    val ips = if (credentialFailure == null) collectInterfaceIPs() else emptyList()
                     val result = if (credentialFailure == null) {
-                        val ips = collectInterfaceIPs()
                         buildStartedResult(creds, ips)
                     } else {
                         LocalNetworkResult.Failed(mapStartException(credentialFailure))

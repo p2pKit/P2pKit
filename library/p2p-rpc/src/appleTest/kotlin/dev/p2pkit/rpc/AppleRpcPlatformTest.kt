@@ -38,12 +38,12 @@ class AppleRpcPlatformTest {
         val wire = RpcWire.encode(
             WireMessage(
                 kind = WireKind.Invoke,
-                requestId = newWireId(),
-                hostIncarnation = newWireId(),
+                id = newWireId(),
+                incarnation = newWireId(),
                 name = "ping",
                 version = 1,
-                deadlineMs = 5_000L,
-                generation = 1L,
+                budgetMillis = 5_000,
+                attempt = 1,
                 body = encodedBody
             )
         )

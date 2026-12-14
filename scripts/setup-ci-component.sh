@@ -50,6 +50,7 @@ if [[ "${RUNNER_OS:-}" == macOS ]]; then
     [[ "${version%%$'\n'*}" == 'Xcode 26.3' ]] || exit 1
   fi
   echo "DEVELOPER_DIR=$xcode" >> "$GITHUB_ENV"
+  xcodegen_bin_dir=""
   if [[ "$component" == apple-* || "$component" == compatibility || "$component" == consumers ]]; then
     xcodegen_bin_dir="$(scripts/install-xcodegen.sh "$RUNNER_TEMP/p2pkit-xcodegen")"
     echo "$xcodegen_bin_dir" >> "$GITHUB_PATH"

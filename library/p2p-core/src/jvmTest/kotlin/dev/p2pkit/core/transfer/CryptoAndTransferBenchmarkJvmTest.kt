@@ -31,7 +31,7 @@ class CryptoAndTransferBenchmarkJvmTest {
         val file = Files.createTempFile("p2pkit-bench-verify-", ".bin").toFile()
         try {
             file.writeBytes(sample)
-            val prepared = prepareFileSource(file)
+            val prepared = prepareJvmFileSource(file)
             val expected = Sha256Hasher().also { it.update(sample) }.finish()
             assertEquals(expected, prepared.sha256)
             assertEquals(sample.size.toLong(), prepared.sizeBytes)
@@ -116,7 +116,7 @@ class CryptoAndTransferBenchmarkJvmTest {
         val prepNanos = try {
             file.writeBytes(payload)
             val start = System.nanoTime()
-            val prepared = prepareFileSource(file)
+            val prepared = prepareJvmFileSource(file)
             assertEquals(digest, prepared.sha256)
             maxOf(1L, System.nanoTime() - start)
         } finally {
