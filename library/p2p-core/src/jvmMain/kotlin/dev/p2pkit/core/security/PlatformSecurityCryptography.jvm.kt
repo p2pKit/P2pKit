@@ -31,18 +31,30 @@ private fun selectFastChaChaProvider(vararg names: String): Provider? {
     return null
 }
 
-private fun probeChaCha20Poly1305(provider: Provider): Boolean = try {
-    val key = SecretKeySpec(ByteArray(32), "ChaCha20")
-    val iv = IvParameterSpec(ByteArray(12))
-    val plaintext = byteArrayOf(1, 2, 3, 4)
-    val cipher = Cipher.getInstance("ChaCha20-Poly1305", provider)
-    cipher.init(Cipher.ENCRYPT_MODE, key, iv)
-    val ciphertext = cipher.doFinal(plaintext)
-    cipher.init(Cipher.DECRYPT_MODE, key, iv)
-    val decrypted = cipher.doFinal(ciphertext)
-    decrypted.contentEquals(plaintext)
-} catch (_: Exception) {
-    false
+private fun probeChaCha20Poly1305(provider: Provider): Boolean {
+    return try {
+        val key = SecretKeySpec(ByteArray(32), "ChaCha20")
+        val iv1 = IvParameterSpec(ByteArray(12) { if (it == 11) 1 else 0 })
+        val iv2 = IvParameterSpec(ByteArray(12) { if (it == 11) 2 else 0 })
+        val plaintext = byteArrayOf(1, 2, 3, 4)
+        val cipher = Cipher.getInstance("ChaCha20-Poly1305", provider)
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv1)
+        val framed = ByteArray(SECURE_RECORD_HEADER_SIZE_BYTES + plaintext.size + NOISE_AEAD_TAG_SIZE_BYTES)
+        val written = cipher.doFinal(plaintext, 0, plaintext.size, framed, SECURE_RECORD_HEADER_SIZE_BYTES)
+        if (written != plaintext.size + NOISE_AEAD_TAG_SIZE_BYTES) return false
+        cipher.init(Cipher.DECRYPT_MODE, key, iv1)
+        val decrypted = cipher.doFinal(framed, SECURE_RECORD_HEADER_SIZE_BYTES, written)
+        if (!decrypted.contentEquals(plaintext)) return false
+        // Also verify empty plaintext and consecutive nonce reuse on the same Cipher instance.
+        cipher.init(Cipher.ENCRYPT_MODE, key, iv2)
+        val emptyFramed = ByteArray(SECURE_RECORD_HEADER_SIZE_BYTES + NOISE_AEAD_TAG_SIZE_BYTES)
+        val emptyWritten = cipher.doFinal(emptyFramed, SECURE_RECORD_HEADER_SIZE_BYTES)
+        if (emptyWritten != NOISE_AEAD_TAG_SIZE_BYTES) return false
+        cipher.init(Cipher.DECRYPT_MODE, key, iv2)
+        cipher.doFinal(emptyFramed, SECURE_RECORD_HEADER_SIZE_BYTES, emptyWritten).isEmpty()
+    } catch (_: Exception) {
+        false
+    }
 }
 
 private class JceAcceleratedSecurityCryptography(
@@ -107,7 +119,11 @@ private class JceChaCha20Poly1305Cipher(
         val activeKey = checkNotNull(secretKey) { "Noise AEAD cipher is destroyed" }
         activeCipher.init(Cipher.ENCRYPT_MODE, activeKey, IvParameterSpec(nonce))
         if (associatedData.isNotEmpty()) activeCipher.updateAAD(associatedData)
-        return activeCipher.doFinal(plaintext, plaintextOffset, plaintextLength)
+        return if (plaintextLength == 0) {
+            activeCipher.doFinal()
+        } else {
+            activeCipher.doFinal(plaintext, plaintextOffset, plaintextLength)
+        }
     }
 
     override fun encryptIntoLengthPrefixedFrame(
@@ -126,13 +142,17 @@ private class JceChaCha20Poly1305Cipher(
         output[1] = ciphertextLength.toByte()
         activeCipher.init(Cipher.ENCRYPT_MODE, activeKey, IvParameterSpec(nonce))
         if (associatedData.isNotEmpty()) activeCipher.updateAAD(associatedData)
-        val written = activeCipher.doFinal(
-            plaintext,
-            plaintextOffset,
-            plaintextLength,
-            output,
-            SECURE_RECORD_HEADER_SIZE_BYTES
-        )
+        val written = if (plaintextLength == 0) {
+            activeCipher.doFinal(output, SECURE_RECORD_HEADER_SIZE_BYTES)
+        } else {
+            activeCipher.doFinal(
+                plaintext,
+                plaintextOffset,
+                plaintextLength,
+                output,
+                SECURE_RECORD_HEADER_SIZE_BYTES
+            )
+        }
         check(written == ciphertextLength) {
             "ChaCha20-Poly1305 wrote $written bytes, expected $ciphertextLength"
         }

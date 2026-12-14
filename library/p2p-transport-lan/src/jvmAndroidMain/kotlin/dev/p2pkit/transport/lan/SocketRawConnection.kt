@@ -61,9 +61,10 @@ internal open class SocketRawConnection(
     override val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
     private val writeLock = Mutex()
+    private val watchdogLock = Any()
     private val writeState = AtomicInteger(WRITE_DONE)
-    @Volatile private var writeGeneration: Long = 0L
-    @Volatile private var writeDeadlineNanos: Long = 0L
+    private var writeGeneration: Long = 0L
+    private var writeDeadlineNanos: Long = 0L
     private var writeWatchdog: Job? = null
     // Production sockets use readiness. Injected legacy/fake Socket implementations retain their
     // blocking regression path; no readiness backend may wrap an unowned descriptor by reflection.
@@ -148,12 +149,13 @@ internal open class SocketRawConnection(
             // forever. A lazy per-connection deadline monitor on [connScope]
             // closes the socket once [writeTimeoutMillis] passes without
             // spawning or cancelling a coroutine on every fast frame write.
-            val generation = writeGeneration + 1L
-            writeGeneration = generation
-            writeDeadlineNanos = System.nanoTime() + writeTimeoutMillis * 1_000_000L
-            writeState.set(WRITE_INFLIGHT)
-            if (writeWatchdog?.isActive != true) {
-                writeWatchdog = connScope.launch { monitorWriteDeadlines() }
+            synchronized(watchdogLock) {
+                writeGeneration += 1L
+                writeDeadlineNanos = System.nanoTime() + writeTimeoutMillis * 1_000_000L
+                writeState.set(WRITE_INFLIGHT)
+                if (writeWatchdog == null) {
+                    writeWatchdog = connScope.launch { monitorWriteDeadlines() }
+                }
             }
             try {
                 try {
@@ -197,26 +199,48 @@ internal open class SocketRawConnection(
                     )
                 }
             } finally {
-                writeDeadlineNanos = 0L
-                writeState.compareAndSet(WRITE_INFLIGHT, WRITE_DONE)
+                synchronized(watchdogLock) {
+                    writeDeadlineNanos = 0L
+                    writeState.compareAndSet(WRITE_INFLIGHT, WRITE_DONE)
+                }
             }
         }
     }
 
     private suspend fun monitorWriteDeadlines() {
-        while (currentCoroutineContext().isActive && !socketClosed.get()) {
-            val deadline = writeDeadlineNanos
-            if (deadline == 0L) return
-            val generation = writeGeneration
-            val remainingMillis = ((deadline - System.nanoTime() + 999_999L) / 1_000_000L).coerceAtLeast(1L)
-            delay(remainingMillis)
-            if (writeDeadlineNanos != 0L && writeGeneration == generation && System.nanoTime() >= deadline) {
-                if (writeState.compareAndSet(WRITE_INFLIGHT, WRITE_TIMED_OUT)) {
-                    logConn("$label WRITE TIMEOUT after ${writeTimeoutMillis}ms (peer not draining) — closing socket")
-                    closeSocketOnce()
-                    _state.value = ConnectionState.Closed
+        try {
+            while (currentCoroutineContext().isActive && !socketClosed.get()) {
+                val deadline: Long
+                val generation: Long
+                synchronized(watchdogLock) {
+                    deadline = writeDeadlineNanos
+                    generation = writeGeneration
+                    if (deadline == 0L) {
+                        writeWatchdog = null
+                        return
+                    }
                 }
-                return
+                val remainingMillis = ((deadline - System.nanoTime() + 999_999L) / 1_000_000L).coerceAtLeast(1L)
+                delay(remainingMillis)
+                val shouldTimeout = synchronized(watchdogLock) {
+                    writeDeadlineNanos != 0L && writeGeneration == generation && System.nanoTime() >= deadline
+                }
+                if (shouldTimeout) {
+                    if (writeState.compareAndSet(WRITE_INFLIGHT, WRITE_TIMED_OUT)) {
+                        logConn(
+                            "$label WRITE TIMEOUT after ${writeTimeoutMillis}ms (peer not draining) — closing socket"
+                        )
+                        closeSocketOnce()
+                        _state.value = ConnectionState.Closed
+                    }
+                    return
+                }
+            }
+        } finally {
+            synchronized(watchdogLock) {
+                if (writeWatchdog === currentCoroutineContext()[Job]) {
+                    writeWatchdog = null
+                }
             }
         }
     }

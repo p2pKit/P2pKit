@@ -12,7 +12,7 @@ private val p2pBlockingIoDispatcher: CoroutineDispatcher =
     Dispatchers.IO.limitedParallelism(2)
 
 private val p2pCleanupDispatcher: CoroutineDispatcher =
-    Dispatchers.IO.limitedParallelism(2)
+    Dispatchers.IO.limitedParallelism(8)
 
 private val p2pApplicationCleanupDispatcher: CoroutineDispatcher =
     Dispatchers.IO.limitedParallelism(2)

@@ -115,13 +115,13 @@ internal class FrameReader(
                     }
                 }
                 buffered = 0
-                val retainedCapacity = if (profile == null) MAX_RETAINED_CAPACITY else 4_096
-                if (buffer.size > retainedCapacity && inputOffset == bytes.size) {
-                    val replacementLease = profile?.payloadBudget?.reserveOrThrow(INITIAL_CAPACITY.toLong())
-                    buffer = ByteArray(INITIAL_CAPACITY)
-                    bufferLease?.release()
-                    bufferLease = replacementLease
-                }
+            }
+            val retainedCapacity = if (profile == null) MAX_RETAINED_CAPACITY else 4_096
+            if (buffered == 0 && buffer.size > retainedCapacity) {
+                val replacementLease = profile?.payloadBudget?.reserveOrThrow(INITIAL_CAPACITY.toLong())
+                buffer = ByteArray(INITIAL_CAPACITY)
+                bufferLease?.release()
+                bufferLease = replacementLease
             }
             return frames
         } catch (failure: Throwable) {
