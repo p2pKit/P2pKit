@@ -124,10 +124,10 @@ internal class AndroidDurableFileDestination(
     override fun openSink(): RawSink = synchronized(this) {
         check(state == DestinationState.NEW) { "Destination was already opened or terminal" }
         try {
-            val atomicCreator = createStagingAtomically ?: if (
+            val atomicCreator: ((File, String) -> Pair<File, FileOutputStream>)? = createStagingAtomically ?: if (
                 chmod === DEFAULT_ANDROID_CHMOD && openStream === DEFAULT_ANDROID_OPEN_STREAM
             ) {
-                ::createAndOpenAndroidStagingFile
+                { parentDir, name -> createAndOpenAndroidStagingFile(parentDir, name) }
             } else {
                 null
             }

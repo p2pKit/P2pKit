@@ -1,5 +1,6 @@
 package dev.p2pkit.core.testfixtures
 
+import dev.p2pkit.core.internal.security.noise.NoiseAeadCipher
 import dev.p2pkit.core.security.PlatformSecurityCryptography
 import dev.p2pkit.core.security.platformSecurityCryptography
 import kotlin.concurrent.atomics.AtomicReference
@@ -37,6 +38,52 @@ internal class TrackingSecurityCryptography(
     ): ByteArray {
         observe(key, associatedData)
         return delegate.chacha20Poly1305Decrypt(key, nonce, associatedData, ciphertext)
+    }
+
+    override fun newChaCha20Poly1305Cipher(key: ByteArray): NoiseAeadCipher? {
+        val inner = delegate.newChaCha20Poly1305Cipher(key) ?: return null
+        return object : NoiseAeadCipher {
+            override fun encrypt(
+                nonce: ByteArray,
+                associatedData: ByteArray,
+                plaintext: ByteArray,
+                plaintextOffset: Int,
+                plaintextLength: Int
+            ): ByteArray {
+                observe(key, associatedData)
+                return inner.encrypt(nonce, associatedData, plaintext, plaintextOffset, plaintextLength)
+            }
+
+            override fun encryptIntoLengthPrefixedFrame(
+                nonce: ByteArray,
+                associatedData: ByteArray,
+                plaintext: ByteArray,
+                plaintextOffset: Int,
+                plaintextLength: Int
+            ): ByteArray {
+                observe(key, associatedData)
+                return inner.encryptIntoLengthPrefixedFrame(
+                    nonce,
+                    associatedData,
+                    plaintext,
+                    plaintextOffset,
+                    plaintextLength
+                )
+            }
+
+            override fun decrypt(
+                nonce: ByteArray,
+                associatedData: ByteArray,
+                ciphertext: ByteArray,
+                ciphertextOffset: Int,
+                ciphertextLength: Int
+            ): ByteArray {
+                observe(key, associatedData)
+                return inner.decrypt(nonce, associatedData, ciphertext, ciphertextOffset, ciphertextLength)
+            }
+
+            override fun destroy() = inner.destroy()
+        }
     }
 
     private fun observe(key: ByteArray, associatedData: ByteArray) {

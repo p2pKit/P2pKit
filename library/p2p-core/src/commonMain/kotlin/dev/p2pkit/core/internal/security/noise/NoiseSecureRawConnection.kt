@@ -54,17 +54,16 @@ internal class NoiseSecureRawConnection(
                     check(!retiringTransport) { "Secure connection transport is retired" }
                 }
                 if (bytes.isEmpty()) {
-                    writeRecord(ByteArray(0))
+                    writeRecord(bytes, 0, 0)
                 } else {
                     var offset = 0
                     while (offset < bytes.size) {
                         val end = minOf(offset + SECURE_RECORD_MAX_PLAINTEXT_BYTES, bytes.size)
-                        val recordLease = pump.payloadBudget?.reserveOrThrow(4L * (end - offset) + 128)
-                        val plaintext = bytes.copyOfRange(offset, end)
+                        val sliceLen = end - offset
+                        val recordLease = pump.payloadBudget?.reserveOrThrow(4L * sliceLen + 128)
                         try {
-                            writeRecord(plaintext)
+                            writeRecord(bytes, offset, sliceLen)
                         } finally {
-                            plaintext.wipe()
                             recordLease?.release()
                         }
                         offset = end
@@ -82,27 +81,25 @@ internal class NoiseSecureRawConnection(
             readClaimed = true
         }
         try {
+            val header = ByteArray(SECURE_RECORD_HEADER_SIZE_BYTES)
             while (true) {
-                val header = pump.readExactlyOrNull(SECURE_RECORD_HEADER_SIZE_BYTES) ?: break
+                if (!pump.readExactlyIntoOrNull(header)) break
                 val ciphertextLength = try {
                     readU16BigEndian(header[0], header[1])
                         .also(SecureRecordFrame::validateCiphertextLength)
                 } catch (cause: NoiseProtocolException) {
                     publishProtocolFailure(cause)
                     throw cause
-                } finally {
-                    header.wipe()
                 }
                 val recordLease = pump.payloadBudget?.reserveOrThrow(2L * ciphertextLength + 128)
-                var ciphertext: ByteArray? = null
                 var plaintext: ByteArray? = null
                 var delivered = false
                 try {
-                    val encrypted = pump.readExactly(ciphertextLength).also { ciphertext = it }
+                    val encrypted = pump.readExactly(ciphertextLength)
                     plaintext = try {
                         receiveMutex.withLock {
                             ensureOpen()
-                            receiveCipher.decryptWithAd(ByteArray(0), encrypted)
+                            receiveCipher.decryptWithAd(EMPTY_ASSOCIATED_DATA, encrypted)
                         }
                     } catch (cause: NoiseAuthenticationException) {
                         publishAuthenticationFailure(cause)
@@ -129,7 +126,6 @@ internal class NoiseSecureRawConnection(
                     delivered = true
                     emit(plaintext)
                 } finally {
-                    ciphertext?.wipe()
                     if (!delivered) plaintext?.wipe()
                     recordLease?.release()
                 }
@@ -151,17 +147,13 @@ internal class NoiseSecureRawConnection(
         closeInternal(primaryFailure = null)
     }
 
-    private suspend fun writeRecord(plaintext: ByteArray) {
-        var ciphertext: ByteArray? = null
-        var frame: ByteArray? = null
-        try {
-            ciphertext = sendCipher.encryptWithAd(ByteArray(0), plaintext)
-            frame = SecureRecordFrame.encode(ciphertext)
-            pump.write(frame)
-        } finally {
-            ciphertext?.wipe()
-            frame?.wipe()
-        }
+    private suspend fun writeRecord(plaintext: ByteArray, offset: Int, length: Int) {
+        val frame = sendCipher.encryptIntoLengthPrefixedFrame(EMPTY_ASSOCIATED_DATA, plaintext, offset, length)
+        pump.write(frame)
+    }
+
+    private companion object {
+        val EMPTY_ASSOCIATED_DATA: ByteArray = ByteArray(0)
     }
 
     private suspend fun ensureOpen() {

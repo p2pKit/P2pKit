@@ -4,16 +4,19 @@ import dev.p2pkit.core.P2pMessage
 import dev.p2pkit.core.PayloadLease
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ChannelIterator
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 /** Session-owned charges include queued messages and the message being emitted to the application. */
+@OptIn(ExperimentalAtomicApi::class)
 internal class ApplicationMessageQueue(
     private val maxMessages: Int,
     private val maxBytes: Long
 ) {
     private data class Backlog(val messages: Int = 0, val bytes: Long = 0L)
 
-    private val retained = MutableStateFlow(Backlog())
+    private val retained = AtomicReference(Backlog())
     private val channel = Channel<Entry>(
         capacity = Channel.UNLIMITED,
         // A matched receive can be cancelled before the delivery loop enters its finally block.
@@ -22,13 +25,13 @@ internal class ApplicationMessageQueue(
     )
 
     val backlog: Pair<Int, Long>
-        get() = retained.value.let { it.messages to it.bytes }
+        get() = retained.load().let { it.messages to it.bytes }
 
     /** On failure the caller still owns [lease], just as with Channel.trySend. */
     fun trySend(message: P2pMessage, retainedBytes: Long, lease: PayloadLease?): Boolean {
         require(retainedBytes >= 0L)
         while (true) {
-            val current = retained.value
+            val current = retained.load()
             if (current.messages >= maxMessages || retainedBytes > maxBytes - current.bytes) return false
             if (retained.compareAndSet(current, Backlog(current.messages + 1, current.bytes + retainedBytes))) break
         }
@@ -57,7 +60,7 @@ internal class ApplicationMessageQueue(
 
     private fun releaseCharge(bytes: Long) {
         while (true) {
-            val current = retained.value
+            val current = retained.load()
             check(current.messages > 0 && current.bytes >= bytes) { "Application backlog ownership underflow" }
             if (retained.compareAndSet(current, Backlog(current.messages - 1, current.bytes - bytes))) return
         }
@@ -68,7 +71,7 @@ internal class ApplicationMessageQueue(
         private val lease: PayloadLease?,
         private val releaseCharge: () -> Unit
     ) {
-        private val released = MutableStateFlow(false)
+        private val released = AtomicBoolean(false)
 
         fun release() {
             if (!released.compareAndSet(false, true)) return

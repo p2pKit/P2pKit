@@ -737,19 +737,32 @@ internal class AndroidLanDataTransport(
         socket: Socket,
         boundNetwork: Network? = null,
         route: OutboundRoute? = null
-    ): AndroidRawConnection = AndroidRawConnection(
-        socket, io = io, pathAllowed = policy?.let { selected ->
-            { selected.allowsAndroidSocket(socket, networkState?.selectedRoute(), boundNetwork) }
-        }, outboundRoute = route,
-        watchPath = pathWatchdog?.let { monitor -> { rejected ->
-            monitor.register({ snapshot ->
-                checkNotNull(policy).allowsAndroidSocket(socket, snapshot.route, boundNetwork) { remote ->
-                    snapshot.completeLocalAddresses?.contains(remote) ?:
-                        (NetworkInterface.getByInetAddress(remote) != null)
+    ): AndroidRawConnection {
+        if (socket.channel != null) {
+            runCatching { socket.keepAlive = true }
+            runCatching {
+                if (socket.sendBufferSize < TARGET_SOCKET_BUFFER_BYTES) {
+                    socket.sendBufferSize = TARGET_SOCKET_BUFFER_BYTES
                 }
-            }, rejected)
-        } },
-    )
+                if (socket.receiveBufferSize < TARGET_SOCKET_BUFFER_BYTES) {
+                    socket.receiveBufferSize = TARGET_SOCKET_BUFFER_BYTES
+                }
+            }
+        }
+        return AndroidRawConnection(
+            socket, io = io, pathAllowed = policy?.let { selected ->
+                { selected.allowsAndroidSocket(socket, networkState?.selectedRoute(), boundNetwork) }
+            }, outboundRoute = route,
+            watchPath = pathWatchdog?.let { monitor -> { rejected ->
+                monitor.register({ snapshot ->
+                    checkNotNull(policy).allowsAndroidSocket(socket, snapshot.route, boundNetwork) { remote ->
+                        snapshot.completeLocalAddresses?.contains(remote) ?:
+                            (NetworkInterface.getByInetAddress(remote) != null)
+                    }
+                }, rejected)
+            } },
+        )
+    }
 
     internal fun isInboundAddressAllowedForTest(
         actual: java.net.InetAddress,

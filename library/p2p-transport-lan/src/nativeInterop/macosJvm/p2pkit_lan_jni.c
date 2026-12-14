@@ -1,6 +1,7 @@
 #include "p2pkit_lan_socket.h"
 #include <errno.h>
 #include <jni.h>
+#include <stdlib.h>
 #include <string.h>
 #ifndef P2P_LAN_BUILD_SOURCE
 #error "The native library must be bound to a reviewed source commit"
@@ -103,25 +104,43 @@ JNIEXPORT jint JNICALL JNI(boundInterface)(JNIEnv *env, jobject self, jlong hand
 JNIEXPORT jint JNICALL JNI(option)(JNIEnv *env, jobject self, jlong handle, jint option, jint enabled) {
     (void)env; IGNORE_SELF; return p2p_lan_socket_option((uint64_t)handle, option, enabled);
 }
+#define P2P_LAN_JNI_STACK_BUFFER_BYTES 16384
+
 JNIEXPORT jint JNICALL JNI(read)(JNIEnv *env, jobject self, jlong handle, jbyteArray bytes,
     jint offset, jint length) {
     IGNORE_SELF;
     if (!bounds(env, bytes, offset, length)) return -EINVAL;
-    uint8_t buffer[P2P_LAN_SOCKET_MAX_BYTES]; uint32_t count = 0;
+    uint8_t stack_buf[P2P_LAN_JNI_STACK_BUFFER_BYTES];
+    uint8_t *buffer = stack_buf;
+    if ((size_t)length > sizeof(stack_buf)) {
+        buffer = (uint8_t *)malloc((size_t)length);
+        if (buffer == NULL) return -ENOMEM;
+    }
+    uint32_t count = 0;
     int32_t result = p2p_lan_socket_read((uint64_t)handle, buffer, (uint32_t)length, &count);
-    if (result == 0 && count != 0) (*env)->SetByteArrayRegion(env, bytes, offset, (jsize)count, (jbyte *)buffer);
-    wipe(buffer, sizeof(buffer));
+    if (result == 0 && count != 0) {
+        (*env)->SetByteArrayRegion(env, bytes, offset, (jsize)count, (jbyte *)buffer);
+        wipe(buffer, (size_t)count);
+    }
+    if (buffer != stack_buf) free(buffer);
     return result == 0 ? (jint)count : -result;
 }
 JNIEXPORT jint JNICALL JNI(write)(JNIEnv *env, jobject self, jlong handle, jbyteArray bytes,
     jint offset, jint length) {
     IGNORE_SELF;
     if (!bounds(env, bytes, offset, length)) return -EINVAL;
-    uint8_t buffer[P2P_LAN_SOCKET_MAX_BYTES]; uint32_t count = 0;
+    uint8_t stack_buf[P2P_LAN_JNI_STACK_BUFFER_BYTES];
+    uint8_t *buffer = stack_buf;
+    if ((size_t)length > sizeof(stack_buf)) {
+        buffer = (uint8_t *)malloc((size_t)length);
+        if (buffer == NULL) return -ENOMEM;
+    }
+    uint32_t count = 0;
     (*env)->GetByteArrayRegion(env, bytes, offset, length, (jbyte *)buffer);
     int32_t result = (*env)->ExceptionCheck(env) ? EINVAL :
         p2p_lan_socket_write((uint64_t)handle, buffer, (uint32_t)length, &count);
-    wipe(buffer, sizeof(buffer));
+    wipe(buffer, (size_t)length);
+    if (buffer != stack_buf) free(buffer);
     return result == 0 ? (jint)count : -result;
 }
 JNIEXPORT jint JNICALL JNI(poll)(JNIEnv *env, jobject self, jlong handle, jint writable, jint timeout) {

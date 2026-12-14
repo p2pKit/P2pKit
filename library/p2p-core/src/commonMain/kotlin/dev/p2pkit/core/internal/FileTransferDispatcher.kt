@@ -88,7 +88,8 @@ internal class FileTransferDispatcher(
         blockingApplicationCleanupDispatcher(),
     private val outgoingReadDispatcher: CoroutineDispatcher? = blockingFileReadDispatcher(),
     private val protocolOperationDispatcher: CoroutineDispatcher = blockingProtocolDispatcher(),
-    private val operationDeadlineDispatcher: CoroutineDispatcher = Dispatchers.Default
+    private val operationDeadlineDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val monotonicClock: () -> Long = ::monotonicTimeMillis
 ) {
 
     private val incomingOffers = MutableSharedFlow<P2pFileOffer>(
@@ -154,7 +155,11 @@ internal class FileTransferDispatcher(
         var timer: Job? = null,
         var sender: Job? = null,
         var overallTimer: Job? = null,
-        var idleGeneration: Long = 0L
+        var idleGeneration: Long = 0L,
+        @Volatile
+        var idleActivityGen: Long = 0L,
+        @Volatile
+        var lastIdleActivityMillis: Long = 0L
     )
 
     private enum class IncomingPhase { OFFERED, ACCEPTING, ACCEPTED, FINALIZING }
@@ -170,6 +175,10 @@ internal class FileTransferDispatcher(
         var idleTimer: Job? = null,
         var overallTimer: Job? = null,
         var idleGeneration: Long = 0L,
+        @Volatile
+        var idleActivityGen: Long = 0L,
+        @Volatile
+        var lastIdleActivityMillis: Long = 0L,
         val acceptanceCommitted: CompletableDeferred<Boolean> = CompletableDeferred()
     )
 
@@ -1760,10 +1769,14 @@ internal class FileTransferDispatcher(
                 false
             } else {
                 val generation = ++entry.idleGeneration
-                timer = scope.launch(start = CoroutineStart.LAZY) {
-                    delay(config.acceptedIdleTimeoutMillis)
-                    timeoutOutgoingStreaming(entry, generation, "idle")
-                }
+                entry.lastIdleActivityMillis = monotonicClock()
+                entry.idleActivityGen = generation
+                timer = launchIdleWatchdog(
+                    timeoutMillis = config.acceptedIdleTimeoutMillis,
+                    readGeneration = { entry.idleActivityGen },
+                    readLastActivityMillis = { entry.lastIdleActivityMillis },
+                    onIdleTimeout = { timeoutOutgoingStreaming(entry, generation, "idle") }
+                )
                 entry.timer = timer
                 true
             }
@@ -1772,25 +1785,9 @@ internal class FileTransferDispatcher(
         return installed
     }
 
-    private suspend fun rearmOutgoingIdleDeadline(entry: OutgoingEntry) {
-        var replacement: Job? = null
-        val old = lock.withLock {
-            if (outgoing[entry.handle.transferId] !== entry ||
-                entry.phase != OutgoingPhase.STREAMING
-            ) {
-                null
-            } else {
-                val generation = ++entry.idleGeneration
-                replacement = scope.launch(start = CoroutineStart.LAZY) {
-                    delay(config.acceptedIdleTimeoutMillis)
-                    timeoutOutgoingStreaming(entry, generation, "idle")
-                }
-                entry.timer.also { entry.timer = replacement }
-            }
-        }
-        if (replacement == null) return
-        old?.cancel()
-        checkNotNull(replacement).start()
+    private fun rearmOutgoingIdleDeadline(entry: OutgoingEntry) {
+        entry.lastIdleActivityMillis = monotonicClock()
+        entry.idleActivityGen = entry.idleActivityGen + 1L
     }
 
     private suspend fun timeoutOutgoingStreaming(
@@ -2036,29 +2033,44 @@ internal class FileTransferDispatcher(
         }
     }
 
-    private suspend fun rearmIncomingIdleDeadline(entry: IncomingEntry) {
-        var replacement: Job? = null
-        val old = lock.withLock {
-            if (incoming[entry.session.transferId] !== entry ||
-                entry.phase != IncomingPhase.ACCEPTED
-            ) {
-                null
-            } else {
-                val generation = ++entry.idleGeneration
-                replacement = newIdleTimer(entry, generation)
-                entry.idleTimer.also { entry.idleTimer = replacement }
-            }
-        }
-        if (replacement == null) return
-        old?.cancel()
-        checkNotNull(replacement).start()
+    private fun rearmIncomingIdleDeadline(entry: IncomingEntry) {
+        entry.lastIdleActivityMillis = monotonicClock()
+        entry.idleActivityGen = entry.idleActivityGen + 1L
     }
 
-    private fun newIdleTimer(entry: IncomingEntry, generation: Long): Job =
-        scope.launch(start = CoroutineStart.LAZY) {
-            delay(config.acceptedIdleTimeoutMillis)
-            timeoutAcceptedIncoming(entry, generation, "idle")
+    private fun newIdleTimer(entry: IncomingEntry, generation: Long): Job {
+        entry.lastIdleActivityMillis = monotonicClock()
+        entry.idleActivityGen = generation
+        return launchIdleWatchdog(
+            timeoutMillis = config.acceptedIdleTimeoutMillis,
+            readGeneration = { entry.idleActivityGen },
+            readLastActivityMillis = { entry.lastIdleActivityMillis },
+            onIdleTimeout = { timeoutAcceptedIncoming(entry, generation, "idle") }
+        )
+    }
+
+    private fun launchIdleWatchdog(
+        timeoutMillis: Long,
+        readGeneration: () -> Long,
+        readLastActivityMillis: () -> Long,
+        onIdleTimeout: suspend () -> Unit,
+    ): Job = scope.launch(start = CoroutineStart.LAZY) {
+        var remaining = timeoutMillis
+        while (true) {
+            val observedGen = readGeneration()
+            delay(remaining)
+            if (readGeneration() == observedGen) {
+                onIdleTimeout()
+                return@launch
+            }
+            val elapsed = (monotonicClock() - readLastActivityMillis()).coerceAtLeast(0L)
+            if (elapsed >= timeoutMillis) {
+                onIdleTimeout()
+                return@launch
+            }
+            remaining = timeoutMillis - elapsed
         }
+    }
 
     private suspend fun timeoutAcceptedIncoming(
         entry: IncomingEntry,

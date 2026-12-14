@@ -32,17 +32,22 @@ internal class DefaultP2pProtocol(
     ) {
         val limit = sessionState.restrictedApplicationBytes
         val restricted = limit != null || sessionProfile != null
-        if (restricted && message !is P2pMessage.Binary) {
+        val restrictedBinary = if (restricted) {
+            message as? P2pMessage.Binary
+                ?: throw P2pError.ProtocolError("Message is not permitted by the restricted profile")
+        } else {
+            null
+        }
+        if (limit != null && restrictedBinary != null &&
+            (restrictedBinary.sizeBytes > limit || restrictedBinary.metadata.isNotEmpty())
+        ) {
             throw P2pError.ProtocolError("Message is not permitted by the restricted profile")
         }
-        if (limit != null && (message as P2pMessage.Binary).let {
-            it.sizeBytes > limit || it.metadata.isNotEmpty()
-        }) {
-            throw P2pError.ProtocolError("Message is not permitted by the restricted profile")
+        val sendLease = if (sessionProfile != null && restrictedBinary != null) {
+            sessionProfile.payloadBudget.reserveOrThrow(4L * restrictedBinary.sizeBytes + 16_384)
+        } else {
+            null
         }
-        val sendLease = sessionProfile?.payloadBudget?.reserveOrThrow(
-            4L * (message as P2pMessage.Binary).sizeBytes + 16_384
-        )
         try {
             var envelopeSequence: Long? = null
             val frames = if (sessionState.supports(ProtocolFeatures.APP_MESSAGE_ENVELOPE_V1)) {

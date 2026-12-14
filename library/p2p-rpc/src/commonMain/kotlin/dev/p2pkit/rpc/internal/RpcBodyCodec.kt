@@ -198,7 +198,7 @@ internal class JsonPreflight(private val text: String) {
             }
             value = (value shl 4) or digit
         }
-        return value.toChar()
+        return Char(value)
     }
 
     private fun number() {

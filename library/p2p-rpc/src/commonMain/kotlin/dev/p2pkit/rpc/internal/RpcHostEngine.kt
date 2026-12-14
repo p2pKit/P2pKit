@@ -105,8 +105,16 @@ internal class RpcHostEngine(
     val diagnostics: StateFlow<RpcDiagnostics> = stats.asStateFlow()
     var onPairRequest: (suspend (RpcLink, WireMessage) -> Unit)? = null
 
+    private val sweepWake = kotlinx.coroutines.channels.Channel<Unit>(
+        kotlinx.coroutines.channels.Channel.CONFLATED
+    )
     private val sweeper = scope.launch {
         while (isActive) {
+            val idle = lock.withLock { records.isEmpty() && !closed }
+            if (idle) {
+                sweepWake.receiveCatching().getOrNull() ?: break
+                continue
+            }
             delay(250)
             sweep()
         }
@@ -383,6 +391,7 @@ internal class RpcHostEngine(
                             resultAllowance, firstDeadline, clock.now(), stage, authorizationScope,
                             authorizationAllowance, physicalSession.takeIf { authorizationScope != null })
                         records[key] = record // Dedup record precedes every possible handler start.
+                        sweepWake.trySend(Unit)
                         recordsPerPeer[pin] = (recordsPerPeer[pin] ?: 0) + 1
                         activePerPeer[pin] = (activePerPeer[pin] ?: 0) + 1
                         if (stage == Stage.Running) running++ else pending.addLast(record)
@@ -894,6 +903,7 @@ internal class RpcHostEngine(
 
     suspend fun close() {
         sweeper.cancel()
+        sweepWake.close()
         val snapshot = lock.withLock {
             closed = true
             records.values.forEach { it.cancelRequested.value = true }

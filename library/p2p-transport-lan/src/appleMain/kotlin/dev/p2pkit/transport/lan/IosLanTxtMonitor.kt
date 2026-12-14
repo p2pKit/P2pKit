@@ -66,6 +66,12 @@ internal interface IosLanTxtDns {
     fun enqueue(block: () -> Unit)
 }
 
+internal data class IosLanTxtServiceKey(
+    val name: String,
+    val type: String,
+    val domain: String
+)
+
 /** An opaque eligible NW endpoint remains the only route; DNS supplies an untrusted TXT claim. */
 internal data class IosLanTxtService(
     val name: String,
@@ -75,7 +81,7 @@ internal data class IosLanTxtService(
     val generation: Int,
     val queryScope: IosLanTxtQueryScope = IosLanTxtQueryScope.ordinary
 ) {
-    internal val key: List<String> get() = listOf(name, type, domain)
+    internal val key: IosLanTxtServiceKey = IosLanTxtServiceKey(name, type, domain)
 }
 
 /**
@@ -126,7 +132,7 @@ internal class IosLanTxtMonitor(
         val decoded: IosBonjour.DecodedRecord
     )
 
-    private val owners = mutableMapOf<List<String>, Owner>()
+    private val owners = mutableMapOf<IosLanTxtServiceKey, Owner>()
     private var reservedQueries = 0
     private var allocatedReferences = 0
     private var retainedBytes = 0

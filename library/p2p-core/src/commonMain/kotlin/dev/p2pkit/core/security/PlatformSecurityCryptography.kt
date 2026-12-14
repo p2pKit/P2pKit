@@ -1,5 +1,6 @@
 package dev.p2pkit.core.security
 
+import dev.p2pkit.core.internal.security.noise.NoiseAeadCipher
 import dev.p2pkit.core.internal.security.noise.NoiseCryptography
 import dev.p2pkit.core.internal.security.noise.wipe
 import dev.whyoleg.cryptography.CryptographyProvider
@@ -127,6 +128,58 @@ internal class ProviderSecurityCryptography(
             .decodeFromByteArrayBlocking(ChaCha20Poly1305.Key.Format.RAW, key)
             .cipher()
             .decryptWithIvBlocking(nonce, ciphertext, associatedData)
+    }
+
+    override fun newChaCha20Poly1305Cipher(key: ByteArray): NoiseAeadCipher {
+        require(key.size == 32) { "ChaCha20-Poly1305 key must be 32 bytes" }
+        val decodedCipher = chacha20Poly1305.keyDecoder()
+            .decodeFromByteArrayBlocking(ChaCha20Poly1305.Key.Format.RAW, key)
+            .cipher()
+        return object : NoiseAeadCipher {
+            private var activeCipher: ChaCha20Poly1305.Cipher? = decodedCipher
+
+            override fun encrypt(
+                nonce: ByteArray,
+                associatedData: ByteArray,
+                plaintext: ByteArray,
+                plaintextOffset: Int,
+                plaintextLength: Int,
+            ): ByteArray {
+                require(nonce.size == 12) { "ChaCha20-Poly1305 nonce must be 12 bytes" }
+                val cipher = checkNotNull(activeCipher) { "Noise AEAD cipher is destroyed" }
+                val input = if (plaintextOffset == 0 && plaintextLength == plaintext.size) {
+                    plaintext
+                } else {
+                    plaintext.copyOfRange(plaintextOffset, plaintextOffset + plaintextLength)
+                }
+                return try {
+                    cipher.encryptWithIvBlocking(nonce, input, associatedData)
+                } finally {
+                    if (input !== plaintext) input.wipe()
+                }
+            }
+
+            override fun decrypt(
+                nonce: ByteArray,
+                associatedData: ByteArray,
+                ciphertext: ByteArray,
+                ciphertextOffset: Int,
+                ciphertextLength: Int,
+            ): ByteArray {
+                require(nonce.size == 12) { "ChaCha20-Poly1305 nonce must be 12 bytes" }
+                val cipher = checkNotNull(activeCipher) { "Noise AEAD cipher is destroyed" }
+                val input = if (ciphertextOffset == 0 && ciphertextLength == ciphertext.size) {
+                    ciphertext
+                } else {
+                    ciphertext.copyOfRange(ciphertextOffset, ciphertextOffset + ciphertextLength)
+                }
+                return cipher.decryptWithIvBlocking(nonce, input, associatedData)
+            }
+
+            override fun destroy() {
+                activeCipher = null
+            }
+        }
     }
 
     private fun requireSha256(bytes: ByteArray) {

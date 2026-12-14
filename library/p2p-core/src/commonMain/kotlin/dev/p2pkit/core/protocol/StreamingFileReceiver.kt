@@ -3,10 +3,8 @@ package dev.p2pkit.core.protocol
 import dev.p2pkit.core.P2pError
 import dev.p2pkit.core.internal.security.Sha256Hasher
 import dev.p2pkit.core.transfer.Sha256Digest
+import kotlinx.io.Buffer
 import kotlinx.io.RawSink
-import kotlinx.io.Sink
-import kotlinx.io.buffered
-import kotlinx.io.write
 
 /**
  * Streaming `FILE_DATA` frame consumer. Owns the receiver-side [Sink] for one
@@ -31,7 +29,8 @@ internal class StreamingFileReceiver(
         require(sizeBytes >= 0) { "sizeBytes must be non-negative, got $sizeBytes" }
     }
 
-    private var sink: Sink? = rawSink.buffered()
+    private var rawSink: RawSink? = rawSink
+    private val writeBuffer: Buffer = Buffer()
     private var bytesWritten: Long = 0
     private var nextExpectedIndex: Int = 0
     private var expectedTotalChunks: Int? = null
@@ -90,8 +89,11 @@ internal class StreamingFileReceiver(
                 "FILE_DATA LAST_CHUNK does not match advertised size for $transferId"
             )
         }
-        checkNotNull(sink) { "Receiver for $transferId no longer owns a sink" }
-            .write(frame.payload)
+        val targetSink = checkNotNull(rawSink) { "Receiver for $transferId no longer owns a sink" }
+        writeBuffer.write(frame.payload)
+        if (writeBuffer.size >= WRITE_BUFFER_FLUSH_THRESHOLD_BYTES) {
+            targetSink.write(writeBuffer, writeBuffer.size)
+        }
         hasher.update(frame.payload)
         bytesWritten = newTotal
         nextExpectedIndex++
@@ -131,9 +133,13 @@ internal class StreamingFileReceiver(
     fun flushPrepared() {
         check(!closed) { "Receiver for $transferId already finished" }
         checkNotNull(preparedSummary) { "Receiver for $transferId was not prepared" }
-        checkNotNull(sink) { "Receiver for $transferId no longer owns a sink" }.flush()
+        val targetSink = checkNotNull(rawSink) { "Receiver for $transferId no longer owns a sink" }
+        if (writeBuffer.size > 0L) {
+            targetSink.write(writeBuffer, writeBuffer.size)
+        }
+        targetSink.flush()
         closed = true
-        sink = null
+        rawSink = null
     }
 
     /**
@@ -145,11 +151,16 @@ internal class StreamingFileReceiver(
     fun abort() {
         if (closed) return
         closed = true
-        sink = null
+        writeBuffer.clear()
+        rawSink = null
         preparedSummary = null
     }
 
     fun isComplete(): Boolean = bytesWritten == sizeBytes
+
+    private companion object {
+        const val WRITE_BUFFER_FLUSH_THRESHOLD_BYTES: Long = 64L * 1024
+    }
 }
 
 internal data class FileReceiveSummary(

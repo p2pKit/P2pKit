@@ -34,6 +34,18 @@ public class Sha256Digest(bytes: ByteArray) {
 
     internal fun copyBytes(): ByteArray = value.copyOf()
 
+    internal fun copyInto(destination: ByteArray, destinationOffset: Int) {
+        value.copyInto(destination, destinationOffset)
+    }
+
+    internal fun contentEqualsSlice(other: ByteArray, offset: Int): Boolean {
+        if (offset < 0 || offset > other.size - SIZE_BYTES) return false
+        for (i in 0 until SIZE_BYTES) {
+            if (value[i] != other[offset + i]) return false
+        }
+        return true
+    }
+
     public companion object {
         /** Number of bytes in a SHA-256 digest. */
         public const val SIZE_BYTES: Int = 32

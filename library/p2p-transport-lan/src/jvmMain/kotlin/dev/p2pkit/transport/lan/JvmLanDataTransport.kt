@@ -684,17 +684,30 @@ internal class JvmLanDataTransport(
 
     private fun wrapSocket(
         socket: Socket, route: OutboundRoute? = null, readPause: JvmLanReadPause? = null,
-    ): JvmRawConnection = JvmRawConnection(
-        socket, io = io, pathAllowed = policy?.let { selected -> { allowsSocket(selected, socket) } },
-        outboundRoute = route,
-        readPause = readPause,
-        watchPath = pathWatchdog?.let { monitor -> { rejected ->
-            monitor.register({ snapshot ->
-                if (macBinding == null) checkNotNull(policy).allowsJvmSocket(socket, snapshot)
-                else macBinding.allows(socket, snapshot)
-            }, rejected)
-        } },
-    )
+    ): JvmRawConnection {
+        if (readPause == null && socket.channel != null) {
+            runCatching { socket.keepAlive = true }
+            runCatching {
+                if (socket.sendBufferSize < TARGET_SOCKET_BUFFER_BYTES) {
+                    socket.sendBufferSize = TARGET_SOCKET_BUFFER_BYTES
+                }
+                if (socket.receiveBufferSize < TARGET_SOCKET_BUFFER_BYTES) {
+                    socket.receiveBufferSize = TARGET_SOCKET_BUFFER_BYTES
+                }
+            }
+        }
+        return JvmRawConnection(
+            socket, io = io, pathAllowed = policy?.let { selected -> { allowsSocket(selected, socket) } },
+            outboundRoute = route,
+            readPause = readPause,
+            watchPath = pathWatchdog?.let { monitor -> { rejected ->
+                monitor.register({ snapshot ->
+                    if (macBinding == null) checkNotNull(policy).allowsJvmSocket(socket, snapshot)
+                    else macBinding.allows(socket, snapshot)
+                }, rejected)
+            } },
+        )
+    }
 
     internal fun isInboundAddressAllowedForTest(
         actual: InetAddress,

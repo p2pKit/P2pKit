@@ -30,6 +30,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 /** Internal seam for deterministic tests, never an injectable public transport/security bypass. */
 internal interface RpcLink {
@@ -51,6 +53,7 @@ internal interface RpcLink {
 }
 
 /** A cancelled QUEUED ticket can never be sent later. Once started, outcome is conservatively ambiguous. */
+@OptIn(ExperimentalAtomicApi::class)
 internal class SendTicket(
     val message: WireMessage,
     val expiresAt: Long,
@@ -62,9 +65,9 @@ internal class SendTicket(
     private val authorization: RpcSendAuthorization? = null,
     private val canStart: () -> Boolean = { true },
 ) {
-    private val state = MutableStateFlow(0)
+    private val state = AtomicInt(0)
     val completion = CompletableDeferred<Boolean>()
-    val started: Boolean get() = state.value in 1..2
+    val started: Boolean get() = state.load() in 1..2
     val bytes: Long = (message.body?.size ?: 0).toLong() + message.name.length + RpcWire.HEADER_BYTES
 
     suspend fun beginAuthorized(transportReady: () -> Boolean): Boolean =

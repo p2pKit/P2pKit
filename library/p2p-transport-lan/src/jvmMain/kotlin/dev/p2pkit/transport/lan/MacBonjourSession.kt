@@ -71,11 +71,12 @@ internal class MacBonjourBrowser(
         ready()
         try {
             while (running()) {
-                repeat(16) {
-                    browser.poll()?.let { event ->
-                        check(event.kind == 1 || event.kind == 2)
-                        if (event.name != registration.localPeerId.value) acceptBrowse(event)
-                    }
+                var drained = 0
+                while (drained < 16) {
+                    val event = browser.poll() ?: break
+                    check(event.kind == 1 || event.kind == 2)
+                    if (event.name != registration.localPeerId.value) acceptBrowse(event)
+                    drained++
                 }
                 val now = clock()
                 // Timeout/invalid TXT explicitly withdraws previous admission; no stale dial endpoint is retained.

@@ -51,23 +51,45 @@ internal object RpcWire {
     const val MAX_PACKET_BYTES: Int = HEADER_BYTES + 96 + 1_048_576
     const val MAJOR: Int = 1
 
+    private val KIND_BY_CODE: Array<WireKind?> = Array(32) { code ->
+        WireKind.entries.firstOrNull { it.code == code }
+    }
+    private val VALID_FAILURE_CODES: BooleanArray = BooleanArray(32) { code ->
+        WireFailure.entries.any { it.code == code }
+    }
+    private val PROCEDURE_KINDS: Set<WireKind> = setOf(
+        WireKind.Invoke, WireKind.Success, WireKind.ApplicationError, WireKind.Status,
+        WireKind.Running, WireKind.Cancel, WireKind.Receipt, WireKind.Failure, WireKind.Notify
+    )
+    private val REQUIRED_BODY_KINDS: Set<WireKind> = setOf(
+        WireKind.Success, WireKind.ApplicationError, WireKind.Notify
+    )
+
     fun encode(message: WireMessage): ByteArray {
         validate(message)
-        val result = ByteArray(HEADER_BYTES + message.name.length + (message.body?.size ?: 0))
-        byteArrayOf(0x50, 0x52, 0x50, 0x43).copyInto(result)
+        val nameLen = message.name.length
+        val bodyBytes = message.body?.bytes
+        val bodyLen = bodyBytes?.size ?: 0
+        val result = ByteArray(HEADER_BYTES + nameLen + bodyLen)
+        result[0] = 0x50
+        result[1] = 0x52
+        result[2] = 0x50
+        result[3] = 0x43
         result[4] = MAJOR.toByte()
         result[5] = message.kind.code.toByte()
-        parseHex(message.id, 16).copyInto(result, 8)
-        parseHex(message.incarnation, 16).copyInto(result, 24)
+        writeHexTo(message.id, result, 8, 16)
+        writeHexTo(message.incarnation, result, 24, 16)
         writeInt(result, 40, message.version)
         writeInt(result, 44, message.budgetMillis)
         result[48] = message.attempt.toByte()
         result[49] = message.code.toByte()
-        result[50] = (message.name.length ushr 8).toByte()
-        result[51] = message.name.length.toByte()
-        writeInt(result, 52, message.body?.size ?: 0)
-        message.name.encodeToByteArray().copyInto(result, HEADER_BYTES)
-        message.body?.bytes?.copyInto(result, HEADER_BYTES + message.name.length)
+        result[50] = (nameLen ushr 8).toByte()
+        result[51] = nameLen.toByte()
+        writeInt(result, 52, bodyLen)
+        for (index in 0 until nameLen) {
+            result[HEADER_BYTES + index] = message.name[index].code.toByte()
+        }
+        bodyBytes?.copyInto(result, HEADER_BYTES + nameLen)
         return result
     }
 
@@ -79,7 +101,8 @@ internal object RpcWire {
             throw RpcFailure(RpcFailureKind.IncompatibleVersion, RpcFailurePhase.Negotiation)
         }
         if (bytes[6] != 0.toByte() || bytes[7] != 0.toByte()) malformed()
-        val kind = WireKind.entries.firstOrNull { it.code == (bytes[5].toInt() and 255) } ?: malformed()
+        val kindCode = bytes[5].toInt() and 255
+        val kind = KIND_BY_CODE.getOrNull(kindCode) ?: malformed()
         val nameSize = ((bytes[50].toInt() and 255) shl 8) or (bytes[51].toInt() and 255)
         val bodySize = readInt(bytes, 52)
         if (nameSize !in 0..96 || bodySize !in 0..bodyMaximum(kind) ||
@@ -89,7 +112,7 @@ internal object RpcWire {
         var message: WireMessage? = null
         try {
             message = WireMessage(
-                kind, bytes.copyOfRange(8, 24).toHex(), bytes.copyOfRange(24, 40).toHex(),
+                kind, bytes.toHexSlice(8, 16), bytes.toHexSlice(24, 16),
                 bytes.decodeToString(HEADER_BYTES, HEADER_BYTES + nameSize, throwOnInvalidSequence = true),
                 readInt(bytes, 40), readInt(bytes, 44), bytes[48].toInt() and 255, bytes[49].toInt() and 255,
                 bodyLease?.let { OwnedBytes.take(bytes.copyOfRange(HEADER_BYTES + nameSize, bytes.size), it) }
@@ -116,17 +139,13 @@ internal object RpcWire {
         if (message.id == ZERO_ID || message.id.length != 32 || message.incarnation.length != 32 ||
             (message.body?.size ?: 0) > bodyMaximum(message.kind)
         ) malformed()
-        val procedureMessage = message.kind in setOf(
-            WireKind.Invoke, WireKind.Success, WireKind.ApplicationError, WireKind.Status,
-            WireKind.Running, WireKind.Cancel, WireKind.Receipt, WireKind.Failure, WireKind.Notify
-        )
-        if (procedureMessage) {
+        if (message.kind in PROCEDURE_KINDS) {
             try { validateRpcName(message.name, message.version) } catch (_: IllegalArgumentException) { malformed() }
         } else if (message.name.isNotEmpty() || message.version != 0) malformed()
         if (message.kind == WireKind.Hello) {
             if (message.incarnation != ZERO_ID) malformed()
         } else if (message.incarnation == ZERO_ID) malformed()
-        if (message.kind in setOf(WireKind.Success, WireKind.ApplicationError, WireKind.Notify) &&
+        if (message.kind in REQUIRED_BODY_KINDS &&
             message.body == null
         ) malformed()
         when (message.kind) {
@@ -136,7 +155,8 @@ internal object RpcWire {
                 message.budgetMillis != 0 || message.code != 0) malformed()
             WireKind.Cancel, WireKind.Receipt -> if (message.body?.size != 32 || message.attempt != 0 ||
                 message.budgetMillis != 0 || message.code != 0) malformed()
-            WireKind.Failure -> if (WireFailure.entries.none { it.code == message.code } ||
+            WireKind.Failure -> if (message.code !in VALID_FAILURE_CODES.indices ||
+                !VALID_FAILURE_CODES[message.code] ||
                 message.budgetMillis !in 0..2_000 || message.attempt != 0) malformed()
             WireKind.Ready -> if (message.code !in 1..2 || message.budgetMillis != 0 || message.attempt != 0) {
                 malformed()

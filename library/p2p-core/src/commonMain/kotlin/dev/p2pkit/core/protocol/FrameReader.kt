@@ -38,6 +38,39 @@ internal class FrameReader(
         var inputOffset = 0
         try {
             while (inputOffset < bytes.size) {
+                // Fast path: complete frame already lies contiguously in the incoming chunk.
+                // Inspect and decode directly without copying into or resizing the scratch buffer.
+                if (buffered == 0 && bytes.size - inputOffset >= ProtocolConstants.HEADER_SIZE) {
+                    val header = inspectHeaderAt(bytes, inputOffset)
+                    val frameSize = ProtocolConstants.HEADER_SIZE + header.payloadLength
+                    if (bytes.size - inputOffset >= frameSize) {
+                        if (header.type == null) {
+                            skippedUnknownFrames++
+                            warnUnknown(header.typeCode)
+                        } else {
+                            val lease = profile?.payloadBudget?.reserveOrThrow(header.payloadLength.toLong() + 256)
+                            try {
+                                frames += FrameCodec.decode(
+                                    bytes = bytes,
+                                    offset = inputOffset,
+                                    length = frameSize,
+                                    expectedVersion = expectedVersion
+                                ).also { it.payloadLease = lease }
+                            } catch (failure: Throwable) {
+                                lease?.release()
+                                throw failure
+                            }
+                        }
+                        inputOffset += frameSize
+                        continue
+                    }
+                    // Partial frame starting at inputOffset: size buffer once to exact frameSize.
+                    ensureCapacity(frameSize)
+                    val copied = appendFrom(bytes, inputOffset, bytes.size - inputOffset)
+                    inputOffset += copied
+                    break
+                }
+
                 if (buffered < ProtocolConstants.HEADER_SIZE) {
                     val copied = appendFrom(
                         source = bytes,
@@ -54,6 +87,7 @@ internal class FrameReader(
                 val header = inspectHeader()
                 val frameSize = ProtocolConstants.HEADER_SIZE + header.payloadLength
                 if (buffered < frameSize) {
+                    ensureCapacity(frameSize)
                     val copied = appendFrom(
                         source = bytes,
                         sourceOffset = inputOffset,
@@ -82,7 +116,7 @@ internal class FrameReader(
                 }
                 buffered = 0
                 val retainedCapacity = if (profile == null) MAX_RETAINED_CAPACITY else 4_096
-                if (buffer.size > retainedCapacity) {
+                if (buffer.size > retainedCapacity && inputOffset == bytes.size) {
                     val replacementLease = profile?.payloadBudget?.reserveOrThrow(INITIAL_CAPACITY.toLong())
                     buffer = ByteArray(INITIAL_CAPACITY)
                     bufferLease?.release()
@@ -112,15 +146,19 @@ internal class FrameReader(
     )
 
     private fun inspectHeader(): Header {
-        if (buffer[0] != ProtocolConstants.MAGIC_0 ||
-            buffer[1] != ProtocolConstants.MAGIC_1 ||
-            buffer[2] != ProtocolConstants.MAGIC_2 ||
-            buffer[3] != ProtocolConstants.MAGIC_3
+        return inspectHeaderAt(buffer, 0)
+    }
+
+    private fun inspectHeaderAt(source: ByteArray, offset: Int): Header {
+        if (source[offset] != ProtocolConstants.MAGIC_0 ||
+            source[offset + 1] != ProtocolConstants.MAGIC_1 ||
+            source[offset + 2] != ProtocolConstants.MAGIC_2 ||
+            source[offset + 3] != ProtocolConstants.MAGIC_3
         ) {
             throw P2pError.ProtocolError("Bad magic bytes")
         }
 
-        val remoteVersion = buffer[4]
+        val remoteVersion = source[offset + 4]
         if (remoteVersion != expectedVersion) {
             throw P2pError.VersionMismatch(
                 localVersion = expectedVersion.toUByte().toInt(),
@@ -128,15 +166,15 @@ internal class FrameReader(
             )
         }
 
-        val typeCode = buffer[5]
+        val typeCode = source[offset + 5]
         val type = PacketType.fromCode(typeCode)
-        val payloadLength = FrameCodec.readIntBE(buffer, 32)
+        val payloadLength = FrameCodec.readIntBE(source, offset + 32)
         if (profile != null) {
             if (type !in RESTRICTED_TYPES) {
                 throw P2pError.ProtocolError("Packet type is not permitted by the restricted profile")
             }
             if (type == PacketType.DATA && (payloadLength > 65_536 ||
-                (buffer[6].toInt() and FrameFlags.IS_TEXT) != 0)
+                (source[offset + 6].toInt() and FrameFlags.IS_TEXT) != 0)
             ) {
                 throw P2pError.ProtocolError("Restricted DATA frame exceeds its binary chunk limit")
             }
@@ -162,10 +200,10 @@ internal class FrameReader(
         if (type != null) {
             val violation = FrameValidation.violation(
                 type = type,
-                flags = buffer[6],
-                reserved = buffer[7],
-                chunkIndex = FrameCodec.readIntBE(buffer, 24),
-                totalChunks = FrameCodec.readIntBE(buffer, 28),
+                flags = source[offset + 6],
+                reserved = source[offset + 7],
+                chunkIndex = FrameCodec.readIntBE(source, offset + 24),
+                totalChunks = FrameCodec.readIntBE(source, offset + 28),
                 payloadLength = payloadLength
             )
             if (violation != null) throw P2pError.ProtocolError(violation)

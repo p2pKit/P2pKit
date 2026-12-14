@@ -101,18 +101,19 @@ public class PayloadBudget(public val capacityBytes: Long) {
 }
 
 /** Idempotent release and downward-only ownership resizing; never holds the actual payload. */
+@OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
 public class PayloadLease internal constructor(
     bytes: Long,
     private val budget: PayloadBudget,
 ) {
-    private val retained = MutableStateFlow(bytes)
-    public val bytes: Long get() = retained.value.coerceAtLeast(0)
+    private val retained = kotlin.concurrent.atomics.AtomicLong(bytes)
+    public val bytes: Long get() = retained.load().coerceAtLeast(0)
 
     /** Release unused encoding/scratch allowance after it becomes an actual retained payload. */
     public fun shrinkTo(bytes: Long): Boolean {
         require(bytes >= 0)
         while (true) {
-            val current = retained.value
+            val current = retained.load()
             if (current < 0) return false
             require(bytes <= current) { "A payload lease cannot grow" }
             if (retained.compareAndSet(current, bytes)) {
@@ -124,7 +125,7 @@ public class PayloadLease internal constructor(
 
     public fun release() {
         while (true) {
-            val current = retained.value
+            val current = retained.load()
             if (current < 0) return
             if (retained.compareAndSet(current, -1)) {
                 budget.release(current)

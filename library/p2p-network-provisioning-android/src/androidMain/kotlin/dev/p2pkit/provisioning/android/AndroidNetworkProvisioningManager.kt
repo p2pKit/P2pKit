@@ -289,7 +289,8 @@ public class AndroidNetworkProvisioningManager internal constructor(
                     val creds = read.getOrNull()
                     val credentialFailure = read.exceptionOrNull()
                     val result = if (credentialFailure == null) {
-                        buildStartedResult(creds)
+                        val ips = collectInterfaceIPs()
+                        buildStartedResult(creds, ips)
                     } else {
                         LocalNetworkResult.Failed(mapStartException(credentialFailure))
                     }
@@ -317,7 +318,10 @@ public class AndroidNetworkProvisioningManager internal constructor(
                         }
                         return@withLock failureResult
                     }
-                    val networkState = buildStartedNetworkState(creds)
+                    val networkState = NetworkState.LocalNetworkHosted(
+                        credentials = creds,
+                        localIpAddresses = ips
+                    )
                     if (!commitStateIfOpen(h) {
                             networkStateOwner = h
                             _networkState.value = networkState
@@ -705,9 +709,10 @@ public class AndroidNetworkProvisioningManager internal constructor(
     }
 
     private suspend fun buildStartedResult(
-        credentials: WifiCredentials?
+        credentials: WifiCredentials?,
+        hosts: List<String>? = null
     ): LocalNetworkResult {
-        val info = buildManualInfo()
+        val info = buildManualInfo(hosts)
         return if (credentials != null && credentials.ssid != null) {
             LocalNetworkResult.Started(credentials = credentials, manualConnectionInfo = info)
         } else if (info != null) {
@@ -723,9 +728,9 @@ public class AndroidNetworkProvisioningManager internal constructor(
         }
     }
 
-    private suspend fun buildManualInfo(): ManualConnectionInfo? {
+    private suspend fun buildManualInfo(preScannedHosts: List<String>? = null): ManualConnectionInfo? {
         val port = ctx.lanTcpPort() ?: return null
-        val hosts = collectInterfaceIPs()
+        val hosts = preScannedHosts ?: collectInterfaceIPs()
         if (hosts.isEmpty()) return null
         return ManualConnectionInfo(
             hostAddresses = hosts,
@@ -735,16 +740,6 @@ public class AndroidNetworkProvisioningManager internal constructor(
             deviceName = ctx.localDeviceName,
             fingerprint = ctx.localFingerprint,
             pairingQr = ctx.localPairingQr
-        )
-    }
-
-    private suspend fun buildStartedNetworkState(
-        creds: WifiCredentials?
-    ): NetworkState.LocalNetworkHosted {
-        val ips = collectInterfaceIPs()
-        return NetworkState.LocalNetworkHosted(
-            credentials = creds,
-            localIpAddresses = ips
         )
     }
 

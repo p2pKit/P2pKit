@@ -63,6 +63,7 @@ internal class ReadySocketIo<K : Any>(
 
 internal const val READABLE = 1
 internal const val WRITABLE = 2
+internal const val TARGET_SOCKET_BUFFER_BYTES = 256 * 1024
 
 internal data class SocketInterest<K : Any>(val key: K, val operations: Int)
 
@@ -217,38 +218,54 @@ internal class SocketReadiness<K : Any>(
         val thread = Thread(::run, name).apply { isDaemon = true }
 
         private fun run() {
+            val snapshot = ArrayList<Pending>()
+            val interests = ArrayList<SocketInterest<K>>()
+            val ready = ArrayList<CancellableContinuation<Unit>>()
             try {
                 while (true) {
-                    val snapshot = synchronized(lock) {
-                        if (stopping) null else {
+                    snapshot.clear()
+                    interests.clear()
+                    val active = synchronized(lock) {
+                        if (stopping) false else {
                             failure?.let { throw it }
-                            members.mapNotNull { member ->
-                                val ops = (if (member.reader != null) READABLE else 0) or
-                                    (if (member.writer != null) WRITABLE else 0)
-                                if (ops == 0) null else Pending(member, member.reader, member.writer, ops)
+                            for (member in members) {
+                                val reader = member.reader
+                                val writer = member.writer
+                                val ops = (if (reader != null) READABLE else 0) or
+                                    (if (writer != null) WRITABLE else 0)
+                                if (ops != 0) {
+                                    snapshot.add(Pending(member, reader, writer, ops))
+                                    interests.add(SocketInterest(member.key, ops))
+                                }
                             }
+                            true
                         }
-                    } ?: break
-                    val events = poller.select(snapshot.map { SocketInterest(it.member.key, it.operations) })
+                    }
+                    if (!active) break
+                    val events = poller.select(interests)
                     check(events.size == snapshot.size) { "Invalid readiness batch" }
-                    val ready = synchronized(lock) {
+                    ready.clear()
+                    synchronized(lock) {
                         // Even a mutation after the backend drained its wake is in the NEXT
                         // snapshot. Reset under the mutation lock only after select returned;
                         // a later mutation can then send another sticky signal without a lost wake.
                         wakePending = false
-                        buildList {
-                            snapshot.forEachIndexed { index, pending ->
-                                val member = pending.member
-                                if (events[index] and READABLE != 0 && pending.reader != null &&
-                                    member.reader === pending.reader
-                                ) { member.reader = null; add(pending.reader) }
-                                if (events[index] and WRITABLE != 0 && pending.writer != null &&
-                                    member.writer === pending.writer
-                                ) { member.writer = null; add(pending.writer) }
-                            }
+                        for (index in 0 until snapshot.size) {
+                            val pending = snapshot[index]
+                            val member = pending.member
+                            val mask = events[index]
+                            if (mask and READABLE != 0 && pending.reader != null &&
+                                member.reader === pending.reader
+                            ) { member.reader = null; ready.add(pending.reader) }
+                            if (mask and WRITABLE != 0 && pending.writer != null &&
+                                member.writer === pending.writer
+                            ) { member.writer = null; ready.add(pending.writer) }
                         }
                     }
-                    ready.forEach { deliver(it, null) }
+                    for (index in 0 until ready.size) {
+                        deliver(ready[index], null)
+                    }
+                    ready.clear()
                 }
             } catch (error: Throwable) {
                 val pending = synchronized(lock) {

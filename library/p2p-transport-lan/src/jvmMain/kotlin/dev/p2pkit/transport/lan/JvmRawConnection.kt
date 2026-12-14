@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
@@ -62,6 +63,10 @@ internal class JvmRawConnection(
     override val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
     private val writeLock = Mutex()
+    private val writeState = AtomicInteger(WRITE_DONE)
+    @Volatile private var writeGeneration: Long = 0L
+    @Volatile private var writeDeadlineNanos: Long = 0L
+    private var writeWatchdog: Job? = null
     // Production sockets use readiness. Injected legacy/fake Socket implementations retain their
     // blocking regression path; no readiness backend may wrap an unowned descriptor by reflection.
     private val asynchronous = (socket as? ReadinessSocket)?.asynchronousIo()
@@ -142,32 +147,15 @@ internal class JvmRawConnection(
             // V0.6-WRITE-TIMEOUT (AUDIT-2026-06): java.net.Socket has no
             // write deadline and its OutputStream ignores thread
             // interruption, so a peer that stops draining wedges this write
-            // forever — the transport-layer root of the keep-alive stall
-            // that core only mitigates. A watchdog closes the socket once
-            // the deadline passes, forcing the blocked write to throw and
-            // tearing the dead connection down so keep-alive/reconnect
-            // observe Closed. (A plain withTimeout can't help here:
-            // structured cancellation still waits for the un-interruptible
-            // write to return, so the only abort lever is socket.close().)
-            //
-            // The watchdog runs on [connScope] and races the writer through
-            // [writeState] (INFLIGHT → DONE | TIMED_OUT) so that:
-            //   - caller cancellation cannot kill the watchdog before it
-            //     fires (the wedged write still gets unblocked);
-            //   - a watchdog that fires just as the write completes cannot
-            //     close a healthy socket AND be reported as success — whoever
-            //     wins the CAS decides the outcome.
-            val writeState = AtomicInteger(WRITE_INFLIGHT)
-            val watchdog = connScope.launch {
-                delay(writeTimeoutMillis)
-                if (writeState.compareAndSet(WRITE_INFLIGHT, WRITE_TIMED_OUT)) {
-                    JvmLanDiag.log(
-                        "conn",
-                        "$label WRITE TIMEOUT after ${writeTimeoutMillis}ms (peer not draining) — closing socket"
-                    )
-                    closeSocketOnce()
-                    _state.value = ConnectionState.Closed
-                }
+            // forever. A lazy per-connection deadline monitor on [connScope]
+            // closes the socket once [writeTimeoutMillis] passes without
+            // spawning or cancelling a coroutine on every fast frame write.
+            val generation = writeGeneration + 1L
+            writeGeneration = generation
+            writeDeadlineNanos = System.nanoTime() + writeTimeoutMillis * 1_000_000L
+            writeState.set(WRITE_INFLIGHT)
+            if (writeWatchdog?.isActive != true) {
+                writeWatchdog = connScope.launch { monitorWriteDeadlines() }
             }
             try {
                 try {
@@ -211,11 +199,29 @@ internal class JvmRawConnection(
                     )
                 }
             } finally {
-                // Normal/error path: stop the still-sleeping watchdog. If the
-                // caller was cancelled while out.write() was parked, this line
-                // is not reached until the write unblocks — which is exactly
-                // why the watchdog lives on connScope and survives to fire.
-                watchdog.cancel()
+                writeDeadlineNanos = 0L
+                writeState.compareAndSet(WRITE_INFLIGHT, WRITE_DONE)
+            }
+        }
+    }
+
+    private suspend fun monitorWriteDeadlines() {
+        while (currentCoroutineContext().isActive && !socketClosed.get()) {
+            val deadline = writeDeadlineNanos
+            if (deadline == 0L) return
+            val generation = writeGeneration
+            val remainingMillis = ((deadline - System.nanoTime() + 999_999L) / 1_000_000L).coerceAtLeast(1L)
+            delay(remainingMillis)
+            if (writeDeadlineNanos != 0L && writeGeneration == generation && System.nanoTime() >= deadline) {
+                if (writeState.compareAndSet(WRITE_INFLIGHT, WRITE_TIMED_OUT)) {
+                    JvmLanDiag.log(
+                        "conn",
+                        "$label WRITE TIMEOUT after ${writeTimeoutMillis}ms (peer not draining) — closing socket"
+                    )
+                    closeSocketOnce()
+                    _state.value = ConnectionState.Closed
+                }
+                return
             }
         }
     }
@@ -342,7 +348,7 @@ internal class JvmRawConnection(
     }
 
     private companion object {
-        const val BUFFER_SIZE = 8 * 1024
+        const val BUFFER_SIZE = 64 * 1024
 
         /** [write] outcome markers raced between the writer and its watchdog. */
         const val WRITE_INFLIGHT = 0
