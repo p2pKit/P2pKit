@@ -3,6 +3,20 @@
 This file records release-facing behavior. Historical internal milestone tags,
 audits, trackers, and implementation evidence remain under `docs/archive/`.
 
+## 0.8.0-rc15 — development release candidate
+
+- Optimize the hot data plane across wire encoding/decoding, SHA-256 hashing,
+  AES-GCM encryption/decryption, file transfer buffering, and LAN TCP framing,
+  while reducing per-message allocations and lock contention.
+- Fix concurrency, security, and platform correctness issues across
+  `p2p-core`, `p2p-transport-lan`, `p2p-rpc`, and Apple/Android/JVM
+  implementations, including bounded session/transfer state handling,
+  constant-time verification hygiene, and additive iOS durable file
+  destination and send helpers.
+- Tighten CI/build verification and add regression coverage for the
+  correctness, security, and throughput fixes.
+  [PR #566](https://github.com/p2pKit/P2pKit/pull/566)
+
 ## 0.8.0-rc14 — development release candidate
 
 - Keep the Android sample's authenticated room session active during a native
