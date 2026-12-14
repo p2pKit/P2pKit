@@ -354,7 +354,14 @@ private fun P2pKitSampleApp(
             } else {
                 appScope.launch { completed(holder.shutdownAndAwait()) }
             }
-        }, completed = closeCompleted)
+        }, completed = { closed ->
+            if (closed) {
+                frameCleanup?.close()
+                holder.retireDiagnostics()
+                appScope.cancel()
+            }
+            closeCompleted(closed)
+        })
     }
     DisposableEffect(holder) {
         val frameTraceLease = installDesktopFrameTracing(holder.diagnostics::frame)
@@ -834,7 +841,7 @@ internal class DesktopP2pState(
             appendSystemMessage("manual: dial already in progress")
             return
         }
-        val manualParts = input.trim().split(Regex("\\s+"), limit = 2)
+        val manualParts = input.trim().split(MANUAL_WHITESPACE_REGEX, limit = 2)
         val endpoint = manualParts.getOrNull(0).orEmpty()
         val fingerprint = manualParts.getOrNull(1)?.let(PeerFingerprint::parseOrNull)
         if (fingerprint == null) {
@@ -1612,7 +1619,7 @@ internal class DesktopP2pState(
 
     private fun sanitize(raw: String): String {
         val cleaned = raw.filterNot { it.isISOControl() }
-            .replace(Regex("""[\\/:*?"<>|]"""), "_")
+            .replace(INVALID_FILENAME_CHARS_REGEX, "_")
             .trim()
         return cleaned.takeUnless { it.isEmpty() || it == "." || it == ".." } ?: "untitled"
     }
@@ -2677,3 +2684,6 @@ private fun PeerCard(
         }
     }
 }
+
+private val MANUAL_WHITESPACE_REGEX: Regex = Regex("\\s+")
+private val INVALID_FILENAME_CHARS_REGEX: Regex = Regex("""[\\/:*?"<>|]""")

@@ -32,8 +32,8 @@ android {
     }
 
     // Shared retirement logic is compiled only into host/device validation, never the app.
-    sourceSets.getByName("test").kotlin.srcDir("src/runtimeValidation/kotlin")
-    sourceSets.getByName("androidTest").kotlin.srcDir("src/runtimeValidation/kotlin")
+    sourceSets.getByName("test").kotlin.directories.add("src/runtimeValidation/kotlin")
+    sourceSets.getByName("androidTest").kotlin.directories.add("src/runtimeValidation/kotlin")
 
     buildTypes {
         release {

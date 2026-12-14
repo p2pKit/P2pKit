@@ -18,19 +18,24 @@ enum SampleFilePreparation {
     ) throws -> Snapshot {
         precondition(byteCount >= 0)
         try checkCancellation()
-        var data = Data()
+        var data = Data(count: byteCount)
         var hasher = SHA256()
-        while data.count < byteCount {
-            try checkCancellation()
-            let offset = data.count
-            let count = min(chunkSize, byteCount - offset)
-            var chunk = Data(count: count)
-            for index in 0..<count {
-                chunk[index] = UInt8(truncatingIfNeeded: (offset + index) &* 31 &+ 7)
+        try data.withUnsafeMutableBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                return
             }
-            try checkCancellation()
-            hasher.update(data: chunk)
-            data.append(chunk)
+            var offset = 0
+            while offset < byteCount {
+                try checkCancellation()
+                let count = min(chunkSize, byteCount - offset)
+                for index in 0..<count {
+                    base[offset + index] = UInt8(truncatingIfNeeded: (offset + index) &* 31 &+ 7)
+                }
+                try checkCancellation()
+                let slice = UnsafeRawBufferPointer(start: base.advanced(by: offset), count: count)
+                hasher.update(bufferPointer: slice)
+                offset += count
+            }
         }
         try checkCancellation()
         return Snapshot(data: data, digest: Array(hasher.finalize()))

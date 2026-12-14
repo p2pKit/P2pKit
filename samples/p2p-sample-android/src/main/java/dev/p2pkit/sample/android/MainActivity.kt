@@ -674,7 +674,7 @@ private fun RoomScreen(
             )
             Spacer(Modifier.height(Dimens.SmallGap))
             Column(verticalArrangement = Arrangement.spacedBy(Dimens.SmallGap)) {
-                vm.pendingFileOffers.toList().forEach { offer ->
+                vm.pendingFileOffers.forEach { offer ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically

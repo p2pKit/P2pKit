@@ -20,9 +20,11 @@ internal fun incomingFileDirectory(
     )
 }
 
+private val INVALID_PATH_CHARS_REGEX: Regex = Regex("""[\\/:*?"<>|]""")
+
 internal fun sanitizeIncomingPathComponent(raw: String): String {
     val cleaned = raw.filterNot { it.isISOControl() }
-        .replace(Regex("""[\\/:*?"<>|]"""), "_")
+        .replace(INVALID_PATH_CHARS_REGEX, "_")
         .trim()
     return cleaned.takeUnless { it.isEmpty() || it == "." || it == ".." } ?: "untitled"
 }

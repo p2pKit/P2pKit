@@ -2,6 +2,7 @@ package dev.p2pkit.rpc
 
 import dev.p2pkit.core.P2pError
 import dev.p2pkit.core.P2pKit
+import dev.p2pkit.core.P2pLogger
 import dev.p2pkit.core.P2pSession
 import dev.p2pkit.core.Peer
 import dev.p2pkit.core.PeerFingerprint
@@ -15,17 +16,36 @@ import java.security.GeneralSecurityException
 import java.util.Collections
 import java.util.IdentityHashMap
 
+internal const val WINDOWS_RPC_STDERR_DIAGNOSTICS_PROPERTY: String = "p2pkit.rpc.windows.stderrDiagnostics"
+
 /** Observe the original Windows failure before the public RPC boundary deliberately drops its cause. */
-internal class WindowsRpcDiagnosticKit(private val delegate: P2pKit) : P2pKit by delegate {
-    override suspend fun connect(peer: Peer): P2pSession = windowsRpcConnectDiagnostic { delegate.connect(peer) }
+internal class WindowsRpcDiagnosticKit(
+    private val delegate: P2pKit,
+    private val logger: P2pLogger = P2pLogger.NoOp,
+    private val stderrOptIn: () -> Boolean = {
+        System.getProperty(WINDOWS_RPC_STDERR_DIAGNOSTICS_PROPERTY)?.equals("true", ignoreCase = true) == true
+    },
+    private val stderrSink: (String) -> Unit = { System.err.println(it) },
+) : P2pKit by delegate {
+    private val report: (String) -> Unit = { message ->
+        logger.warn(message)
+        if (stderrOptIn()) stderrSink(message)
+    }
+
+    override suspend fun connect(peer: Peer): P2pSession =
+        windowsRpcConnectDiagnostic(report) { delegate.connect(peer) }
 
     override suspend fun connect(peer: Peer, expectedFingerprint: PeerFingerprint): P2pSession =
-        windowsRpcConnectDiagnostic { delegate.connect(peer, expectedFingerprint) }
+        windowsRpcConnectDiagnostic(report) { delegate.connect(peer, expectedFingerprint) }
 }
 
 /** No retry, ownership transfer, authentication decision, exception mutation, or retained throwable. */
 internal suspend fun <T> windowsRpcConnectDiagnostic(
-    report: (String) -> Unit = { System.err.println(it) },
+    report: (String) -> Unit = { message ->
+        if (System.getProperty(WINDOWS_RPC_STDERR_DIAGNOSTICS_PROPERTY)?.equals("true", ignoreCase = true) == true) {
+            System.err.println(message)
+        }
+    },
     connect: suspend () -> T,
 ): T {
     val started = System.nanoTime()

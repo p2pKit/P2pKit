@@ -10,10 +10,8 @@ import dev.p2pkit.core.Peer
  *
  * **Why:** Kotlin/Native erases generic type arguments when crossing the
  * ObjC bridge for `id`-typed properties. `kit.peers.value` (a
- * `StateFlow<Set<Peer>>`) is exposed to Swift as `Any?` — the runtime
- * payload is a Kotlin `Set<Peer>` that is NOT auto-converted to `NSSet`.
- * From Swift the `as? NSSet` / `as? Set<Peer>` casts both return nil, so
- * the consumer cannot iterate the discovered peers.
+ * `StateFlow<List<Peer>>`) is exposed to Swift as `Any?`, requiring an
+ * unchecked runtime cast at every call site.
  *
  * These extension functions return a concrete `List<T>`. Direct function
  * return types are not generic-erased; Kotlin/Native bridges `List<T>`
