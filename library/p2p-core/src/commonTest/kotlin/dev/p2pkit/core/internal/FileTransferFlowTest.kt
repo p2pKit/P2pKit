@@ -4983,7 +4983,8 @@ class FileTransferFlowTest {
             protocolOperationDispatcher = protocolOperationDispatcher,
             operationDeadlineDispatcher = operationDeadlineDispatcher,
             monotonicClock = {
-                scope.coroutineContext[kotlinx.coroutines.test.TestCoroutineScheduler]?.currentTime
+                (scope.coroutineContext[kotlin.coroutines.ContinuationInterceptor]
+                    as? kotlinx.coroutines.test.TestDispatcher)?.scheduler?.currentTime
                     ?: monotonicTimeMillis()
             }
         )

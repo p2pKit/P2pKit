@@ -15,7 +15,6 @@ import platform.Foundation.NSLock
 import platform.posix.EEXIST
 import platform.posix.EINTR
 import platform.posix.ENOENT
-import platform.posix.F_FULLFSYNC
 import platform.posix.O_CREAT
 import platform.posix.O_EXCL
 import platform.posix.O_NOFOLLOW
@@ -199,10 +198,11 @@ private enum class IosDestinationState {
 
 private const val IOS_SINK_BUFFER_BYTES: Int = 64 * 1024
 private const val IOS_HEX_CHARS: String = "0123456789abcdef"
+private const val DARWIN_F_FULLFSYNC: Int = 51
 
 private fun requireDirectoryExists(path: String) = memScoped {
     val info = alloc<stat>()
-    if (stat(path, info.ptr) != 0 || (info.st_mode.toInt() and S_IFMT) != S_IFDIR) {
+    if (stat(path, info.ptr) != 0 || (info.st_mode.toInt() and S_IFMT.toInt()) != S_IFDIR.toInt()) {
         throw IllegalArgumentException("Target parent is not a directory: $path")
     }
 }
@@ -325,7 +325,7 @@ private class PosixFdRawSink(
         val current = fd
         check(current >= 0) { "Sink is already closed" }
         try {
-            if (fcntl(current, F_FULLFSYNC) != 0 && fsync(current) != 0) {
+            if (fcntl(current, DARWIN_F_FULLFSYNC) != 0 && fsync(current) != 0) {
                 throw IOException("Failed to fsync staging file (errno=$errno)")
             }
         } finally {
