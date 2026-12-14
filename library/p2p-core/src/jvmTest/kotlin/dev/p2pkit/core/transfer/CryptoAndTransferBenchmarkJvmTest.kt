@@ -6,6 +6,7 @@ import dev.p2pkit.core.internal.security.noise.SECURE_RECORD_MAX_PLAINTEXT_BYTES
 import dev.p2pkit.core.internal.security.noise.SecureRecordFrame
 import dev.p2pkit.core.protocol.Frame
 import dev.p2pkit.core.protocol.FrameCodec
+import dev.p2pkit.core.protocol.FrameFlags
 import dev.p2pkit.core.protocol.FrameReader
 import dev.p2pkit.core.protocol.MessageId
 import dev.p2pkit.core.protocol.PacketType
@@ -43,14 +44,15 @@ class CryptoAndTransferBenchmarkJvmTest {
             try {
                 val frame = Frame(
                     type = PacketType.FILE_DATA,
-                    flags = 0,
-                    messageId = MessageId(7L),
+                    flags = FrameFlags.LAST_CHUNK.toByte(),
+                    messageId = MessageId(ByteArray(MessageId.SIZE) { 7 }),
                     chunkIndex = 0,
                     totalChunks = 1,
                     payload = sample.copyOfRange(0, 65_536),
+                    version = ProtocolConstants.SECURE_VERSION,
                 )
-                val encoded = FrameCodec.encode(frame, ProtocolConstants.SECURE_V2_VERSION)
-                val reader = FrameReader(expectedVersion = ProtocolConstants.SECURE_V2_VERSION)
+                val encoded = FrameCodec.encode(frame)
+                val reader = FrameReader(expectedVersion = ProtocolConstants.SECURE_VERSION)
                 val decoded = mutableListOf<Frame>()
                 var offset = 0
                 while (offset < encoded.size) {

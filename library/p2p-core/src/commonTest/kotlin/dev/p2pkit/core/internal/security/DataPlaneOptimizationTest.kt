@@ -5,6 +5,7 @@ import dev.p2pkit.core.internal.security.noise.SECURE_RECORD_MAX_PLAINTEXT_BYTES
 import dev.p2pkit.core.internal.security.noise.SecureRecordFrame
 import dev.p2pkit.core.protocol.Frame
 import dev.p2pkit.core.protocol.FrameCodec
+import dev.p2pkit.core.protocol.FrameFlags
 import dev.p2pkit.core.protocol.FrameReader
 import dev.p2pkit.core.protocol.MessageId
 import dev.p2pkit.core.protocol.PacketType
@@ -22,11 +23,11 @@ class DataPlaneOptimizationTest {
     fun sha256HasherMatchesFipsVectorsAndChunkedUpdates() {
         assertEquals(
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-            sha256(ByteArray(0)).toHex()
+            sha256(ByteArray(0)).toString()
         )
         assertEquals(
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            sha256("abc".encodeToByteArray()).toHex()
+            sha256("abc".encodeToByteArray()).toString()
         )
 
         val payload = ByteArray(150_000) { ((it * 31 + 7) and 0xFF).toByte() }
@@ -82,26 +83,28 @@ class DataPlaneOptimizationTest {
         val f1 = Frame(
             type = PacketType.DATA,
             flags = 0,
-            messageId = MessageId(1L),
+            messageId = MessageId(ByteArray(MessageId.SIZE) { 1 }),
             chunkIndex = 0,
             totalChunks = 2,
             payload = ByteArray(256) { it.toByte() },
+            version = ProtocolConstants.SECURE_VERSION,
         )
         val f2 = Frame(
             type = PacketType.FILE_DATA,
-            flags = 1,
-            messageId = MessageId(2L),
+            flags = FrameFlags.LAST_CHUNK.toByte(),
+            messageId = MessageId(ByteArray(MessageId.SIZE) { 2 }),
             chunkIndex = 1,
             totalChunks = 2,
             payload = ByteArray(4_096) { (it * 3).toByte() },
+            version = ProtocolConstants.SECURE_VERSION,
         )
-        val encoded1 = FrameCodec.encode(f1, ProtocolConstants.SECURE_V2_VERSION)
-        val encoded2 = FrameCodec.encode(f2, ProtocolConstants.SECURE_V2_VERSION)
+        val encoded1 = FrameCodec.encode(f1)
+        val encoded2 = FrameCodec.encode(f2)
         val combined = ByteArray(encoded1.size + encoded2.size)
         encoded1.copyInto(combined, 0)
         encoded2.copyInto(combined, encoded1.size)
 
-        val fastReader = FrameReader(expectedVersion = ProtocolConstants.SECURE_V2_VERSION)
+        val fastReader = FrameReader(expectedVersion = ProtocolConstants.SECURE_VERSION)
         val fastDecoded = fastReader.feed(combined)
         assertEquals(2, fastDecoded.size)
         assertEquals(0L, fastReader.relocatedBytes)
@@ -109,7 +112,7 @@ class DataPlaneOptimizationTest {
         assertContentEquals(f2.payload, fastDecoded[1].payload)
 
         val splitPoint = encoded1.size + ProtocolConstants.HEADER_SIZE + 17
-        val splitReader = FrameReader(expectedVersion = ProtocolConstants.SECURE_V2_VERSION)
+        val splitReader = FrameReader(expectedVersion = ProtocolConstants.SECURE_VERSION)
         val firstBatch = splitReader.feed(combined.copyOfRange(0, splitPoint))
         val secondBatch = splitReader.feed(combined.copyOfRange(splitPoint, combined.size))
         val splitDecoded = firstBatch + secondBatch
