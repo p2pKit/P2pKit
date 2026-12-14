@@ -1,5 +1,10 @@
 import dev.p2pkit.build.P2pPomMetadata
 import kotlinx.validation.KotlinApiBuildTask
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.process.CommandLineArgumentProvider
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import java.time.Duration
 import javax.xml.parsers.DocumentBuilderFactory

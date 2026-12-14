@@ -41,7 +41,7 @@ DIAGNOSTICS = {'bundle-diagnostic': ('macos-26', 60), 'jmdns-diagnostic': ('maco
                'apple-keyboard-diagnostic': ('macos-26', 60)}
 
 FLAGS = ['--no-daemon', '--no-build-cache', '--no-configuration-cache',
-         '--dependency-verification', 'strict', '--max-workers=2', '--parallel', '--console=plain']
+         '--dependency-verification', 'strict', '--max-workers=2', '--no-parallel', '--console=plain']
 MODULES = ['p2p-core', 'p2p-transport-lan', 'p2p-network-provisioning-android',
            'p2p-network-provisioning-desktop']
 

@@ -1,6 +1,11 @@
 import dev.p2pkit.build.ApplicationReleaseVersion
 import dev.p2pkit.build.GenerateSampleReleaseIdentityTask
 import dev.p2pkit.build.GitCommitValueSource
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.process.CommandLineArgumentProvider
 import java.time.Duration
 
 plugins {
