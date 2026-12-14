@@ -18,6 +18,6 @@ internal actual fun systemTimeMillis(): Long = memScoped {
 }
 
 internal actual fun monotonicTimeMillis(): Long =
-    (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000uL).toLong()
+    (clock_gettime_nsec_np(CLOCK_UPTIME_RAW.toUInt()) / 1_000_000uL).toLong()
 
 internal actual fun currentPlatform(): Platform = Platform.IOS

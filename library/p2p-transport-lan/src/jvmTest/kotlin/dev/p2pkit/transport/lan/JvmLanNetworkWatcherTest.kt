@@ -186,7 +186,10 @@ class JvmLanNetworkWatcherTest {
         runCurrent()
         assertTrue(watcher.isActive())
         assertEquals(wifiB, watcher.observedTarget())
-        assertEquals(listOf(wifiA to wifiB), changes)
+        assertEquals(
+            listOf<Pair<JvmLanBindTarget?, JvmLanBindTarget?>>(wifiA to wifiB),
+            changes
+        )
         watcher.stop()
     }
 

@@ -3,15 +3,21 @@
 package dev.p2pkit.core.transfer
 
 import dev.p2pkit.core.P2pError
+import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
 import kotlinx.io.Buffer
 import kotlinx.io.IOException
 import kotlinx.io.RawSink
+import platform.Foundation.NSError
+import platform.Foundation.NSFileManager
+import platform.Foundation.NSFileSystemFreeSize
 import platform.Foundation.NSLock
+import platform.Foundation.NSNumber
 import platform.posix.EEXIST
 import platform.posix.EINTR
 import platform.posix.ENOENT
@@ -31,7 +37,6 @@ import platform.posix.fsync
 import platform.posix.open
 import platform.posix.rename
 import platform.posix.stat
-import platform.posix.statvfs
 import platform.posix.unlink
 import platform.posix.write
 import kotlin.random.Random
@@ -58,8 +63,9 @@ public fun durableFileDestination(targetPath: String): FileTransferDestination =
  * after the offered file's declared size fits in the target volume.
  *
  * The standard receive path checks this before opening the staging sink via
- * `statvfs`. It is a preflight rather than a reservation: other processes can
- * still change filesystem capacity while a transfer is running.
+ * `NSFileManager.attributesOfFileSystemForPath` (`NSFileSystemFreeSize`). It
+ * is a preflight rather than a reservation: other processes can still change
+ * filesystem capacity while a transfer is running.
  */
 public fun durableFileDestination(
     targetPath: String,
@@ -72,7 +78,7 @@ public fun durableFileDestination(
 internal class IosDurableFileDestination(
     targetPath: String,
     private val minimumFreeSpaceBytes: Long = DEFAULT_DURABLE_DESTINATION_MINIMUM_FREE_SPACE_BYTES,
-    private val usableSpaceProvider: (String) -> Long = ::posixUsableSpaceBytes
+    private val usableSpaceProvider: (String) -> Long = ::iosUsableSpaceBytes
 ) : FileTransferDestination, StorageCapacityCheckingFileTransferDestination {
     private val normalizedTarget: String
     private val parentDir: String
@@ -207,20 +213,18 @@ private fun requireDirectoryExists(path: String) = memScoped {
     }
 }
 
-private fun posixUsableSpaceBytes(path: String): Long = memScoped {
-    val fs = alloc<statvfs>()
-    if (statvfs(path, fs.ptr) != 0) {
-        throw IOException("Failed to inspect free space for $path (errno=$errno)")
-    }
-    val bavail = fs.f_bavail.toULong()
-    val frsize = fs.f_frsize.toULong()
-    if (frsize == 0uL) {
-        0L
-    } else if (bavail > Long.MAX_VALUE.toULong() / frsize) {
-        Long.MAX_VALUE
-    } else {
-        (bavail * frsize).toLong()
-    }
+private fun iosUsableSpaceBytes(path: String): Long = memScoped {
+    val error = alloc<ObjCObjectVar<NSError?>>()
+    error.value = null
+    val attributes = NSFileManager.defaultManager.attributesOfFileSystemForPath(path, error = error.ptr)
+        ?: throw IOException(
+            "Failed to inspect free space for $path: " +
+                (error.value?.localizedDescription ?: "unknown error")
+        )
+    val freeSize = attributes[NSFileSystemFreeSize] as? NSNumber
+        ?: throw IOException("Filesystem attributes for $path omitted NSFileSystemFreeSize")
+    val freeBytes = freeSize.unsignedLongLongValue
+    if (freeBytes > Long.MAX_VALUE.toULong()) Long.MAX_VALUE else freeBytes.toLong()
 }
 
 internal fun iosTempPrefix(targetName: String): String {
