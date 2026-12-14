@@ -112,7 +112,7 @@ class AndroidDurableFileDestinationAndroidHostTest {
             val (staging, stream) = createAndOpenAndroidStagingFile(
                 stagingParent = directory,
                 targetName = "received.bin",
-                openExclusive = { path, _, mode ->
+                openExclusive = { path, mode ->
                     attempts += 1
                     modes += mode
                     if (attempts == 1) throw existingError

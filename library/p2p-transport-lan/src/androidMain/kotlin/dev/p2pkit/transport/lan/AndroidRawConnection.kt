@@ -8,7 +8,7 @@ import dev.p2pkit.transport.lan.AndroidLanDiag as Log
 
 /**
  * Android [RawConnection] backed by a [java.net.Socket], sharing its core I/O,
- * readiness, and write-watchdog engine with [JvmRawConnection] via
+ * readiness, and write-watchdog engine with `JvmRawConnection` via
  * [SocketRawConnection].
  */
 internal class AndroidRawConnection(

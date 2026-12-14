@@ -301,18 +301,23 @@ internal fun requireAndroidUnlinkedDirectoryPath(
 internal fun createAndOpenAndroidStagingFile(
     stagingParent: File,
     targetName: String,
-    openExclusive: (String, Int, Int) -> FileDescriptor = Os::open,
+    openExclusive: (String, Int) -> FileDescriptor = { path, mode ->
+        Os.open(
+            path,
+            OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_NOFOLLOW,
+            mode
+        )
+    },
     closeDescriptor: (FileDescriptor) -> Unit = Os::close,
     wrapDescriptor: (FileDescriptor) -> FileOutputStream = { FileOutputStream(it) },
     nextRandomToken: () -> String = ::randomStagingHexToken,
     isAlreadyExists: (Throwable) -> Boolean = { it is ErrnoException && it.errno == OsConstants.EEXIST }
 ): Pair<File, FileOutputStream> {
     val prefix = tempPrefix(targetName)
-    val flags = OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_NOFOLLOW
     repeat(MAX_STAGING_OPEN_ATTEMPTS) {
         val candidate = File(stagingParent, "$prefix${nextRandomToken()}.part")
         val fd = try {
-            openExclusive(candidate.absolutePath, flags, STAGING_FILE_MODE)
+            openExclusive(candidate.absolutePath, STAGING_FILE_MODE)
         } catch (error: Throwable) {
             if (isAlreadyExists(error)) return@repeat
             throw error

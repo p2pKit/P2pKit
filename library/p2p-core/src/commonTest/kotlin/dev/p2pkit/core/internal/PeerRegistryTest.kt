@@ -1663,6 +1663,7 @@ class PeerRegistryTest {
             evictionPollMillis = PeerRegistry.DEFAULT_EVICTION_POLL_MS
         )
         registry.start()
+        runCurrent()
         val managedPeer = peer("bob-lan", "Bob").copy(
             transportHints = listOf(
                 TransportHint(TransportKind.LAN, "192.0.2.20", 42_000)

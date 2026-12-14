@@ -7,7 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 
 /**
  * JVM [RawConnection] backed by a [java.net.Socket], sharing its core I/O,
- * readiness, and write-watchdog engine with [AndroidRawConnection] via
+ * readiness, and write-watchdog engine with `AndroidRawConnection` via
  * [SocketRawConnection].
  */
 internal class JvmRawConnection(

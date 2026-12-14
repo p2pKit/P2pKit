@@ -58,7 +58,7 @@ import platform.Foundation.NSLock
  *   it via `nw_endpoint_create_host` — see
  *   [IosLanDataTransport.connect]'s manual-IP fallback branch.
  *
- * Address enumeration runs off the caller's dispatcher on [Dispatchers.IO]
+ * Address enumeration runs off the caller's dispatcher on `Dispatchers.IO`
  * as a moment-in-time `getifaddrs` snapshot rather than a path subscription.
  * It includes active Wi-Fi/wired/AWDL IPv4 and IPv6 unicast addresses,
  * preserves a validated zone on IPv6 link-local values, and excludes loopback,
