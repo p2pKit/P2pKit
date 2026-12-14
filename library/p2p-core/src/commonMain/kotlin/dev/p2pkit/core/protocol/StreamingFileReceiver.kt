@@ -7,7 +7,7 @@ import kotlinx.io.Buffer
 import kotlinx.io.RawSink
 
 /**
- * Streaming `FILE_DATA` frame consumer. Owns the receiver-side [Sink] for one
+ * Streaming `FILE_DATA` frame consumer. Owns the receiver-side [RawSink] for one
  * file transfer; the session dispatcher calls [acceptDataChunk] for every
  * matching `FILE_DATA` frame. Legacy `FILE_DONE` uses [finish]; authenticated
  * `FILE_FINISH` uses [prepareFinish] for verification and then

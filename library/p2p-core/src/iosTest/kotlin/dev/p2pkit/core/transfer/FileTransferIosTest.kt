@@ -66,7 +66,7 @@ class FileTransferIosTest {
     }
 
     @Test
-    fun durableFileDestinationCommitsAtomicallyWithPrivatePermissionsAndSurrogateSafePrefix() = runBlocking {
+    fun durableFileDestinationCommitsAtomicallyWithPrivatePermissionsAndSurrogateSafePrefix() = runBlocking<Unit> {
         val emojiAtBoundary = "${"a".repeat(47)}\uD83D\uDE00.bin"
         val prefix = iosTempPrefix(emojiAtBoundary)
         assertEquals(".p2pkit-${"a".repeat(47)}.", prefix)
@@ -115,7 +115,7 @@ class FileTransferIosTest {
     }
 
     @Test
-    fun durableFileDestinationAbortRemovesStagingFileAndEnforcesFreeSpacePreflight() = runBlocking {
+    fun durableFileDestinationAbortRemovesStagingFileAndEnforcesFreeSpacePreflight() = runBlocking<Unit> {
         val dir = createTempDir()
         try {
             val targetPath = "$dir/aborted.bin"
