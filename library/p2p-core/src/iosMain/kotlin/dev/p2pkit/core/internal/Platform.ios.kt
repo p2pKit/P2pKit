@@ -14,7 +14,7 @@ import platform.posix.timeval
 internal actual fun systemTimeMillis(): Long = memScoped {
     val tv = alloc<timeval>()
     gettimeofday(tv.ptr, null)
-    tv.tv_sec.toLong() * 1_000L + tv.tv_usec.toLong() / 1_000L
+    tv.tv_sec * 1_000L + tv.tv_usec.toLong() / 1_000L
 }
 
 internal actual fun monotonicTimeMillis(): Long =

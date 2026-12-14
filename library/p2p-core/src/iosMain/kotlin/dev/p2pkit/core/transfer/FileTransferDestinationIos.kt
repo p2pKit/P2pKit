@@ -1,4 +1,7 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(
+    kotlinx.cinterop.BetaInteropApi::class,
+    kotlinx.cinterop.ExperimentalForeignApi::class
+)
 
 package dev.p2pkit.core.transfer
 
@@ -208,7 +211,7 @@ private const val DARWIN_F_FULLFSYNC: Int = 51
 
 private fun requireDirectoryExists(path: String) = memScoped {
     val info = alloc<stat>()
-    if (stat(path, info.ptr) != 0 || (info.st_mode.toInt() and S_IFMT.toInt()) != S_IFDIR.toInt()) {
+    if (stat(path, info.ptr) != 0 || (info.st_mode.toInt() and S_IFMT) != S_IFDIR) {
         throw IllegalArgumentException("Target parent is not a directory: $path")
     }
 }

@@ -111,7 +111,7 @@ private fun statRegularFileSize(filePath: String): Long = memScoped {
     if (stat(filePath, info.ptr) != 0) {
         throw IllegalArgumentException("File does not exist or cannot be stated: $filePath (errno=$errno)")
     }
-    require((info.st_mode.toInt() and S_IFMT.toInt()) == S_IFREG.toInt()) {
+    require((info.st_mode.toInt() and S_IFMT) == S_IFREG) {
         "Not a regular file: $filePath"
     }
     info.st_size
@@ -129,7 +129,7 @@ private fun openReadOnlyRegularFile(filePath: String): Int {
             close(fd)
             throw IOException("Failed to stat opened file $filePath (errno=$code)")
         }
-        (info.st_mode.toInt() and S_IFMT.toInt()) == S_IFREG.toInt()
+        (info.st_mode.toInt() and S_IFMT) == S_IFREG
     }
     if (!isRegular) {
         close(fd)
