@@ -91,7 +91,7 @@ internal class StreamingFileReceiver(
         }
         val targetSink = checkNotNull(rawSink) { "Receiver for $transferId no longer owns a sink" }
         writeBuffer.write(frame.payload)
-        if (writeBuffer.size >= WRITE_BUFFER_FLUSH_THRESHOLD_BYTES) {
+        if (writeBuffer.size > 0L) {
             targetSink.write(writeBuffer, writeBuffer.size)
         }
         hasher.update(frame.payload)
@@ -157,10 +157,6 @@ internal class StreamingFileReceiver(
     }
 
     fun isComplete(): Boolean = bytesWritten == sizeBytes
-
-    private companion object {
-        const val WRITE_BUFFER_FLUSH_THRESHOLD_BYTES: Long = 64L * 1024
-    }
 }
 
 internal data class FileReceiveSummary(

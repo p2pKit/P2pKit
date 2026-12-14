@@ -9,6 +9,7 @@ import dev.p2pkit.core.PeerId
 import dev.p2pkit.core.Platform
 import dev.p2pkit.core.TransportKind
 import dev.p2pkit.core.protocol.HelloPayload
+import dev.p2pkit.core.transport.DiscoveryLifetime
 import dev.p2pkit.core.transport.DiscoveryTransport
 import dev.p2pkit.core.transport.InternalPeer
 import dev.p2pkit.core.transport.LocalPeerInfo
@@ -17,6 +18,7 @@ import dev.p2pkit.core.transport.PeerEvent
 import dev.p2pkit.core.transport.PeerOrigin
 import dev.p2pkit.core.transport.TransportHint
 import dev.p2pkit.core.transport.TransportSecurityProfile
+import dev.p2pkit.core.transport.withDiscoveryLifetime
 import dev.p2pkit.core.testfixtures.RecordingLogger
 import dev.p2pkit.core.testfixtures.assertCannotAdd
 import dev.p2pkit.core.testfixtures.assertCannotClear
@@ -1647,6 +1649,44 @@ class PeerRegistryTest {
         } finally {
             supervisor.cancel()
         }
+    }
+
+    @Test
+    fun transportManagedDiscoverySurvivesPastStaleEvictionHorizonOnVirtualClock() = runTest {
+        val lan = FakeDiscovery(TransportKind.LAN)
+        val registry = PeerRegistry(
+            discoveryTransports = listOf(lan),
+            scope = backgroundScope,
+            clock = { testScheduler.currentTime },
+            monotonicClock = { testScheduler.currentTime },
+            staleTimeoutMillis = PeerRegistry.DEFAULT_STALE_TIMEOUT_MS,
+            evictionPollMillis = PeerRegistry.DEFAULT_EVICTION_POLL_MS
+        )
+        registry.start()
+        val managedPeer = peer("bob-lan", "Bob").copy(
+            transportHints = listOf(
+                TransportHint(TransportKind.LAN, "192.0.2.20", 42_000)
+                    .withDiscoveryLifetime(DiscoveryLifetime.TransportManaged)
+            )
+        )
+        val stalePeer = peer("ephemeral", "Ephemeral")
+        lan.emit(PeerEvent.Found(managedPeer))
+        lan.emit(PeerEvent.Found(stalePeer))
+        runCurrent()
+        assertEquals(setOf(PeerId("bob-lan"), PeerId("ephemeral")), registry.peers.value.map(Peer::id).toSet())
+
+        // Advance past both 20 s and 35 s virtual marks in milliseconds of wall time.
+        advanceTimeBy(20_000L)
+        runCurrent()
+        assertEquals(listOf(PeerId("bob-lan")), registry.peers.value.map(Peer::id))
+
+        advanceTimeBy(15_000L)
+        runCurrent()
+        assertEquals(listOf(PeerId("bob-lan")), registry.peers.value.map(Peer::id))
+
+        lan.emit(PeerEvent.Lost(PeerId("bob-lan")))
+        runCurrent()
+        assertTrue(registry.peers.value.isEmpty())
     }
 
     @OptIn(ExperimentalP2pApi::class)

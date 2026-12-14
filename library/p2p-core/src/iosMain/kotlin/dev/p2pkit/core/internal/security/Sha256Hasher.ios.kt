@@ -13,7 +13,9 @@ import platform.CoreCrypto.CC_SHA256_Final
 import platform.CoreCrypto.CC_SHA256_Init
 import platform.CoreCrypto.CC_SHA256_Update
 
-internal actual class Sha256Hasher actual constructor() {
+internal actual fun Sha256Hasher(): Sha256Hasher = IosSha256Hasher()
+
+private class IosSha256Hasher : Sha256Hasher {
     // 4-byte aligned GC-owned storage for the POD CC_SHA256_CTX struct: zero nativeHeap leaks.
     private val contextWords = IntArray(((sizeOf<CC_SHA256_CTX>().toInt()) + 3) / 4)
     private var finished: Boolean = false
@@ -24,7 +26,7 @@ internal actual class Sha256Hasher actual constructor() {
         }
     }
 
-    actual fun update(bytes: ByteArray, offset: Int, byteCount: Int) {
+    override fun update(bytes: ByteArray, offset: Int, byteCount: Int) {
         check(!finished) { "SHA-256 hasher is already finished" }
         require(offset >= 0 && byteCount >= 0 && offset <= bytes.size - byteCount) {
             "Invalid SHA-256 input range"
@@ -41,7 +43,7 @@ internal actual class Sha256Hasher actual constructor() {
         }
     }
 
-    actual fun finish(): Sha256Digest {
+    override fun finish(): Sha256Digest {
         check(!finished) { "SHA-256 hasher is already finished" }
         finished = true
         val output = ByteArray(Sha256Digest.SIZE_BYTES)

@@ -121,9 +121,23 @@ tasks.withType<Test>().configureEach {
         .withNormalizer(ClasspathNormalizer::class.java)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.usePreinstrumentedJars", "true")
-    systemProperty("robolectric.dependency.dir", layout.buildDirectory.dir("robolectric-sdks").get().asFile)
+    val robolectricDir = prepareRobolectricSdk.map { it.destinationDir }
     val temporaryFiles = layout.buildDirectory.dir("host-test-tmp")
-    systemProperty("java.io.tmpdir", temporaryFiles.get().asFile)
+    jvmArgumentProviders.add(
+        object : CommandLineArgumentProvider {
+            @get:InputDirectory
+            @get:PathSensitive(PathSensitivity.RELATIVE)
+            val sdks = robolectricDir
+
+            @get:Internal
+            val tmpDir = temporaryFiles
+
+            override fun asArguments(): Iterable<String> = listOf(
+                "-Drobolectric.dependency.dir=${sdks.get().absolutePath}",
+                "-Djava.io.tmpdir=${tmpDir.get().asFile.absolutePath}",
+            )
+        }
+    )
     doFirst {
         val directory = temporaryFiles.get().asFile
         check(directory.isDirectory || directory.mkdirs()) { "Cannot create host-test temporary directory" }

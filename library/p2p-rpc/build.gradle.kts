@@ -12,7 +12,11 @@ plugins {
 
 kotlin {
     @OptIn(org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation::class)
-    abiValidation()
+    abiValidation {
+        klib {
+            keepUnsupportedTargets.set(true)
+        }
+    }
     jvmToolchain(17)
     jvm { compilerOptions.moduleName.set(project.name) }
     android {

@@ -48,7 +48,7 @@ class DataPlaneOptimizationTest {
 
     @Test
     fun noiseAeadCipherEncryptsLengthPrefixedFramesAcrossSlices() {
-        val crypto = platformSecurityCryptography().noise
+        val crypto = platformSecurityCryptography()
         val key = ByteArray(32) { (it + 1).toByte() }
         val sender = NoiseCipherState(crypto).apply { initializeKey(key) }
         val receiver = NoiseCipherState(crypto).apply { initializeKey(key) }

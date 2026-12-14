@@ -36,7 +36,7 @@ class CryptoAndTransferBenchmarkJvmTest {
             assertEquals(expected, prepared.sha256)
             assertEquals(sample.size.toLong(), prepared.sizeBytes)
 
-            val crypto = platformSecurityCryptography().noise
+            val crypto = platformSecurityCryptography()
             val key = ByteArray(32) { (it + 5).toByte() }
             val sender = NoiseCipherState(crypto).apply { initializeKey(key) }
             val receiver = NoiseCipherState(crypto).apply { initializeKey(key) }
@@ -85,7 +85,7 @@ class CryptoAndTransferBenchmarkJvmTest {
         val digest = Sha256Hasher().also { it.update(payload) }.finish()
         val shaNanos = maxOf(1L, System.nanoTime() - shaStart)
 
-        val crypto = platformSecurityCryptography().noise
+        val crypto = platformSecurityCryptography()
         val key = ByteArray(32) { (it + 9).toByte() }
         val sender = NoiseCipherState(crypto).apply { initializeKey(key) }
         val receiver = NoiseCipherState(crypto).apply { initializeKey(key) }

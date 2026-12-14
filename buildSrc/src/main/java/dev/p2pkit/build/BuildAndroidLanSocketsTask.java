@@ -9,39 +9,46 @@ import java.util.Properties;
 import javax.inject.Inject;
 import org.gradle.api.DefaultTask;
 import org.gradle.api.file.DirectoryProperty;
+import org.gradle.api.file.RegularFileProperty;
+import org.gradle.api.tasks.CacheableTask;
+import org.gradle.api.tasks.Input;
 import org.gradle.api.tasks.InputDirectory;
+import org.gradle.api.tasks.InputFile;
 import org.gradle.api.tasks.Internal;
 import org.gradle.api.tasks.OutputDirectory;
 import org.gradle.api.tasks.PathSensitive;
 import org.gradle.api.tasks.PathSensitivity;
 import org.gradle.api.tasks.TaskAction;
 import org.gradle.process.ExecOperations;
-import org.gradle.work.DisableCachingByDefault;
 
 /** The Android KMP plugin has no externalNativeBuild DSL. Register its JNI source output through AGP. */
-@DisableCachingByDefault(because = "Uses the locally installed, pinned Android NDK")
+@CacheableTask
 public abstract class BuildAndroidLanSocketsTask extends DefaultTask {
     public static final String NDK_VERSION = "29.0.14206865";
     @Inject protected abstract ExecOperations getExecOperations();
     @Internal public abstract DirectoryProperty getSdkDirectory();
+    @Input public String getNdkVersion() { return NDK_VERSION; }
+    @Input public String getHostOs() { return System.getProperty("os.name"); }
+    @InputFile @PathSensitive(PathSensitivity.NONE)
+    public abstract RegularFileProperty getNdkSourceProperties();
     @InputDirectory @PathSensitive(PathSensitivity.RELATIVE)
     public abstract DirectoryProperty getSourceDirectory();
     @OutputDirectory public abstract DirectoryProperty getJniDirectory();
 
     public BuildAndroidLanSocketsTask() {
-        // Toolchain files can change outside Gradle. Never reuse an output solely from its source timestamp.
-        getOutputs().upToDateWhen(task -> false);
         getTimeout().set(java.time.Duration.ofMinutes(2));
     }
 
     @TaskAction public void compile() throws IOException {
         Path ndk = getSdkDirectory().get().getAsFile().toPath().resolve("ndk").resolve(NDK_VERSION);
         Properties properties = new Properties();
-        try (var input = Files.newInputStream(ndk.resolve("source.properties"))) { properties.load(input); }
+        try (var input = Files.newInputStream(getNdkSourceProperties().get().getAsFile().toPath())) {
+            properties.load(input);
+        }
         if (!NDK_VERSION.equals(properties.getProperty("Pkg.Revision"))) {
             throw new IllegalStateException("Install Android NDK " + NDK_VERSION + " with sdkmanager");
         }
-        String os = System.getProperty("os.name");
+        String os = getHostOs();
         String host = os.startsWith("Windows") ? "windows-x86_64" :
             os.equals("Mac OS X") ? "darwin-x86_64" : os.equals("Linux") ? "linux-x86_64" : null;
         if (host == null) throw new IllegalStateException("Unsupported Android NDK build host");

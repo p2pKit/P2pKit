@@ -1,0 +1,212 @@
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+package dev.p2pkit.core.transfer
+
+import dev.p2pkit.core.P2pSession
+import dev.p2pkit.core.internal.P2pSessionImpl
+import dev.p2pkit.core.internal.blockingIoDispatcher
+import dev.p2pkit.core.internal.security.Sha256Hasher
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.withContext
+import kotlinx.io.Buffer
+import kotlinx.io.IOException
+import kotlinx.io.RawSource
+import platform.posix.EINTR
+import platform.posix.O_RDONLY
+import platform.posix.SEEK_SET
+import platform.posix.S_IFMT
+import platform.posix.S_IFREG
+import platform.posix.close
+import platform.posix.errno
+import platform.posix.fstat
+import platform.posix.lseek
+import platform.posix.open
+import platform.posix.read
+import platform.posix.stat
+
+/**
+ * Send a file from the local iOS filesystem to the peer.
+ *
+ * Secure SDK sessions hash one opened file descriptor on an I/O dispatcher,
+ * retain no descriptor while the offer is pending, and reopen [filePath] only
+ * after acceptance. Before transmitting any payload, the reopened descriptor's
+ * size and SHA-256 are verified against preparation (reading at most the
+ * prepared length plus one byte), then that same descriptor is rewound. A path
+ * substitution or edit present at reopen fails with `SOURCE_CHANGED` without
+ * transmitting substituted content.
+ *
+ * The transfer's [P2pFileTransfer.name] is the final path component of
+ * [filePath]; the prepared size is measured while hashing rather than trusted
+ * from an earlier path `stat`.
+ *
+ * @throws IllegalArgumentException if [filePath] is blank, does not exist, or
+ *   is not a regular file
+ */
+@Suppress("DEPRECATION")
+public suspend fun P2pSession.sendFile(filePath: String): P2pFileTransfer {
+    require(filePath.isNotBlank()) { "File path must not be blank" }
+    val fileName = filePath.substringAfterLast('/')
+    require(fileName.isNotEmpty() && fileName != "." && fileName != "..") {
+        "File path must name a file: $filePath"
+    }
+    val initialSize = statRegularFileSize(filePath)
+    if (this !is P2pSessionImpl || !usesAuthenticatedFileTransfer) {
+        val fd = openReadOnlyRegularFile(filePath)
+        val source = PosixFdRawSource(fd)
+        return try {
+            sendFile(fileName, initialSize, null, source)
+        } catch (e: Throwable) {
+            runCatching { source.close() }
+            throw e
+        }
+    }
+    val prepared = withContext(blockingIoDispatcher()) { prepareIosFileSource(filePath) }
+    return sendFile(name = fileName, mimeType = null, source = prepared)
+}
+
+/** No descriptor is retained while an offer is pending; every open validates its own handle. */
+internal fun prepareIosFileSource(filePath: String): PreparedFileSource {
+    val hash = openReadOnlyRegularFile(filePath).let { fd ->
+        try {
+            hashPosixFd(fd)
+        } finally {
+            close(fd)
+        }
+    }
+    return object : PreparedFileSource {
+        override val sizeBytes: Long = hash.sizeBytes
+        override val sha256: Sha256Digest = hash.digest
+
+        override fun open(): RawSource {
+            val fd = openReadOnlyRegularFile(filePath)
+            val source = PosixFdRawSource(fd)
+            try {
+                if (hashPosixFd(fd, expectedSizeBytes = hash.sizeBytes) != hash) {
+                    throw PreparedSourceChangedException("Prepared file changed before transmission")
+                }
+                if (lseek(fd, 0L, SEEK_SET) != 0L) {
+                    throw IOException("Failed to rewind file descriptor for $filePath (errno=$errno)")
+                }
+                return source
+            } catch (failure: Throwable) {
+                try {
+                    source.close()
+                } catch (closeFailure: Throwable) {
+                    failure.addSuppressed(closeFailure)
+                }
+                throw failure
+            }
+        }
+    }
+}
+
+private const val IOS_FILE_BUFFER_BYTES: Int = 64 * 1024
+
+private fun statRegularFileSize(filePath: String): Long = memScoped {
+    val info = alloc<stat>()
+    if (stat(filePath, info.ptr) != 0) {
+        throw IllegalArgumentException("File does not exist or cannot be stated: $filePath (errno=$errno)")
+    }
+    require((info.st_mode.toInt() and S_IFMT) == S_IFREG) {
+        "Not a regular file: $filePath"
+    }
+    info.st_size
+}
+
+private fun openReadOnlyRegularFile(filePath: String): Int {
+    val fd = open(filePath, O_RDONLY)
+    if (fd < 0) {
+        throw IOException("Failed to open file $filePath (errno=$errno)")
+    }
+    val isRegular = memScoped {
+        val info = alloc<stat>()
+        if (fstat(fd, info.ptr) != 0) {
+            val code = errno
+            close(fd)
+            throw IOException("Failed to stat opened file $filePath (errno=$code)")
+        }
+        (info.st_mode.toInt() and S_IFMT) == S_IFREG
+    }
+    if (!isRegular) {
+        close(fd)
+        throw IllegalArgumentException("Not a regular file: $filePath")
+    }
+    return fd
+}
+
+private fun hashPosixFd(
+    fd: Int,
+    expectedSizeBytes: Long? = null
+): PreparedSourceHash {
+    val hasher = Sha256Hasher()
+    val scratch = ByteArray(IOS_FILE_BUFFER_BYTES)
+    var total = 0L
+    scratch.usePinned { pinned ->
+        while (true) {
+            val request = if (expectedSizeBytes != null) {
+                val remaining = expectedSizeBytes - total
+                if (remaining == 0L) 1 else minOf(remaining, scratch.size.toLong()).toInt()
+            } else {
+                scratch.size
+            }
+            val n = readFromFd(fd, pinned.addressOf(0), request)
+            if (n == 0) break
+            if (expectedSizeBytes != null && n.toLong() > expectedSizeBytes - total) {
+                throw PreparedSourceChangedException("Prepared file grew before transmission")
+            }
+            hasher.update(scratch, 0, n)
+            total += n.toLong()
+        }
+    }
+    if (expectedSizeBytes != null && total != expectedSizeBytes) {
+        throw PreparedSourceChangedException("Prepared file shrank before transmission")
+    }
+    return PreparedSourceHash(total, hasher.finish())
+}
+
+private fun readFromFd(
+    fd: Int,
+    buffer: kotlinx.cinterop.CPointer<kotlinx.cinterop.ByteVar>,
+    maxBytes: Int
+): Int {
+    while (true) {
+        val result = read(fd, buffer, maxBytes.toULong())
+        if (result >= 0L) return result.toInt()
+        val code = errno
+        if (code == EINTR) continue
+        throw IOException("POSIX read failed (errno=$code)")
+    }
+}
+
+private class PosixFdRawSource(
+    private var fd: Int
+) : RawSource {
+    private val scratch = ByteArray(IOS_FILE_BUFFER_BYTES)
+
+    override fun readAtMostTo(sink: Buffer, byteCount: Long): Long {
+        require(byteCount >= 0L) { "byteCount ($byteCount) < 0" }
+        check(fd >= 0) { "Source is closed" }
+        if (byteCount == 0L) return 0L
+        val toRead = minOf(byteCount, scratch.size.toLong()).toInt()
+        val readCount = scratch.usePinned { pinned ->
+            readFromFd(fd, pinned.addressOf(0), toRead)
+        }
+        if (readCount == 0) return -1L
+        sink.write(scratch, 0, readCount)
+        return readCount.toLong()
+    }
+
+    override fun close() {
+        val current = fd
+        if (current >= 0) {
+            fd = -1
+            if (close(current) != 0) {
+                throw IOException("Failed to close file descriptor (errno=$errno)")
+            }
+        }
+    }
+}

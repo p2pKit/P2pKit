@@ -1,7 +1,12 @@
 # Local testing
 
-Use JDK 17 and the checked-in Gradle wrapper. macOS with the configured Xcode
-toolchain is required for Apple targets and the complete release gate.
+Use JDK 17 (with JDK 21 available if running Gradle 9 on a JDK 21 daemon) and
+the checked-in Gradle wrapper. Because `--dependency-verification strict` is
+required and Gradle toolchain auto-download repositories are intentionally not
+configured, point Gradle at your pre-installed JDK 17 when the daemon runs on
+another JDK (for example, `ORG_GRADLE_JAVA_INSTALLATIONS_PATHS=/path/to/jdk-17`
+or `JAVA_HOME=/path/to/jdk-17`). macOS with the configured Xcode toolchain is
+required for Apple targets and the complete release gate.
 
 Continuing the September audit on a new Mac? Start with the [Mac handoff](mac-handoff.md).
 `main` contains the consolidated work; no retired audit branch or private build products are required.
