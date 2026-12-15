@@ -125,7 +125,8 @@ def commands(component):
                    'run-rpc-mobile-capacity-test.py', 'rpc-mobile-mac-control-test.py',
                    'rpc-darwin-capacity-test.py', 'run-rpc-mac-campaign-test.py',
                    'run-rpc-phone-ios-controls-test.py', 'run-rpc-ios-handoff-test.py',
-                   'prepare-macos-rpc-desktop-test.py', 'package-rpc-preview-test.py'),
+                   'prepare-macos-rpc-desktop-test.py', 'package-rpc-preview-test.py',
+                   'independent-secure-v2-peer-test.py'),
         ]
     if component == 'dependencies':
         return [('integrity-policy', bash + ['scripts/check-dependency-verification.sh']),
