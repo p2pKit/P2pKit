@@ -152,11 +152,13 @@ class HostileWireAndFaultInjectionTest {
         val receiverTransfer = offer.accept(durableFileDestination(dstFile))
 
         // Kill the sender session abruptly once bytes start flowing (or immediately after accept).
-        val dropJob = launch {
+        val dropJob = launch(Dispatchers.Default) {
             withTimeout(TIMEOUT_MS) {
                 receiverTransfer.bytesTransferred.first { it > 0L }
             }
-            outSession.close()
+            withTimeout(TIMEOUT_MS) {
+                outSession.close()
+            }
         }
         val rxFinal = withTimeout(TIMEOUT_MS) {
             receiverTransfer.state.first { it is FileTransferState.Failed || it is FileTransferState.Completed }

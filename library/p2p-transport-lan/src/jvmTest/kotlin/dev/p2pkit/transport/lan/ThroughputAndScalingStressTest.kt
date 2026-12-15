@@ -49,7 +49,11 @@ class ThroughputAndScalingStressTest {
     fun benchmarkSha256AndSecureV2ThroughputAndDurableFileTransfers() = runBlocking {
         if (!stressEnabled()) return@runBlocking
         val reportDir = reportDirectory()
-        val lines = mutableListOf<String>()
+        val outFile = File(reportDir, "data-plane-benchmarks.txt").apply { writeText("") }
+        fun emitLine(line: String) {
+            outFile.appendText(line + "\n")
+            System.err.println(line)
+        }
 
         // 1. SHA-256 256 MiB streaming throughput
         run {
@@ -65,14 +69,16 @@ class ThroughputAndScalingStressTest {
             val gcDelta = gcSnapshot() - gcBefore
             val fmt = "BENCH sha256_256mib mb_per_s=%.2f elapsed_s=%.3f " +
                 "gc_count=%d gc_ms=%d heap_mib=%.1f rss_hwm_mib=%.1f sha=%s"
-            lines += fmt.format(
-                mbps,
-                elapsedSec,
-                gcDelta.first,
-                gcDelta.second,
-                usedHeapMiB(),
-                rssHwmMiB(),
-                digestHex.take(16)
+            emitLine(
+                fmt.format(
+                    mbps,
+                    elapsedSec,
+                    gcDelta.first,
+                    gcDelta.second,
+                    usedHeapMiB(),
+                    rssHwmMiB(),
+                    digestHex.take(16)
+                )
             )
         }
 
@@ -135,7 +141,8 @@ class ThroughputAndScalingStressTest {
                 val mbps = (totalRxBytes / (1024.0 * 1024.0)) / totalSec
                 val fmt = "BENCH secure_v2_aead_128mib mb_per_s=%.2f elapsed_s=%.3f " +
                     "p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f gc_count=%d gc_ms=%d heap_mib=%.1f rss_hwm_mib=%.1f"
-                lines += fmt.format(
+                emitLine(
+                    fmt.format(
                         mbps,
                         totalSec,
                         percentile(latenciesMs, 50.0),
@@ -146,6 +153,7 @@ class ThroughputAndScalingStressTest {
                         usedHeapMiB(),
                         rssHwmMiB()
                     )
+                )
             }
 
             // 3. Streaming durable file transfers: 256 MiB and 1 GiB
@@ -180,33 +188,35 @@ class ThroughputAndScalingStressTest {
                     val mbps = sizeMiB.toDouble() / elapsedSec
                     val fmt = "BENCH durable_file_${sizeMiB}mib mb_per_s=%.2f elapsed_s=%.3f " +
                         "gc_count=%d gc_ms=%d heap_mib=%.1f rss_hwm_mib=%.1f"
-                    lines += fmt.format(
-                        mbps,
-                        elapsedSec,
-                        gcDelta.first,
-                        gcDelta.second,
-                        usedHeapMiB(),
-                        rssHwmMiB()
+                    emitLine(
+                        fmt.format(
+                            mbps,
+                            elapsedSec,
+                            gcDelta.first,
+                            gcDelta.second,
+                            usedHeapMiB(),
+                            rssHwmMiB()
+                        )
                     )
                 } finally {
                     tmpDir.deleteRecursively()
                 }
             }
         } finally {
-            runCatching { alice.stop() }
-            runCatching { bob.stop() }
+            runCatching { withTimeout(15_000) { alice.stop() } }
+            runCatching { withTimeout(15_000) { bob.stop() } }
         }
-
-        val outFile = File(reportDir, "data-plane-benchmarks.txt")
-        outFile.writeText(lines.joinToString("\n") + "\n")
-        lines.forEach { println(it) }
     }
 
     @Test
     fun rampConcurrentPeersToFindScalingCeilingAndVerifyCleanTeardown() = runBlocking {
         if (!stressEnabled()) return@runBlocking
         val reportDir = reportDirectory()
-        val lines = mutableListOf<String>()
+        val outFile = File(reportDir, "concurrency-ramp.txt").apply { writeText("") }
+        fun emitLine(line: String) {
+            outFile.appendText(line + "\n")
+            System.err.println(line)
+        }
         val tiers = listOf(64, 128, 256, 320)
 
         for (tier in tiers) {
@@ -289,10 +299,12 @@ class ThroughputAndScalingStressTest {
 
                 // Clean teardown of all clients & host
                 coroutineScope {
-                    clients.map { c -> async(Dispatchers.Default) { runCatching { c.stop() } } }.awaitAll()
+                    clients.map { c ->
+                        async(Dispatchers.Default) { runCatching { withTimeout(10_000) { c.stop() } } }
+                    }.awaitAll()
                 }
                 incomingJob.cancel()
-                runCatching { host.stop() }
+                runCatching { withTimeout(15_000) { host.stop() } }
                 delay(500)
                 val fdsAfter = openFdCount()
                 val remainingHostSessions = host.sessions.value.size
@@ -301,7 +313,8 @@ class ThroughputAndScalingStressTest {
                 val fmt = "RAMP tier=%d ok=%d fail=%d elapsed_s=%.2f p50_ms=%.1f p95_ms=%.1f p99_ms=%.1f " +
                     "fds_before=%d fds_peak=%d fds_after=%d host_sessions_after=%d " +
                     "heap_mib=%.1f rss_hwm_mib=%.1f gc_count=%d gc_ms=%d errors=%s"
-                lines += fmt.format(
+                emitLine(
+                    fmt.format(
                         tier,
                         succeeded,
                         failed,
@@ -319,16 +332,13 @@ class ThroughputAndScalingStressTest {
                         gcDelta.second,
                         errors.entries.joinToString(",") { "${it.key}:${it.value}" }.ifEmpty { "none" }
                     )
+                )
                 assertEquals(0, remainingHostSessions, "Host must have 0 sessions after teardown at tier=$tier")
             } finally {
-                clients.forEach { runCatching { it.stop() } }
-                runCatching { host.stop() }
+                clients.forEach { runCatching { withTimeout(5_000) { it.stop() } } }
+                runCatching { withTimeout(10_000) { host.stop() } }
             }
         }
-
-        val outFile = File(reportDir, "concurrency-ramp.txt")
-        outFile.writeText(lines.joinToString("\n") + "\n")
-        lines.forEach { println(it) }
     }
 
     private fun newKit(appId: AppId, name: String, backend: JvmTestDiscoveryBackend): P2pKit =

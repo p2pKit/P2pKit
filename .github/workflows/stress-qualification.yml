@@ -36,8 +36,23 @@ jobs:
             caches/*/kotlin-dsl
             caches/*/scripts
             caches/*/groovy-dsl
-      - name: Run hostile-wire, data-plane throughput, and concurrency ceiling stress suite
+      - name: Run hostile-wire and storage fault-injection suite
+        timeout-minutes: 8
         env:
+          JAVA_TOOL_OPTIONS: '-Xmx2g'
+        run: |
+          set -euo pipefail
+          ulimit -n 65535 || true
+          mkdir -p build/reports/stress
+          ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
+            --dependency-verification strict --max-workers=2 --no-parallel --console=plain \
+            :p2p-transport-lan:jvmTest \
+            --tests 'dev.p2pkit.transport.lan.HostileWireAndFaultInjectionTest' \
+            --rerun-tasks --info | tee build/reports/stress/gradle-hostile.log
+      - name: Run data-plane throughput and concurrency ceiling stress suite
+        timeout-minutes: 20
+        env:
+          JAVA_TOOL_OPTIONS: '-Xmx3g'
           P2PKIT_STRESS_ENABLED: 'true'
           P2PKIT_STRESS_REPORT_DIR: ${{ github.workspace }}/build/reports/stress
         run: |
@@ -47,11 +62,23 @@ jobs:
           ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
             --dependency-verification strict --max-workers=2 --no-parallel --console=plain \
             :p2p-transport-lan:jvmTest \
-            --tests 'dev.p2pkit.transport.lan.HostileWireAndFaultInjectionTest' \
             --tests 'dev.p2pkit.transport.lan.ThroughputAndScalingStressTest' \
+            --rerun-tasks --info | tee build/reports/stress/gradle-dataplane.log
+      - name: Run RPC high-rate burst and host256 scaling ceiling stress suite
+        timeout-minutes: 15
+        env:
+          JAVA_TOOL_OPTIONS: '-Xmx3g'
+          P2PKIT_STRESS_ENABLED: 'true'
+          P2PKIT_STRESS_REPORT_DIR: ${{ github.workspace }}/build/reports/stress
+        run: |
+          set -euo pipefail
+          ulimit -n 65535 || true
+          mkdir -p build/reports/stress
+          ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
+            --dependency-verification strict --max-workers=2 --no-parallel --console=plain \
             :p2p-rpc:jvmTest \
             --tests 'dev.p2pkit.rpc.RpcThroughputAndScalingStressTest' \
-            --rerun-tasks --info | tee build/reports/stress/gradle-stress.log
+            --rerun-tasks --info | tee build/reports/stress/gradle-rpc.log
           echo "=== STRESS SUMMARY ==="
           cat build/reports/stress/*.txt
       - name: Upload stress benchmark reports

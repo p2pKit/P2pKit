@@ -68,7 +68,11 @@ class RpcThroughputAndScalingStressTest {
             ?: System.getenv("P2PKIT_STRESS_REPORT_DIR")
             ?: "build/reports/stress"
         val reportDir = File(reportPath).apply { mkdirs() }
-        val lines = mutableListOf<String>()
+        val outFile = File(reportDir, "rpc-benchmarks.txt").apply { writeText("") }
+        fun emitLine(line: String) {
+            outFile.appendText(line + "\n")
+            System.err.println(line)
+        }
 
         // 1. High-rate RPC burst: 5,000 authenticated calls over live loopback TCP
         run {
@@ -111,7 +115,8 @@ class RpcThroughputAndScalingStressTest {
                 latencies.sort()
                 val fmt = "RPC_BURST calls=%d req_per_s=%.1f elapsed_s=%.3f " +
                     "p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f gc_count=%d gc_ms=%d heap_mib=%.1f"
-                lines += fmt.format(
+                emitLine(
+                    fmt.format(
                         totalCalls,
                         totalCalls / totalSec,
                         totalSec,
@@ -122,6 +127,7 @@ class RpcThroughputAndScalingStressTest {
                         gcDelta.second,
                         usedHeapMiB()
                     )
+                )
             } finally {
                 runCatching { client.close() }
                 runCatching { host.close() }
@@ -194,7 +200,8 @@ class RpcThroughputAndScalingStressTest {
                 latencies.sort()
                 val fmt = "RPC_RAMP tier=%d ok=%d fail=%d elapsed_s=%.2f p50_ms=%.1f p95_ms=%.1f p99_ms=%.1f " +
                     "fds_before=%d fds_peak=%d fds_after=%d heap_mib=%.1f gc_count=%d gc_ms=%d"
-                lines += fmt.format(
+                emitLine(
+                    fmt.format(
                         tier,
                         ok,
                         fail,
@@ -209,6 +216,7 @@ class RpcThroughputAndScalingStressTest {
                         gcDelta.first,
                         gcDelta.second
                     )
+                )
                 assertTrue(
                     ok == tier && fail == 0,
                     "Expected all $tier RPC clients to succeed on host256(), got ok=$ok fail=$fail"
@@ -218,10 +226,6 @@ class RpcThroughputAndScalingStressTest {
                 runCatching { host.close() }
             }
         }
-
-        val outFile = File(reportDir, "rpc-benchmarks.txt")
-        outFile.writeText(lines.joinToString("\n") + "\n")
-        lines.forEach { println(it) }
     }
 
     private class StressTrustStore(
