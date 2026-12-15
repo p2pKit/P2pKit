@@ -37,6 +37,9 @@ jobs:
             caches/*/scripts
             caches/*/groovy-dsl
       - name: Run hostile-wire, data-plane throughput, and concurrency ceiling stress suite
+        env:
+          P2PKIT_STRESS_ENABLED: 'true'
+          P2PKIT_STRESS_REPORT_DIR: ${{ github.workspace }}/build/reports/stress
         run: |
           set -euo pipefail
           ulimit -n 65535 || true
@@ -48,9 +51,7 @@ jobs:
             --tests 'dev.p2pkit.transport.lan.ThroughputAndScalingStressTest' \
             :p2p-rpc:jvmTest \
             --tests 'dev.p2pkit.rpc.RpcThroughputAndScalingStressTest' \
-            -Dp2pkit.stress.enabled=true \
-            -Dp2pkit.stress.reportDir="$PWD/build/reports/stress" \
-            --info | tee build/reports/stress/gradle-stress.log
+            --rerun-tasks --info | tee build/reports/stress/gradle-stress.log
           echo "=== STRESS SUMMARY ==="
           cat build/reports/stress/*.txt
       - name: Upload stress benchmark reports

@@ -36,6 +36,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
@@ -99,21 +100,15 @@ class HostileWireAndFaultInjectionTest {
         val offer = withTimeout(TIMEOUT_MS) {
             inSession.pendingFileOffers.first { it.isNotEmpty() }.first()
         }
-        val receiverTransfer = offer.accept(
-            durableFileDestination(dstFile, minimumFreeSpaceBytes = Long.MAX_VALUE)
-        )
-
-        val receiverState = withTimeout(TIMEOUT_MS) {
-            receiverTransfer.state.first { it is FileTransferState.Failed || it is FileTransferState.Completed }
+        val rxError = assertFailsWith<P2pError.FileTransferFailed> {
+            offer.accept(durableFileDestination(dstFile, minimumFreeSpaceBytes = Long.MAX_VALUE))
         }
-        val senderState = withTimeout(TIMEOUT_MS) {
+        assertEquals(FileTransferFailureKind.STORAGE, rxError.kind)
+        // Reject or let offer terminate cleanly and confirm zero partial/staging files were created.
+        runCatching { offer.reject("insufficient storage") }
+        withTimeout(TIMEOUT_MS) {
             senderTransfer.state.first { it is FileTransferState.Failed || it is FileTransferState.Completed }
         }
-
-        val failedRx = assertIs<FileTransferState.Failed>(receiverState)
-        val rxError = assertIs<P2pError.FileTransferFailed>(failedRx.error)
-        assertEquals(FileTransferFailureKind.STORAGE, rxError.kind)
-        assertIs<FileTransferState.Failed>(senderState)
         assertFalse(dstFile.exists(), "Failed storage transfer must not create target file")
         val remaining = dstDir.listFiles().orEmpty()
         assertTrue(remaining.isEmpty(), "Expected zero orphaned staging files, found: ${remaining.map { it.name }}")

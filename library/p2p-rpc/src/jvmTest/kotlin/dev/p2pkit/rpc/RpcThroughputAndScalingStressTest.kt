@@ -58,12 +58,16 @@ class RpcThroughputAndScalingStressTest {
     private val echoProc = RpcProcedure("stress.echo", 1, String.serializer(), String.serializer(), String.serializer())
 
     private fun stressEnabled(): Boolean =
-        System.getProperty("p2pkit.stress.enabled")?.equals("true", ignoreCase = true) == true
+        System.getProperty("p2pkit.stress.enabled")?.equals("true", ignoreCase = true) == true ||
+            System.getenv("P2PKIT_STRESS_ENABLED")?.equals("true", ignoreCase = true) == true
 
     @Test
     fun benchmarkHighRateRpcBurstsAndHost256ScalingCeiling() = runBlocking {
         if (!stressEnabled()) return@runBlocking
-        val reportDir = File(System.getProperty("p2pkit.stress.reportDir", "build/reports/stress")).apply { mkdirs() }
+        val reportPath = System.getProperty("p2pkit.stress.reportDir")
+            ?: System.getenv("P2PKIT_STRESS_REPORT_DIR")
+            ?: "build/reports/stress"
+        val reportDir = File(reportPath).apply { mkdirs() }
         val lines = mutableListOf<String>()
 
         // 1. High-rate RPC burst: 5,000 authenticated calls over live loopback TCP

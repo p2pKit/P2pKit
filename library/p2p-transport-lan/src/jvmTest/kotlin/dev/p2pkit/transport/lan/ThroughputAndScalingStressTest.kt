@@ -42,7 +42,8 @@ import kotlin.test.assertTrue
 class ThroughputAndScalingStressTest {
 
     private fun stressEnabled(): Boolean =
-        System.getProperty("p2pkit.stress.enabled")?.equals("true", ignoreCase = true) == true
+        System.getProperty("p2pkit.stress.enabled")?.equals("true", ignoreCase = true) == true ||
+            System.getenv("P2PKIT_STRESS_ENABLED")?.equals("true", ignoreCase = true) == true
 
     @Test
     fun benchmarkSha256AndSecureV2ThroughputAndDurableFileTransfers() = runBlocking {
@@ -348,7 +349,10 @@ class ThroughputAndScalingStressTest {
         }
 
     private fun reportDirectory(): File {
-        val dir = File(System.getProperty("p2pkit.stress.reportDir", "build/reports/stress"))
+        val path = System.getProperty("p2pkit.stress.reportDir")
+            ?: System.getenv("P2PKIT_STRESS_REPORT_DIR")
+            ?: "build/reports/stress"
+        val dir = File(path)
         dir.mkdirs()
         return dir
     }
