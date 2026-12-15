@@ -6,6 +6,7 @@ import dev.p2pkit.core.P2pKit
 import dev.p2pkit.core.P2pMessage
 import dev.p2pkit.core.P2pSession
 import dev.p2pkit.core.PeerAuthorizationPolicy
+import dev.p2pkit.core.PeerId
 import dev.p2pkit.core.SecurityMode
 import dev.p2pkit.core.dsl.jvmSecureIdentityStore
 import dev.p2pkit.core.transfer.FileTransferState
@@ -15,7 +16,9 @@ import java.io.File
 import java.lang.management.ManagementFactory
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -229,14 +232,21 @@ class ThroughputAndScalingStressTest {
             try {
                 host.startAdvertising()
                 host.startDiscovery()
-                val incomingJob = launch(Dispatchers.Default) {
+                val hostSubscribed = ConcurrentHashMap<PeerId, CompletableDeferred<Unit>>()
+                val incomingJob = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
                     host.incomingSessions.collect { incoming ->
-                        launch {
-                            incoming.incoming.collect { msg ->
-                                if (msg is P2pMessage.Text) {
-                                    runCatching { incoming.send(P2pMessage.Text("ack:${msg.value}")) }
+                        launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+                            incoming.incoming
+                                .onSubscription {
+                                    hostSubscribed.computeIfAbsent(incoming.peer.id) {
+                                        CompletableDeferred()
+                                    }.complete(Unit)
                                 }
-                            }
+                                .collect { msg ->
+                                    if (msg is P2pMessage.Text) {
+                                        runCatching { incoming.send(P2pMessage.Text("ack:${msg.value}")) }
+                                    }
+                                }
                         }
                     }
                 }
@@ -266,6 +276,9 @@ class ThroughputAndScalingStressTest {
                                             .first { list -> list.any { it.name == "RampHost-$tier" } }
                                             .first { it.name == "RampHost-$tier" }
                                         val s = c.connect(hostPeer)
+                                        hostSubscribed.computeIfAbsent(c.localPeerId) {
+                                            CompletableDeferred()
+                                        }.await()
                                         val ready = CompletableDeferred<Unit>()
                                         val replyDef = async {
                                             s.incoming.onSubscription { ready.complete(Unit) }.first()
