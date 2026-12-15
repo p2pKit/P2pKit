@@ -1,0 +1,111 @@
+name: Stress, Scale & Hostile-Network Qualification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: stress-qualification-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  stress-jvm-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out exact source without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Configure Java 21 daemon runtime
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Configure Java 17 library toolchain
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Configure optional verified dependency cache
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          gradle-home-cache-excludes: |
+            caches/build-cache-1
+            caches/*/kotlin-dsl
+            caches/*/scripts
+            caches/*/groovy-dsl
+      - name: Run hostile-wire and storage fault-injection suite
+        timeout-minutes: 8
+        env:
+          JAVA_TOOL_OPTIONS: '-Xmx2g'
+        run: |
+          set -euo pipefail
+          ulimit -n 65535 || true
+          mkdir -p build/reports/stress
+          ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
+            --dependency-verification strict --max-workers=2 --no-parallel --console=plain \
+            :p2p-transport-lan:jvmTest \
+            --tests 'dev.p2pkit.transport.lan.HostileWireAndFaultInjectionTest' \
+            --rerun-tasks --info | tee build/reports/stress/gradle-hostile.log
+      - name: Run data-plane throughput and durable file transfer benchmarks
+        timeout-minutes: 15
+        env:
+          P2PKIT_STRESS_ENABLED: 'true'
+          P2PKIT_STRESS_REPORT_DIR: ${{ github.workspace }}/build/reports/stress
+        run: |
+          set -euo pipefail
+          ulimit -n 65535 || true
+          mkdir -p build/reports/stress
+          cat > "$RUNNER_TEMP/stress-heap.init.gradle" <<'EOF'
+          allprojects {
+            tasks.withType(Test).configureEach {
+              maxHeapSize = "3g"
+            }
+          }
+          EOF
+          ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
+            --init-script "$RUNNER_TEMP/stress-heap.init.gradle" \
+            --dependency-verification strict --max-workers=2 --no-parallel --console=plain \
+            :p2p-transport-lan:jvmTest \
+            --tests 'dev.p2pkit.transport.lan.ThroughputAndScalingStressTest.benchmarkSha256AndSecureV2ThroughputAndDurableFileTransfers' \
+            --rerun-tasks --info | tee build/reports/stress/gradle-dataplane.log
+      - name: Run concurrent peer scaling ramp and teardown ceiling
+        timeout-minutes: 15
+        env:
+          P2PKIT_STRESS_ENABLED: 'true'
+          P2PKIT_STRESS_REPORT_DIR: ${{ github.workspace }}/build/reports/stress
+        run: |
+          set -euo pipefail
+          ulimit -n 65535 || true
+          mkdir -p build/reports/stress
+          ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
+            --init-script "$RUNNER_TEMP/stress-heap.init.gradle" \
+            --dependency-verification strict --max-workers=2 --no-parallel --console=plain \
+            :p2p-transport-lan:jvmTest \
+            --tests 'dev.p2pkit.transport.lan.ThroughputAndScalingStressTest.rampConcurrentPeersToFindScalingCeilingAndVerifyCleanTeardown' \
+            --rerun-tasks --info | tee build/reports/stress/gradle-ramp.log
+      - name: Run RPC high-rate burst and host256 scaling ceiling stress suite
+        timeout-minutes: 15
+        env:
+          P2PKIT_STRESS_ENABLED: 'true'
+          P2PKIT_STRESS_REPORT_DIR: ${{ github.workspace }}/build/reports/stress
+        run: |
+          set -euo pipefail
+          ulimit -n 65535 || true
+          mkdir -p build/reports/stress
+          ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
+            --init-script "$RUNNER_TEMP/stress-heap.init.gradle" \
+            --dependency-verification strict --max-workers=2 --no-parallel --console=plain \
+            :p2p-rpc:jvmTest \
+            --tests 'dev.p2pkit.rpc.RpcThroughputAndScalingStressTest' \
+            --rerun-tasks --info | tee build/reports/stress/gradle-rpc.log
+          echo "=== STRESS SUMMARY ==="
+          cat build/reports/stress/*.txt
+      - name: Upload stress benchmark reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: stress-qualification-reports-${{ github.run_id }}
+          path: build/reports/stress
+          if-no-files-found: warn
+          retention-days: 14
