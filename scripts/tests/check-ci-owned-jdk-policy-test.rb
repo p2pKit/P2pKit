@@ -43,7 +43,9 @@ def check_policy(inputs)
     raise "Gradle daemon criteria must select JDK21" unless
         inputs.fetch(:criteria).lines.map(&:strip).grep(/^toolchainVersion=/) == ["toolchainVersion=21"]
     workflow = inputs.fetch(:worker)
-    raise "worker permissions changed" unless workflow["permissions"] == {"contents" => "read", "actions" => "read"}
+    raise "worker permissions changed" unless workflow["permissions"] == {
+        "contents" => "read", "actions" => "read", "packages" => "read",
+    }
     job = workflow.fetch("jobs").fetch("run")
     raise "component must use the caller-selected host and finite job budget" unless
         job["runs-on"] == '${{ inputs.runner }}' && job["timeout-minutes"] == '${{ inputs.job_minutes }}'
@@ -55,10 +57,24 @@ def check_policy(inputs)
         "CI_EVIDENCE_RECIPIENT_FINGERPRINT" => '${{ vars.CI_EVIDENCE_RECIPIENT_FINGERPRINT }}',
     }
     steps = job.fetch("steps")
-    expected_names = [CHECKOUT, HOME, DAEMON, LAUNCHER, CACHE, SETUP, EXECUTE,
+    darwinkit_setup = [
+        "Check out pinned DarwinKit v1.1.1 scripts for Linux iOS qualification",
+        "Stage DarwinKit scripts outside workspace and prepare mount directories",
+        "Install DarwinKit v1.1.1 toolchain on ubuntu-24.04",
+        "Prepare DarwinKit LLVM 20, Kotlin 2.4.20 overlay, private Apple SDK, and x86sim",
+        "Extract applesim and boot x86sim iOS Simulator on ubuntu-24.04",
+    ]
+    darwinkit_cleanup = "Stop x86sim, scrub temporary Apple SDK inputs, and restore sysctl"
+    expected_names = [CHECKOUT, HOME, DAEMON, LAUNCHER, CACHE, SETUP, *darwinkit_setup, EXECUTE,
         "Retain genuine component evidence, including failures", "Retain exact inspected Android package",
-        "Retain exact inspected desktop package"]
+        "Retain exact inspected desktop package", darwinkit_cleanup]
     raise "preparation/execution order changed or extra steps added" unless steps.map { |s| s["name"] } == expected_names
+    darwinkit_setup.each do |name|
+        raise "DarwinKit setup step must stay strictly scoped to apple-arm64" unless
+            one_step(job, name)["if"] == "${{ inputs.component == 'apple-arm64' }}"
+    end
+    raise "DarwinKit cleanup step must stay strictly scoped to apple-arm64" unless
+        one_step(job, darwinkit_cleanup)["if"] == "${{ always() && inputs.component == 'apple-arm64' }}"
     raise "source checkout must not retain credentials or select another ref" unless one_step(job, CHECKOUT) == {
         "name" => CHECKOUT, "uses" => "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "with" => {"persist-credentials" => false, "fetch-depth" => 0},
