@@ -258,22 +258,27 @@ class ThroughputAndScalingStressTest {
                                 synchronized(clients) { clients += c }
                                 val t0 = System.nanoTime()
                                 val res = runCatching {
-                                    c.startDiscovery()
-                                    val hostPeer = withTimeout(20_000) {
-                                        c.peers.first { list -> list.any { it.name == "RampHost-$tier" } }
+                                    withTimeout(20_000) {
+                                        c.startDiscovery()
+                                        val hostPeer = c.peers
+                                            .first { list -> list.any { it.name == "RampHost-$tier" } }
                                             .first { it.name == "RampHost-$tier" }
+                                        val s = c.connect(hostPeer)
+                                        val ready = CompletableDeferred<Unit>()
+                                        val replyDef = async {
+                                            s.incoming.onSubscription { ready.complete(Unit) }.first()
+                                        }
+                                        try {
+                                            ready.await()
+                                            s.send(P2pMessage.Text("ping-$idx"))
+                                            val reply = replyDef.await()
+                                            assertIs<P2pMessage.Text>(reply)
+                                            assertEquals("ack:ping-$idx", reply.value)
+                                        } finally {
+                                            replyDef.cancel()
+                                        }
+                                        s
                                     }
-                                    val s = withTimeout(20_000) { c.connect(hostPeer) }
-                                    val ready = CompletableDeferred<Unit>()
-                                    val replyDef = async {
-                                        s.incoming.onSubscription { ready.complete(Unit) }.first()
-                                    }
-                                    ready.await()
-                                    s.send(P2pMessage.Text("ping-$idx"))
-                                    val reply = withTimeout(15_000) { replyDef.await() }
-                                    assertIs<P2pMessage.Text>(reply)
-                                    assertEquals("ack:ping-$idx", reply.value)
-                                    s
                                 }
                                 Triple(idx, (System.nanoTime() - t0) / 1e6, res)
                             }

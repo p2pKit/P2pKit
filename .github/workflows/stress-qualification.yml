@@ -49,10 +49,31 @@ jobs:
             :p2p-transport-lan:jvmTest \
             --tests 'dev.p2pkit.transport.lan.HostileWireAndFaultInjectionTest' \
             --rerun-tasks --info | tee build/reports/stress/gradle-hostile.log
-      - name: Run data-plane throughput and concurrency ceiling stress suite
-        timeout-minutes: 20
+      - name: Run data-plane throughput and durable file transfer benchmarks
+        timeout-minutes: 15
         env:
-          JAVA_TOOL_OPTIONS: '-Xmx3g'
+          P2PKIT_STRESS_ENABLED: 'true'
+          P2PKIT_STRESS_REPORT_DIR: ${{ github.workspace }}/build/reports/stress
+        run: |
+          set -euo pipefail
+          ulimit -n 65535 || true
+          mkdir -p build/reports/stress
+          cat > "$RUNNER_TEMP/stress-heap.init.gradle" <<'EOF'
+          allprojects {
+            tasks.withType(Test).configureEach {
+              maxHeapSize = "3g"
+            }
+          }
+          EOF
+          ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
+            --init-script "$RUNNER_TEMP/stress-heap.init.gradle" \
+            --dependency-verification strict --max-workers=2 --no-parallel --console=plain \
+            :p2p-transport-lan:jvmTest \
+            --tests 'dev.p2pkit.transport.lan.ThroughputAndScalingStressTest.benchmarkSha256AndSecureV2ThroughputAndDurableFileTransfers' \
+            --rerun-tasks --info | tee build/reports/stress/gradle-dataplane.log
+      - name: Run concurrent peer scaling ramp and teardown ceiling
+        timeout-minutes: 15
+        env:
           P2PKIT_STRESS_ENABLED: 'true'
           P2PKIT_STRESS_REPORT_DIR: ${{ github.workspace }}/build/reports/stress
         run: |
@@ -60,14 +81,14 @@ jobs:
           ulimit -n 65535 || true
           mkdir -p build/reports/stress
           ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
+            --init-script "$RUNNER_TEMP/stress-heap.init.gradle" \
             --dependency-verification strict --max-workers=2 --no-parallel --console=plain \
             :p2p-transport-lan:jvmTest \
-            --tests 'dev.p2pkit.transport.lan.ThroughputAndScalingStressTest' \
-            --rerun-tasks --info | tee build/reports/stress/gradle-dataplane.log
+            --tests 'dev.p2pkit.transport.lan.ThroughputAndScalingStressTest.rampConcurrentPeersToFindScalingCeilingAndVerifyCleanTeardown' \
+            --rerun-tasks --info | tee build/reports/stress/gradle-ramp.log
       - name: Run RPC high-rate burst and host256 scaling ceiling stress suite
         timeout-minutes: 15
         env:
-          JAVA_TOOL_OPTIONS: '-Xmx3g'
           P2PKIT_STRESS_ENABLED: 'true'
           P2PKIT_STRESS_REPORT_DIR: ${{ github.workspace }}/build/reports/stress
         run: |
@@ -75,6 +96,7 @@ jobs:
           ulimit -n 65535 || true
           mkdir -p build/reports/stress
           ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
+            --init-script "$RUNNER_TEMP/stress-heap.init.gradle" \
             --dependency-verification strict --max-workers=2 --no-parallel --console=plain \
             :p2p-rpc:jvmTest \
             --tests 'dev.p2pkit.rpc.RpcThroughputAndScalingStressTest' \
