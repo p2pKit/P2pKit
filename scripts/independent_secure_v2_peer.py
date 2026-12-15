@@ -861,7 +861,15 @@ def run_session_scenario(
             metadata=metadata,
         )
         out_seq += 1
-        conn.send_frame(PT_DATA, FLAG_IS_ENVELOPE | FLAG_LAST_CHUNK, mid, 0, 1, env)
+        max_chunk = 65_536
+        if len(env) <= max_chunk:
+            conn.send_frame(PT_DATA, FLAG_IS_ENVELOPE | FLAG_LAST_CHUNK, mid, 0, 1, env)
+            return
+        chunks = [env[i : i + max_chunk] for i in range(0, len(env), max_chunk)]
+        total = len(chunks)
+        for idx, chunk in enumerate(chunks):
+            fl = FLAG_IS_ENVELOPE | (FLAG_LAST_CHUNK if idx == total - 1 else 0)
+            conn.send_frame(PT_DATA, fl, mid, idx, total, chunk)
 
     if scenario == "wrong-envelope-sender":
         send_app_msg(True, b"forged", sender_override=remote_identity["peerId"])
