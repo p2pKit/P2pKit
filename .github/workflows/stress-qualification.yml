@@ -1,8 +1,6 @@
 name: Stress, Scale & Hostile-Network Qualification
 on:
   workflow_dispatch:
-  push:
-    branches: [perf/stress-torture-qualification]
 permissions:
   contents: read
 concurrency:
