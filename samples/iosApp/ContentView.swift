@@ -938,6 +938,7 @@ struct ContentView: View {
         }
         self.kit = built
         self.localPeerId = "\(built.localPeerId)"
+        self.debug = "peers=0 sessions=0"
         diagnostics.setLocalPeerId(localPeerId)
         diagnostics.record(TestDiagnosticRecord(
             peerId: localPeerId,
@@ -1088,7 +1089,10 @@ struct ContentView: View {
         let peerArray: [Peer] = IosSwiftHelpersKt.peersSnapshot(kit)
         let sessionArray: [P2pSession] = IosSwiftHelpersKt.sessionsSnapshot(kit)
 
-        self.debug = "peers=\(peerArray.count) sessions=\(sessionArray.count)"
+        let nextDebug = "peers=\(peerArray.count) sessions=\(sessionArray.count)"
+        if nextDebug != self.debug {
+            self.debug = nextDebug
+        }
 
         let peerRows = peerArray.map { p in
             PeerRow(id: "\(p.id)", name: p.name, peer: p)

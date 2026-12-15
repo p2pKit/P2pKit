@@ -228,4 +228,85 @@ final class KeyboardReadinessTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testWaitForInputContinuesWithinRemainingBudgetAfterSlowFirstProbe() {
+        // Reproduces #520's 4.314 s cold AX fetch inside a strict 5.0 s budget:
+        // follow-up probes must still run in the remaining 0.686 s rather than
+        // sleeping 1.0 s past the deadline.
+        var clock = 100.0
+        var probeCount = 0
+        var recordedRemaining: [Double] = []
+        let result = KeyboardReadiness.waitForInput(
+            timeout: 5.0,
+            pollInterval: 0.05,
+            now: { clock },
+            sleep: { dt in clock += dt },
+            resolveKey: { probeCount },
+            waitForExistence: { _, remaining in
+                probeCount += 1
+                recordedRemaining.append(remaining)
+                if probeCount == 1 {
+                    clock += 4.314
+                    return false
+                }
+                clock += 0.1
+                return true
+            },
+            exists: { _ in true },
+            frame: { _ in self.visible },
+            isHittable: { _ in true }
+        )
+        XCTAssertTrue(result.completed)
+        XCTAssertEqual(result.evaluations, 2)
+        XCTAssertEqual(recordedRemaining.count, 2)
+        XCTAssertEqual(recordedRemaining[0], 5.0, accuracy: 0.001)
+        XCTAssertEqual(recordedRemaining[1], 0.636, accuracy: 0.001)
+        XCTAssertEqual(result.lastObservation?.state, .hittable)
+    }
+
+    @MainActor
+    func testWaitForInputRejectsHittableObservedAfterDeadline() {
+        var clock = 200.0
+        let result = KeyboardReadiness.waitForInput(
+            timeout: 5.0,
+            pollInterval: 0.05,
+            now: { clock },
+            sleep: { dt in clock += dt },
+            resolveKey: { 0 },
+            waitForExistence: { _, _ in
+                clock += 5.05
+                return true
+            },
+            exists: { _ in true },
+            frame: { _ in self.visible },
+            isHittable: { _ in true }
+        )
+        XCTAssertFalse(result.completed, "Completion past the 5.0 s deadline must fail closed")
+        XCTAssertEqual(result.evaluations, 1)
+    }
+
+    @MainActor
+    func testWaitForInputTransitionsFromIndeterminateToHittableWithinBudget() {
+        var clock = 300.0
+        var attempts = 0
+        let result = KeyboardReadiness.waitForInput(
+            timeout: 5.0,
+            pollInterval: 0.05,
+            now: { clock },
+            sleep: { dt in clock += dt },
+            resolveKey: { attempts },
+            waitForExistence: { _, _ in
+                attempts += 1
+                clock += 0.02
+                return true
+            },
+            exists: { _ in true },
+            frame: { _ in attempts < 3 ? CGRect.null : self.visible },
+            isHittable: { _ in attempts >= 3 }
+        )
+        XCTAssertTrue(result.completed)
+        XCTAssertEqual(result.evaluations, 3)
+        XCTAssertEqual(result.lastObservation?.state, .hittable)
+    }
+
 }
