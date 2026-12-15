@@ -126,7 +126,7 @@ def release_context(env):
         require(separator == '@' and ref == env.get('GITHUB_REF') and ref.startswith('refs/tags/v') and
                 env.get('GITHUB_EVENT_NAME') == 'push' and env.get('GITHUB_JOB') == 'publish-release' and
                 ROOT == workspace, 'RELEASE_CONTEXT')
-        return workspace, 9000
+        return workspace, 14400
     require(workflow == 'p2pKit/P2pKit/.github/workflows/recover-maven-central.yml' and
             separator == '@' and ref == env.get('GITHUB_REF') == 'refs/heads/main' and
             env.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' and env.get('GITHUB_JOB') == 'verify-recovery' and

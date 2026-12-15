@@ -64,7 +64,7 @@ module ModularCI
                'Complete remote consumers must remain required after supported setup')
     end
     publication = publisher.fetch('publish-release')
-    require!(publication['timeout-minutes'] == 150, 'Publisher HTTP clock must match the actual job timeout')
+    require!(publication['timeout-minutes'] == 240, 'Publisher HTTP clock must match the actual job timeout')
     {
       'Revalidate approved release and credentials' => ['verify', 'scripts/check-maven-central-version.sh absent'],
       'Upload once and wait for publication' => ['upload', 'scripts/publish-central-portal-bundle.sh \\'],

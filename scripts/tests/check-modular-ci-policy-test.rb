@@ -149,7 +149,7 @@ class ModularPolicyTests < Minitest::Test
       altered(path, section, section.sub('GH_TOKEN: ${{ github.token }}', 'GH_TOKEN: literal'))
       altered(path, section, section.sub(clock, clock.sub('--http-deadline ', '--not-a-clock ')))
     end
-    altered(path, 'timeout-minutes: 150', 'timeout-minutes: 120')
+    altered(path, 'timeout-minutes: 240', 'timeout-minutes: 120')
   end
   def test_writer_cannot_select_floating_or_native_toolchain_baseline
     altered('.github/workflows/dependency-update-candidate.yml', 'runs-on: macos-15-intel', 'runs-on: macos-latest')

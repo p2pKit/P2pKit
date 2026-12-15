@@ -1,6 +1,6 @@
 # P2pKit
 
-[![Maven Central](https://img.shields.io/maven-central/v/io.github.apdelrahman1911/p2p-core?label=Maven%20Central)](https://central.sonatype.com/artifact/io.github.apdelrahman1911/p2p-core/0.8.0-rc13)
+[![Maven Central](https://img.shields.io/maven-central/v/io.github.apdelrahman1911/p2p-core?label=Maven%20Central)](https://central.sonatype.com/artifact/io.github.apdelrahman1911/p2p-core/0.8.0-rc15)
 [![CI](https://github.com/p2pKit/P2pKit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/p2pKit/P2pKit/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
@@ -9,14 +9,16 @@ messaging, and durable file transfer over a reachable local network. It
 supports Android, JVM/Desktop, and iOS through one transport-independent API.
 
 **Current source version:** `0.8.0-rc15` (development release candidate).
-**Latest published version:** `0.8.0-rc13`.
+**Latest published version:** `0.8.0-rc15`.
 
-`0.8.0-rc13` is available from Maven Central under `io.github.apdelrahman1911`.
-It adds opt-in [RPC Host trust refresh](docs/rpc/security-and-deployment.md#refresh-host-trust-after-an-external-commit)
-for externally committed device trust updates (#560). Unchanged Clients keep
-their authenticated connections. The [release record](docs/releases/0.8.0-rc13.md)
-binds the reviewed source, regression tests, signed Maven artifacts and
-verified public consumer builds.
+`0.8.0-rc15` is available from Maven Central under `io.github.apdelrahman1911`.
+It delivers hot data-plane optimizations across wire framing, SHA-256 hashing,
+AEAD crypto, file transfer buffering, and LAN TCP transport, fixes concurrency,
+security, and platform correctness issues, and adds iOS durable file transfer
+parity (`durableFileDestination` and `P2pSession.sendFile(filePath)`) (#566).
+The [release record](docs/releases/0.8.0-rc15.md) binds the reviewed source,
+regression tests, signed Maven originals, remote byte verification, and
+isolated public consumer builds.
 
 Frozen sample delivery awaits separate owner evidence review. Earlier
 [rc10 samples](https://github.com/p2pKit/P2pKit/releases/tag/samples-v0.8.0-rc10)
@@ -35,11 +37,13 @@ must not be described as evidence for the released binaries.
   `iosSimulatorArm64`, and `iosX64`.
 - Android/JVM JmDNS and Apple Bonjour discovery with TCP transport.
 - Authenticated protocol v2 by default using
-  `Noise_XX_25519_ChaChaPoly_SHA256` and persistent X25519 identities.
+  `Noise_XX_25519_ChaChaPoly_SHA256`, persistent X25519 identities, and
+  platform-accelerated cryptographic primitives.
 - Independent advertising/discovery states, typed failures, bounded framing,
   keepalive, and outgoing-session reconnect.
 - Authenticated metadata envelopes and streaming file transfer with negotiated
-  SHA-256 verification and receiver durable-commit acknowledgement.
+  SHA-256 verification and receiver durable-commit acknowledgement across
+  Android, JVM/Desktop, and iOS.
 - Coroutine/Flow APIs and explicit host ownership of lifecycle and permission
   presentation.
 
@@ -59,7 +63,7 @@ selected authenticated host, dial-only clients, registered typed procedures,
 bounded recovery, administrator pairing and best-effort notifications. It
 reuses core/LAN rather than changing ordinary P2P defaults.
 
-RPC is included in the `0.8.0-rc13` Maven publication and integrated as a section
+RPC is included in the `0.8.0-rc15` Maven publication and integrated as a section
 in the existing samples. **Published rc3 Windows RPC Host/Client remains
 unavailable**; its public-provider and start-gate refusals are part of those
 immutable binaries.
@@ -89,11 +93,11 @@ end-to-end SDK integration; see the [Java interop limitations](docs/compatibilit
 
 | Published module | Purpose |
 | --- | --- |
-| `io.github.apdelrahman1911:p2p-core:0.8.0-rc13` | Public API, protocol, security, sessions, and file transfer |
-| `io.github.apdelrahman1911:p2p-transport-lan:0.8.0-rc13` | Multiplatform LAN discovery and TCP transport |
-| `io.github.apdelrahman1911:p2p-rpc:0.8.0-rc13` | Optional typed organization-LAN RPC |
-| `io.github.apdelrahman1911:p2p-network-provisioning-android:0.8.0-rc13` | Optional Android provisioning sidecar |
-| `io.github.apdelrahman1911:p2p-network-provisioning-desktop:0.8.0-rc13` | Optional JVM/Desktop manual-endpoint sidecar |
+| `io.github.apdelrahman1911:p2p-core:0.8.0-rc15` | Public API, protocol, security, sessions, and file transfer |
+| `io.github.apdelrahman1911:p2p-transport-lan:0.8.0-rc15` | Multiplatform LAN discovery and TCP transport |
+| `io.github.apdelrahman1911:p2p-rpc:0.8.0-rc15` | Optional typed organization-LAN RPC |
+| `io.github.apdelrahman1911:p2p-network-provisioning-android:0.8.0-rc15` | Optional Android provisioning sidecar |
+| `io.github.apdelrahman1911:p2p-network-provisioning-desktop:0.8.0-rc15` | Optional JVM/Desktop manual-endpoint sidecar |
 
 ### Kotlin Multiplatform
 
@@ -101,8 +105,8 @@ end-to-end SDK integration; see the [Java interop limitations](docs/compatibilit
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.apdelrahman1911:p2p-core:0.8.0-rc13")
-            implementation("io.github.apdelrahman1911:p2p-transport-lan:0.8.0-rc13")
+            implementation("io.github.apdelrahman1911:p2p-core:0.8.0-rc15")
+            implementation("io.github.apdelrahman1911:p2p-transport-lan:0.8.0-rc15")
         }
     }
 }
@@ -112,9 +116,9 @@ kotlin {
 
 ```kotlin
 dependencies {
-    implementation("io.github.apdelrahman1911:p2p-transport-lan-android:0.8.0-rc13")
+    implementation("io.github.apdelrahman1911:p2p-transport-lan-android:0.8.0-rc15")
     // Optional hotspot/Wi-Fi provisioning:
-    implementation("io.github.apdelrahman1911:p2p-network-provisioning-android-android:0.8.0-rc13")
+    implementation("io.github.apdelrahman1911:p2p-network-provisioning-android-android:0.8.0-rc15")
 }
 ```
 
@@ -122,15 +126,15 @@ dependencies {
 
 ```kotlin
 dependencies {
-    implementation("io.github.apdelrahman1911:p2p-transport-lan-jvm:0.8.0-rc13")
+    implementation("io.github.apdelrahman1911:p2p-transport-lan-jvm:0.8.0-rc15")
     // Optional manual-endpoint provisioning:
-    implementation("io.github.apdelrahman1911:p2p-network-provisioning-desktop:0.8.0-rc13")
+    implementation("io.github.apdelrahman1911:p2p-network-provisioning-desktop:0.8.0-rc15")
 }
 ```
 
 Kotlin Multiplatform root coordinates select their platform variants. The
 complete 21-coordinate publication set is recorded in the
-[`0.8.0-rc13` release record](docs/releases/0.8.0-rc13.md).
+[`0.8.0-rc15` release record](docs/releases/0.8.0-rc15.md).
 
 ### Direct Swift application
 
@@ -144,7 +148,7 @@ application builds `P2pKitShared.xcframework` from this repository:
 The maintained Swift sample and provenance-checked integration live under
 [`samples/iosApp`](samples/iosApp).
 
-The `0.8.0-rc13` release uses Kotlin 2.4.20,
+The `0.8.0-rc15` release uses Kotlin 2.4.20,
 with the iOS 14 library floor retained explicitly. Kotlin Multiplatform
 applications that link their own Apple binary must apply the iOS 14 Kotlin/Native
 override documented in
@@ -268,6 +272,18 @@ Keep these values in the source that generates the final plist. The sample uses
 `_p2pkit._tcp` service only for an explicitly configured deprecated plaintext-v1
 build; v1 and v2 do not interoperate or downgrade.
 
+Starting in `0.8.0-rc15`, iOS provides durable file transfer helpers matching
+Android and JVM/Desktop:
+
+- `durableFileDestination(targetPath)` (and the `minimumFreeSpaceBytes`
+  overload) stages incoming files with `O_CREAT | O_EXCL | O_NOFOLLOW` (`0600`),
+  flushes using `F_FULLFSYNC` (falling back to `fsync`), atomically renames into
+  `targetPath`, and fsyncs the parent directory.
+- `P2pSession.sendFile(filePath)` prepares a verified SHA-256 snapshot without
+  holding a descriptor while pending, reopens and re-verifies the file on
+  acceptance (`SOURCE_CHANGED` if modified), and streams directly from the
+  validated descriptor.
+
 ### JVM/Desktop
 
 Core intentionally has no plaintext secure-identity default. Install a durable,
@@ -312,10 +328,12 @@ There is no automatic fallback to plaintext.
 Public collection models are snapshot values. Text/binary messages are capped
 at 4 MiB. File transfer is streaming and completes only after the authenticated
 receiver verifies the sender's prepared SHA-256 snapshot and completes the
-destination's platform durability contract. The JVM destination fsyncs file
-content and atomically publishes it; POSIX hosts also fsync the parent
-directory. The public JDK exposes no equivalent parent-directory barrier on
-Windows, so sudden power loss may lose the renamed directory entry there.
+destination's platform durability contract. JVM and Android destinations fsync
+file content and atomically publish it; POSIX hosts and iOS
+(`durableFileDestination`, using `F_FULLFSYNC` with `fsync` fallback) also fsync
+the parent directory. The public JDK exposes no equivalent parent-directory
+barrier on Windows, so sudden power loss may lose the renamed directory entry
+there.
 
 Use the [operational limits reference](docs/reference/limits.md) for current
 admission, receive-backlog, framing, discovery and timeout policies, their
@@ -330,23 +348,30 @@ and [RPC/Windows limitations](docs/rpc/windows-release-scope.md).
 
 ## Validation status
 
-The [`0.8.0-rc13` release record](docs/releases/0.8.0-rc13.md) binds immutable
-source `a8f846a55f12212fb54d1365ecb445a3665e4f6f` to all fourteen mandatory
-components. The main qualification passed all 125 declared command outcomes
-with closed captures and known cleanup after two components passed on a
-same-source retry. [Main qualification](https://github.com/p2pKit/P2pKit/actions/runs/44444580051/attempts/2)
-Hash-bound report entries are metadata, not unique or decrypted test counts.
-Coverage includes API/ABI, strict Dokka, dependencies/SBOM, publication shape,
-isolated consumers, Swift/XCFramework and native ARM64/Intel execution.
+The [`0.8.0-rc15` release record](docs/releases/0.8.0-rc15.md) binds immutable
+source `830107806988c6b2602176935ce284ee9e662422` to all fourteen mandatory
+components ([Main qualification](https://github.com/p2pKit/P2pKit/actions/runs/49339238019/attempts/2),
+artifact `16797079798`). Coverage includes API/ABI, strict Dokka,
+dependencies/SBOM, publication shape, isolated consumers, Swift/XCFramework,
+and native ARM64/Intel execution.
 
-Protected publisher [44450733359/1](https://github.com/p2pKit/P2pKit/actions/runs/44450733359)
-passed. Its original validator checked 121 signed originals across 21 coordinates;
-independent archive inspection verified all 726 file hashes. Remote comparison
-matched 242 files against the signed bundle and completed isolated consumer
-builds. The publication-build SBOM contains 88 components. Frozen application
-delivery awaits separate owner evidence review. The installed phone-test apps
-and results remain bound to their own lab source.
+Protected publisher [49371226792/2](https://github.com/p2pKit/P2pKit/actions/runs/49371226792/attempts/2)
+validated 121 signed originals across 21 coordinates, retained the signed
+bundle (`16826857537`) and 88-component SBOM, and uploaded deployment
+`3fac1ebb-b8eb-4f59-bb40-6280b41d1f62` to Sonatype Central Portal. Its
+30-minute polling window expired before Sonatype finished syncing (~57 minutes
+after upload), so post-publication verification was completed directly against
+the live Maven Central repository: all 242 payload and `.asc` files and all
+484 checksum files matched the retained signed bundle byte for byte (726/726,
+0 mismatches), and isolated external consumer verification passed against live
+Maven Central ([published-consumers-diagnostic 49506176006](https://github.com/p2pKit/P2pKit/actions/runs/49506176006),
+artifact `16863900738`). Frozen application delivery awaits separate owner evidence
+review. The installed phone-test apps and results remain bound to their own
+lab source.
 
+Earlier published evidence remains preserved in the
+[`0.8.0-rc13` release record](docs/releases/0.8.0-rc13.md) (source
+`a8f846a55f12212fb54d1365ecb445a3665e4f6f`, publisher `44450733359/1`).
 The [unpublished rc9 attempt](docs/releases/0.8.0-rc9.md) retains its original
 ARM64 runner/evidence-upload failure and publisher refusal before signing/upload.
 The [rc8 record](docs/releases/0.8.0-rc8.md) retains its historical source cleanup

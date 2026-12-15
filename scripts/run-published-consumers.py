@@ -19,7 +19,7 @@ SPEC = importlib.util.spec_from_file_location("publisher_consumer_recovery", ROO
 R = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(R)
 P, F = R.P, R.F
-JOB_SECONDS = 150 * 60
+JOB_SECONDS = 240 * 60
 HTTP_RETENTION_SECONDS = 5 * 60
 HTTP_UPLOAD_SECONDS = 5 * 60
 

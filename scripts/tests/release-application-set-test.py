@@ -171,8 +171,8 @@ class FrozenApplicationTests(unittest.TestCase):
         minutes = re.search(r"(?m)^    timeout-minutes: ([0-9]+)$", job[1])
         self.assertIsNotNone(minutes)
         self.assertEqual(F.MAVEN_HEADROOM, int(minutes[1]) * 60 + F.DELIVERY_HEADROOM)
-        # Former110min residual is insufficient for the new170min envelope.
-        with mock.patch.object(P.time, "time", return_value=P.timestamp(SUPPORT.EXPIRES) - 111 * 60):
+        # Former 170min residual is insufficient for the new 260min envelope.
+        with mock.patch.object(P.time, "time", return_value=P.timestamp(SUPPORT.EXPIRES) - 171 * 60):
             with self.assertRaises(ValueError):
                 F.eligibility(self.document, F.MAVEN_HEADROOM)
 

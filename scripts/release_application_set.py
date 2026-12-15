@@ -27,9 +27,9 @@ SPEC.loader.exec_module(P)
 ENVIRONMENT = "maven-central"
 FILE = "release-application-set.json"
 SCOPE = "QUALIFIED_APPLICATION_SET_BEFORE_MAVEN"
-# Cover the modular publisher (150 min) and sample delivery (20 min) bounds.
+# Cover the modular publisher (240 min) and sample delivery (20 min) bounds.
 # This does not renew the selected originals' fourteen-day retention.
-MAVEN_HEADROOM = (150 + 20) * 60
+MAVEN_HEADROOM = (240 + 20) * 60
 DELIVERY_HEADROOM = 20 * 60
 
 

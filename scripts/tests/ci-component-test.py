@@ -1613,13 +1613,13 @@ class TerminalReleaseTests(unittest.TestCase):
                 stack.enter_context(patch.object(T.platform, 'system', return_value='Darwin'))
                 stack.enter_context(patch.object(T.platform, 'machine', return_value='x86_64'))
                 T.environment_admit(env, 'release-consumers')
-                self.assertEqual(T.release_context(env), (original, 5400 if recovery else 9000))
+                self.assertEqual(T.release_context(env), (original, 5400 if recovery else 14400))
                 self.assertEqual(T.command(env, 'release-consumers'), ['bash', str(original / 'scripts/check-published-consumers.sh')])
                 self.assertEqual(T.release_source_check(released, env), directory)
                 for change in ({'GITHUB_JOB': 'other'}, {'GITHUB_EVENT_NAME': 'pull_request'},
                     {'GITHUB_REF': 'refs/heads/other'}, {'GITHUB_WORKFLOW_SHA': 'b' * 40},
                     {'RUNNER_ARCH': 'ARM64'}, {'P2PKIT_AUDIT_JOB_ID': 'inherited'},
-                    {'P2PKIT_CI_COMMAND_DEADLINE_NS': str((100 + (5401 if recovery else 9001)) * 1000000000)}):
+                    {'P2PKIT_CI_COMMAND_DEADLINE_NS': str((100 + (5401 if recovery else 14401)) * 1000000000)}):
                     with self.subTest(change=change), self.assertRaises(T.ContextFailure):
                         T.environment_admit({**env, **change}, 'release-consumers')
                 (original / 'scripts/check-published-consumers.sh').write_text('changed')
@@ -1770,7 +1770,7 @@ class TerminalReleaseTests(unittest.TestCase):
         self.assertNotIn('release-consumers', C.DIAGNOSTICS)
         native = (ROOT / 'scripts/diagnostics/apple-terminal-context.m').read_text()
         for text in ('@"release-consumers":@"modular-release-consumers"', 'if (modularGenerate || modularRelease)',
-                     'modularRemaining(modularDeadline) > maximum', '9000 :', '5400 : 0',
+                     'modularRemaining(modularDeadline) > maximum', '14400 :', '5400 : 0',
                      '![modularDeadline isEqualToString:[NSString stringWithUTF8String:original]]'):
             self.assertIn(text, native)
         source = (ROOT / 'scripts/run-ci-terminal-component.py').read_text()

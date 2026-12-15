@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="$(sed -n 's/^VERSION_NAME=//p' "$ROOT/gradle.properties" | tr -d '[:space:]')"
 CENTRAL_API="https://central.sonatype.com/api/v1/publisher"
 DEFAULT_POLL_SECONDS=15
-DEFAULT_MAX_POLLS=120
+DEFAULT_MAX_POLLS=360
 
 usage() {
     cat <<EOF
@@ -16,7 +16,7 @@ Usage: scripts/publish-central-portal-bundle.sh BUNDLE.zip [EVIDENCE_DIRECTORY]
 
 Requires MAVEN_CENTRAL_USERNAME and MAVEN_CENTRAL_PASSWORD. The bundle is
 uploaded once with publishingType=AUTOMATIC and status is polled for at most
-30 minutes. Do not run this command unless immutable publication is authorized.
+90 minutes. Do not run this command unless immutable publication is authorized.
 EOF
 }
 
@@ -119,8 +119,8 @@ printf '%s\n' "$DEPLOYMENT_ID" >"$EVIDENCE/deployment-id.txt"
 rm -f "$RESPONSE_FILE"
 record_event "upload_accepted" "PENDING" "$DEPLOYMENT_ID"
 
-# Polls, transfers and sleeps share the original thirty-minute status window.
-central_phase_start 1800
+# Polls, transfers and sleeps share the bounded ninety-minute status window.
+central_phase_start 5400
 poll=0
 last_state=""
 while (( poll < MAX_POLLS )) && central_phase_active; do
