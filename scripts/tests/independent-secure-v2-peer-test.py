@@ -120,6 +120,14 @@ class RfcVectorAndSelfInteropTests(unittest.TestCase):
         self.assertEqual(decoded["metadata"], {"a": "first", "z": "last"})
         self.assertEqual(decoded["content"], b"payload")
 
+    def test_secure_file_accept_wire_format(self) -> None:
+        tid = bytes(range(1, 17))
+        raw = peer.encode_secure_file_accept(tid)
+        self.assertEqual(len(raw), 32)
+        self.assertEqual(raw[:8], b"P2FA\x01\x00\x00\x00")
+        self.assertEqual(raw[8:24], tid)
+        self.assertEqual(raw[24:32], b"\x00" * 8)
+
     def test_loopback_preface_and_wrong_appid_rejection(self) -> None:
         app_id = "dev.p2pkit.test.loopback"
         init_priv = bytes(range(10, 42))

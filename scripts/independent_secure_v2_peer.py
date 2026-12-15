@@ -641,6 +641,12 @@ def decode_secure_file_finish(frame_tid: bytes, payload: bytes) -> Dict[str, obj
     }
 
 
+def encode_secure_file_accept(transfer_id: bytes) -> bytes:
+    if len(transfer_id) != 16:
+        raise ValueError("transfer_id must be 16 bytes")
+    return b"P2FA" + bytes([1, 0, 0, 0]) + transfer_id + struct.pack(">Q", 0)
+
+
 def encode_secure_file_commit(
     transfer_id: bytes, size_bytes: int, content_digest: bytes, offer_hash: bytes
 ) -> bytes:
@@ -966,7 +972,7 @@ def run_session_scenario(
             active_offers[mid] = offer
             file_buffers[mid] = bytearray()
             file_chunks[mid] = 0
-            conn.send_frame(PT_FILE_ACCEPT, FLAG_LAST_CHUNK, mid, 0, 1, b"")
+            conn.send_frame(PT_FILE_ACCEPT, FLAG_LAST_CHUNK, mid, 0, 1, encode_secure_file_accept(mid))
         elif pt == PT_FILE_DATA:
             if mid not in active_offers:
                 raise ValueError("FILE_DATA for unknown transferId")
