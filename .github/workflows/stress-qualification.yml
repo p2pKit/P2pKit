@@ -1,0 +1,54 @@
+name: Stress, Scale & Hostile-Network Qualification
+on:
+  workflow_dispatch:
+  push:
+    branches: [perf/stress-torture-qualification]
+permissions:
+  contents: read
+concurrency:
+  group: stress-qualification-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  stress-jvm-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out exact source without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Configure Java 21 daemon runtime
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Configure Java 17 library toolchain
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Run hostile-wire, data-plane throughput, and concurrency ceiling stress suite
+        run: |
+          set -euo pipefail
+          ulimit -n 65535 || true
+          mkdir -p build/reports/stress
+          ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
+            --dependency-verification strict --max-workers=2 --no-parallel --console=plain \
+            :p2p-transport-lan:jvmTest \
+            --tests 'dev.p2pkit.transport.lan.HostileWireAndFaultInjectionTest' \
+            --tests 'dev.p2pkit.transport.lan.ThroughputAndScalingStressTest' \
+            :p2p-rpc:jvmTest \
+            --tests 'dev.p2pkit.rpc.RpcThroughputAndScalingStressTest' \
+            -Dp2pkit.stress.enabled=true \
+            -Dp2pkit.stress.reportDir="$PWD/build/reports/stress" \
+            --info | tee build/reports/stress/gradle-stress.log
+          echo "=== STRESS SUMMARY ==="
+          cat build/reports/stress/*.txt
+      - name: Upload stress benchmark reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: stress-qualification-reports-${{ github.run_id }}
+          path: build/reports/stress
+          if-no-files-found: warn
+          retention-days: 14
