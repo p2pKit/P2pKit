@@ -24,24 +24,33 @@ import dev.p2pkit.provisioning.desktop.JvmProvisioningFactory
 import dev.p2pkit.transport.lan.LanRole
 import dev.p2pkit.transport.lan.OrganizationLan
 import java.io.File
+import java.io.IOException
 import java.lang.management.ManagementFactory
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
+import java.nio.channels.SelectableChannel
+import java.nio.channels.SelectionKey
+import java.nio.channels.Selector
 import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.serializer
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -49,7 +58,7 @@ import kotlin.test.assertTrue
 
 /**
  * High-rate RPC burst throughput/latency and `host256()` concurrent client scaling ramp
- * (`64 -> 128 -> 256 -> saturation`). Gated behind `-Dp2pkit.stress.enabled=true`.
+ * (`64 -> 128 -> 256`). Gated behind `-Dp2pkit.stress.enabled=true`.
  */
 class RpcThroughputAndScalingStressTest {
 
@@ -74,157 +83,216 @@ class RpcThroughputAndScalingStressTest {
             System.err.println(line)
         }
 
-        // 1. High-rate RPC burst: 5,000 authenticated calls over live loopback TCP
-        run {
-            val hostStore = StressTrustStore(app, RpcTrustPurpose.HostClients)
-            val hostPeer = TcpPeer(LanRole.Host)
-            val clientPeer = TcpPeer(LanRole.DialOnly)
-            val host = RpcHost.create(hostPeer.platform, this) {
-                appId = app
-                lan = this@RpcThroughputAndScalingStressTest.lan
-                trustStore = hostStore
-                advertise = false
-                limits = RpcLimits.host256()
-                register(echoProc) { _, req -> RpcReply.Success(req) }
-            }
-            host.start()
-            val target = RpcSelectedHost(host.fingerprint, host.endpoint())
-            val client = RpcClient.create(clientPeer.platform, this) {
-                appId = app
-                lan = this@RpcThroughputAndScalingStressTest.lan
-                transportReconnect = false
-                trustStore = StressTrustStore(app, RpcTrustPurpose.SelectedHosts, setOf(target.fingerprint))
-            }
-            try {
-                hostStore.commit(setOf(client.fingerprint))
-                host.reloadTrustFromStore()
-                withTimeout(20_000) { client.connect(target) }
-
-                val totalCalls = 5_000
-                val latencies = DoubleArray(totalCalls)
-                val gcBefore = gcSnapshot()
-                val tStart = System.nanoTime()
-                for (i in 0 until totalCalls) {
-                    val t0 = System.nanoTime()
-                    val reply = withTimeout(10_000) { client.call(echoProc, "req-$i") }
-                    latencies[i] = (System.nanoTime() - t0) / 1e6
-                    assertEquals(RpcReply.Success("req-$i"), reply)
+        val hub = NioLoopbackHub()
+        try {
+            // 1. High-rate sequential RPC burst: 5,000 authenticated calls over live loopback TCP
+            run {
+                val hostStore = StressTrustStore(app, RpcTrustPurpose.HostClients)
+                val hostPeer = TcpPeer(LanRole.Host, hub)
+                val clientPeer = TcpPeer(LanRole.DialOnly, hub)
+                val host = RpcHost.create(hostPeer.platform, this) {
+                    appId = app
+                    lan = this@RpcThroughputAndScalingStressTest.lan
+                    trustStore = hostStore
+                    advertise = false
+                    limits = RpcLimits.host256()
+                    register(echoProc, authorize = { true }) { _, req -> RpcReply.Success(req) }
                 }
-                val totalSec = (System.nanoTime() - tStart) / 1e9
-                val gcDelta = gcSnapshot() - gcBefore
-                latencies.sort()
-                val fmt = "RPC_BURST calls=%d req_per_s=%.1f elapsed_s=%.3f " +
-                    "p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f gc_count=%d gc_ms=%d heap_mib=%.1f"
-                emitLine(
-                    fmt.format(
-                        totalCalls,
-                        totalCalls / totalSec,
-                        totalSec,
-                        percentile(latencies, 50.0),
-                        percentile(latencies, 95.0),
-                        percentile(latencies, 99.0),
-                        gcDelta.first,
-                        gcDelta.second,
-                        usedHeapMiB()
-                    )
-                )
-            } finally {
-                runCatching { client.close() }
-                runCatching { host.close() }
-            }
-        }
-
-        // 2. Concurrent RPC client scaling ramp on host256(): 64 -> 128 -> 256 -> 260 (over-limit probe)
-        for (tier in listOf(64, 128, 256)) {
-            val fdsBefore = openFdCount()
-            val hostStore = StressTrustStore(app, RpcTrustPurpose.HostClients)
-            val hostPeer = TcpPeer(LanRole.Host)
-            val host = RpcHost.create(hostPeer.platform, this) {
-                appId = app
-                lan = this@RpcThroughputAndScalingStressTest.lan
-                trustStore = hostStore
-                advertise = false
-                limits = RpcLimits.host256()
-                register(echoProc) { _, req -> RpcReply.Success(req) }
-            }
-            val clients = mutableListOf<RpcClient>()
-            try {
                 host.start()
                 val target = RpcSelectedHost(host.fingerprint, host.endpoint())
-                repeat(tier) {
-                    val peer = TcpPeer(LanRole.DialOnly)
-                    clients += RpcClient.create(peer.platform, this) {
-                        appId = app
-                        lan = this@RpcThroughputAndScalingStressTest.lan
-                        transportReconnect = false
-                        trustStore = StressTrustStore(app, RpcTrustPurpose.SelectedHosts, setOf(target.fingerprint))
-                    }
+                val client = RpcClient.create(clientPeer.platform, this) {
+                    appId = app
+                    lan = this@RpcThroughputAndScalingStressTest.lan
+                    transportReconnect = false
+                    trustStore = StressTrustStore(app, RpcTrustPurpose.SelectedHosts, setOf(target.fingerprint))
                 }
-                hostStore.commit(clients.map { it.fingerprint }.toSet())
-                host.reloadTrustFromStore()
+                try {
+                    hostStore.commit(setOf(client.fingerprint))
+                    host.reloadTrustFromStore()
+                    withTimeout(20_000) { client.connect(target) }
 
-                val gcBefore = gcSnapshot()
-                val tStart = System.nanoTime()
-                val latencies = DoubleArray(tier)
-                var ok = 0
-                var fail = 0
-                for (batchStart in 0 until tier step 32) {
-                    val batchEnd = minOf(tier, batchStart + 32)
-                    val results = coroutineScope {
-                        (batchStart until batchEnd).map { idx ->
+                    val totalCalls = 5_000
+                    val latencies = DoubleArray(totalCalls)
+                    val gcBefore = gcSnapshot()
+                    val tStart = System.nanoTime()
+                    for (i in 0 until totalCalls) {
+                        val t0 = System.nanoTime()
+                        val reply = withTimeout(10_000) { client.call(echoProc, "req-$i") }
+                        latencies[i] = (System.nanoTime() - t0) / 1e6
+                        assertEquals(RpcReply.Success("req-$i"), reply)
+                    }
+                    val totalSec = (System.nanoTime() - tStart) / 1e9
+                    val gcDelta = gcSnapshot() - gcBefore
+                    latencies.sort()
+                    val fmt = "RPC_BURST calls=%d req_per_s=%.1f elapsed_s=%.3f " +
+                        "p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f gc_count=%d gc_ms=%d heap_mib=%.1f rss_mib=%.1f"
+                    emitLine(
+                        fmt.format(
+                            totalCalls,
+                            totalCalls / totalSec,
+                            totalSec,
+                            percentile(latencies, 50.0),
+                            percentile(latencies, 95.0),
+                            percentile(latencies, 99.0),
+                            gcDelta.first,
+                            gcDelta.second,
+                            usedHeapMiB(),
+                            rssMiB(),
+                        )
+                    )
+                } finally {
+                    runCatching { client.close() }
+                    runCatching { host.close() }
+                }
+            }
+
+            // 2. Concurrent RPC client scaling ramp on host256(): 64 -> 128 -> 256
+            //    with simultaneous wave of N concurrent RPC calls across all N connected clients.
+            for (tier in listOf(64, 128, 256)) {
+                delay(200)
+                val fdsBefore = openFdCount()
+                val hostStore = StressTrustStore(app, RpcTrustPurpose.HostClients)
+                val hostPeer = TcpPeer(LanRole.Host, hub)
+                val host = RpcHost.create(hostPeer.platform, this) {
+                    appId = app
+                    lan = this@RpcThroughputAndScalingStressTest.lan
+                    trustStore = hostStore
+                    advertise = false
+                    limits = RpcLimits.host256()
+                    register(echoProc, authorize = { true }) { _, req -> RpcReply.Success(req) }
+                }
+                val clients = mutableListOf<RpcClient>()
+                try {
+                    host.start()
+                    val target = RpcSelectedHost(host.fingerprint, host.endpoint())
+                    repeat(tier) {
+                        val peer = TcpPeer(LanRole.DialOnly, hub)
+                        clients += RpcClient.create(peer.platform, this) {
+                            appId = app
+                            lan = this@RpcThroughputAndScalingStressTest.lan
+                            transportReconnect = false
+                            trustStore = StressTrustStore(app, RpcTrustPurpose.SelectedHosts, setOf(target.fingerprint))
+                        }
+                    }
+                    hostStore.commit(clients.map { it.fingerprint }.toSet())
+                    host.reloadTrustFromStore()
+
+                    val gcBefore = gcSnapshot()
+                    val tStart = System.nanoTime()
+                    val connectLatencies = DoubleArray(tier)
+                    var ok = 0
+                    var fail = 0
+                    val errors = mutableMapOf<String, Int>()
+                    for (batchStart in 0 until tier step 16) {
+                        val batchEnd = minOf(tier, batchStart + 16)
+                        val results = coroutineScope {
+                            (batchStart until batchEnd).map { idx ->
+                                async(Dispatchers.Default) {
+                                    val t0 = System.nanoTime()
+                                    val res = runCatching {
+                                        withTimeout(30_000) { clients[idx].connect(target) }
+                                    }
+                                    Triple(idx, (System.nanoTime() - t0) / 1e6, res)
+                                }
+                            }.awaitAll()
+                        }
+                        for ((idx, lat, res) in results) {
+                            connectLatencies[idx] = lat
+                            if (res.isSuccess) {
+                                ok += 1
+                            } else {
+                                fail += 1
+                                val msg = res.exceptionOrNull()?.let { "${it::class.simpleName}:${it.message}" }
+                                    ?: "unknown"
+                                errors[msg] = (errors[msg] ?: 0) + 1
+                            }
+                        }
+                    }
+
+                    // Simultaneous wave across all connected clients (exercises runningCalls = 256)
+                    val waveLatencies = DoubleArray(tier)
+                    var waveOk = 0
+                    val waveStart = System.nanoTime()
+                    val waveResults = coroutineScope {
+                        (0 until tier).map { idx ->
                             async(Dispatchers.Default) {
                                 val t0 = System.nanoTime()
                                 val res = runCatching {
-                                    withTimeout(30_000) { clients[idx].connect(target) }
-                                    val r = withTimeout(20_000) { clients[idx].call(echoProc, "rpc-$tier-$idx") }
-                                    assertEquals(RpcReply.Success("rpc-$tier-$idx"), r)
+                                    val r = withTimeout(20_000) { clients[idx].call(echoProc, "wave-$tier-$idx") }
+                                    assertEquals(RpcReply.Success("wave-$tier-$idx"), r)
                                 }
                                 Triple(idx, (System.nanoTime() - t0) / 1e6, res)
                             }
                         }.awaitAll()
                     }
-                    for ((idx, lat, res) in results) {
-                        latencies[idx] = lat
-                        if (res.isSuccess) ok += 1 else fail += 1
+                    val waveSec = (System.nanoTime() - waveStart) / 1e9
+                    for ((idx, lat, res) in waveResults) {
+                        waveLatencies[idx] = lat
+                        if (res.isSuccess) {
+                            waveOk += 1
+                        } else {
+                            val msg = res.exceptionOrNull()?.let { "wave:${it::class.simpleName}:${it.message}" }
+                                ?: "wave:unknown"
+                            errors[msg] = (errors[msg] ?: 0) + 1
+                        }
                     }
-                }
-                val totalSec = (System.nanoTime() - tStart) / 1e9
-                val fdsPeak = openFdCount()
-                val gcDelta = gcSnapshot() - gcBefore
-                coroutineScope {
-                    clients.map { c -> async(Dispatchers.Default) { runCatching { c.close() } } }.awaitAll()
-                }
-                runCatching { host.close() }
-                delay(400)
-                val fdsAfter = openFdCount()
-                latencies.sort()
-                val fmt = "RPC_RAMP tier=%d ok=%d fail=%d elapsed_s=%.2f p50_ms=%.1f p95_ms=%.1f p99_ms=%.1f " +
-                    "fds_before=%d fds_peak=%d fds_after=%d heap_mib=%.1f gc_count=%d gc_ms=%d"
-                emitLine(
-                    fmt.format(
-                        tier,
-                        ok,
-                        fail,
-                        totalSec,
-                        percentile(latencies, 50.0),
-                        percentile(latencies, 95.0),
-                        percentile(latencies, 99.0),
-                        fdsBefore,
-                        fdsPeak,
-                        fdsAfter,
-                        usedHeapMiB(),
-                        gcDelta.first,
-                        gcDelta.second
+
+                    val totalSec = (System.nanoTime() - tStart) / 1e9
+                    val fdsPeak = openFdCount()
+                    val threadsPeak = Thread.activeCount()
+                    val gcDelta = gcSnapshot() - gcBefore
+                    coroutineScope {
+                        clients.map { c -> async(Dispatchers.Default) { runCatching { c.close() } } }.awaitAll()
+                    }
+                    runCatching { host.close() }
+                    delay(400)
+                    val fdsAfter = openFdCount()
+                    connectLatencies.sort()
+                    waveLatencies.sort()
+                    val errSummary = if (errors.isEmpty()) "none" else errors.entries.joinToString(",") {
+                        "${it.key}=${it.value}"
+                    }
+                    val fmt = "RPC_RAMP tier=%d ok=%d fail=%d wave_ok=%d wave_s=%.3f elapsed_s=%.2f " +
+                        "conn_p50_ms=%.1f conn_p95_ms=%.1f conn_p99_ms=%.1f " +
+                        "wave_p50_ms=%.1f wave_p99_ms=%.1f threads=%d " +
+                        "fds_before=%d fds_peak=%d fds_after=%d heap_mib=%.1f rss_mib=%.1f " +
+                        "gc_count=%d gc_ms=%d errors=%s"
+                    emitLine(
+                        fmt.format(
+                            tier,
+                            ok,
+                            fail,
+                            waveOk,
+                            waveSec,
+                            totalSec,
+                            percentile(connectLatencies, 50.0),
+                            percentile(connectLatencies, 95.0),
+                            percentile(connectLatencies, 99.0),
+                            percentile(waveLatencies, 50.0),
+                            percentile(waveLatencies, 99.0),
+                            threadsPeak,
+                            fdsBefore,
+                            fdsPeak,
+                            fdsAfter,
+                            usedHeapMiB(),
+                            rssMiB(),
+                            gcDelta.first,
+                            gcDelta.second,
+                            errSummary,
+                        )
                     )
-                )
-                assertTrue(
-                    ok == tier && fail == 0,
-                    "Expected all $tier RPC clients to succeed on host256(), got ok=$ok fail=$fail"
-                )
-            } finally {
-                clients.forEach { runCatching { it.close() } }
-                runCatching { host.close() }
+                    assertTrue(
+                        ok == tier && fail == 0 && waveOk == tier,
+                        "Expected all $tier RPC clients to succeed on host256(), " +
+                            "got ok=$ok fail=$fail waveOk=$waveOk errors=$errSummary"
+                    )
+                } finally {
+                    clients.forEach { runCatching { it.close() } }
+                    runCatching { host.close() }
+                }
             }
+        } finally {
+            hub.close()
         }
     }
 
@@ -247,9 +315,9 @@ class RpcThroughputAndScalingStressTest {
         }
     }
 
-    private class TcpPeer(role: LanRole) {
+    private class TcpPeer(role: LanRole, hub: NioLoopbackHub) {
         private val identity = IdentityStore()
-        private val transport = LoopbackTransport(role)
+        private val transport = LoopbackTransport(role, hub)
         val platform = RpcPlatform { settings ->
             check(settings.role == role)
             P2pKit.create {
@@ -285,11 +353,131 @@ class RpcThroughputAndScalingStressTest {
         }
     }
 
-    private class LoopbackTransport(private val role: LanRole) : DataTransport, HasLocalTcpEndpoint {
+    private class NioLoopbackHub : AutoCloseable {
+        private val selector: Selector = Selector.open()
+        private val closed = AtomicBoolean(false)
+        private val pending = ConcurrentLinkedQueue<() -> Unit>()
+        private val worker = Thread(::runLoop, "rpc-stress-nio-selector").apply {
+            isDaemon = true
+            start()
+        }
+
+        fun registerAccept(server: ServerSocketChannel, onAccept: (SocketChannel) -> Unit) {
+            server.configureBlocking(false)
+            enqueue {
+                if (server.isOpen) {
+                    server.register(selector, SelectionKey.OP_ACCEPT, AcceptAttachment(onAccept))
+                }
+            }
+        }
+
+        fun registerRead(channel: SocketChannel, incoming: Channel<ByteArray>) {
+            channel.configureBlocking(false)
+            enqueue {
+                if (channel.isOpen) {
+                    channel.register(selector, SelectionKey.OP_READ, ReadAttachment(incoming))
+                } else {
+                    incoming.close()
+                }
+            }
+        }
+
+        fun closeChannel(channel: SelectableChannel) {
+            enqueue {
+                runCatching { channel.keyFor(selector)?.cancel() }
+                runCatching { channel.close() }
+            }
+        }
+
+        private fun enqueue(task: () -> Unit) {
+            if (closed.get()) return
+            pending.add(task)
+            selector.wakeup()
+        }
+
+        private fun runLoop() {
+            val readBuf = ByteBuffer.allocate(16_384)
+            try {
+                while (!closed.get() && selector.isOpen) {
+                    while (true) {
+                        val task = pending.poll() ?: break
+                        runCatching { task() }
+                    }
+                    if (closed.get() || !selector.isOpen) break
+                    selector.select(50L)
+                    val iter = selector.selectedKeys().iterator()
+                    while (iter.hasNext()) {
+                        val key = iter.next()
+                        iter.remove()
+                        if (!key.isValid) continue
+                        try {
+                            if (key.isAcceptable) {
+                                val server = key.channel() as ServerSocketChannel
+                                val att = key.attachment() as AcceptAttachment
+                                while (true) {
+                                    val accepted = server.accept() ?: break
+                                    accepted.socket().tcpNoDelay = true
+                                    att.onAccept(accepted)
+                                }
+                            } else if (key.isReadable) {
+                                val ch = key.channel() as SocketChannel
+                                val att = key.attachment() as ReadAttachment
+                                while (true) {
+                                    readBuf.clear()
+                                    val n = ch.read(readBuf)
+                                    if (n > 0) {
+                                        val copy = ByteArray(n)
+                                        readBuf.flip()
+                                        readBuf.get(copy)
+                                        att.incoming.trySend(copy)
+                                    } else {
+                                        if (n < 0) {
+                                            key.cancel()
+                                            runCatching { ch.close() }
+                                            att.incoming.close()
+                                        }
+                                        break
+                                    }
+                                }
+                            }
+                        } catch (_: Throwable) {
+                            key.cancel()
+                            val att = key.attachment()
+                            if (att is ReadAttachment) att.incoming.close()
+                            runCatching { key.channel().close() }
+                        }
+                    }
+                }
+            } finally {
+                for (key in selector.keys()) {
+                    val att = key.attachment()
+                    if (att is ReadAttachment) att.incoming.close()
+                    runCatching { key.channel().close() }
+                }
+                runCatching { selector.close() }
+            }
+        }
+
+        override fun close() {
+            if (closed.compareAndSet(false, true)) {
+                selector.wakeup()
+                worker.join(5_000)
+            }
+        }
+
+        private class AcceptAttachment(val onAccept: (SocketChannel) -> Unit)
+        private class ReadAttachment(val incoming: Channel<ByteArray>)
+    }
+
+    private class LoopbackTransport(
+        private val role: LanRole,
+        private val hub: NioLoopbackHub,
+    ) : DataTransport, HasLocalTcpEndpoint {
         override val type = TransportKind.LAN
         override val priority = 1
         private val listener = MutableStateFlow<ServerSocketChannel?>(null)
         override val tcpPort = MutableStateFlow<Int?>(null)
+        private val accepted = Channel<RawConnection>(Channel.UNLIMITED)
 
         override suspend fun start(): Result<Unit> {
             if (role == LanRole.Host && listener.value == null) {
@@ -297,6 +485,9 @@ class RpcThroughputAndScalingStressTest {
                 server.bind(InetSocketAddress(LOOPBACK, 0), 512)
                 tcpPort.value = (server.localAddress as InetSocketAddress).port
                 listener.value = server
+                hub.registerAccept(server) { ch ->
+                    accepted.trySend(SocketStream(ch, hub))
+                }
             }
             return Result.success(Unit)
         }
@@ -305,7 +496,10 @@ class RpcThroughputAndScalingStressTest {
             val server = listener.value
             listener.value = null
             tcpPort.value = null
-            server?.close()
+            if (server != null) {
+                hub.closeChannel(server)
+            }
+            accepted.close()
         }
 
         override suspend fun close() = stop()
@@ -321,7 +515,7 @@ class RpcThroughputAndScalingStressTest {
                     channel.socket().tcpNoDelay = true
                     channel.socket().connect(InetSocketAddress(LOOPBACK, checkNotNull(hint.port)), 5_000)
                 }
-                return SocketStream(channel)
+                return SocketStream(channel, hub)
             } catch (failure: Throwable) {
                 channel.close()
                 throw failure
@@ -332,42 +526,45 @@ class RpcThroughputAndScalingStressTest {
             emptyFlow()
         } else {
             flow {
-                val server = checkNotNull(listener.first { it != null })
-                while (server.isOpen) {
-                    var accepted: SocketChannel? = null
-                    try {
-                        runInterruptible(Dispatchers.IO) { accepted = server.accept() }
-                        val ch = checkNotNull(accepted)
-                        ch.socket().tcpNoDelay = true
-                        emit(SocketStream(ch))
-                        accepted = null
-                    } finally {
-                        accepted?.close()
-                    }
+                for (conn in accepted) {
+                    emit(conn)
                 }
             }
         }
     }
 
-    private class SocketStream(private val channel: SocketChannel) : RawConnection {
+    private class SocketStream(
+        private val channel: SocketChannel,
+        private val hub: NioLoopbackHub,
+    ) : RawConnection {
         override val state = MutableStateFlow(ConnectionState.Connected)
-        override suspend fun write(bytes: ByteArray) = runInterruptible(Dispatchers.IO) {
-            val buffer = ByteBuffer.wrap(bytes)
-            while (buffer.hasRemaining()) channel.write(buffer)
+        private val incoming = Channel<ByteArray>(Channel.UNLIMITED)
+        private val writeMutex = Mutex()
+
+        init {
+            hub.registerRead(channel, incoming)
+        }
+
+        override suspend fun write(bytes: ByteArray) {
+            writeMutex.withLock {
+                val buffer = ByteBuffer.wrap(bytes)
+                while (buffer.hasRemaining()) {
+                    if (!channel.isOpen) throw IOException("Channel closed")
+                    val written = channel.write(buffer)
+                    if (written == 0) yield()
+                }
+            }
         }
 
         override fun read() = flow {
-            val buffer = ByteBuffer.allocate(8192)
-            while (channel.isOpen) {
-                buffer.clear()
-                val size = runInterruptible(Dispatchers.IO) { channel.read(buffer) }
-                if (size < 0) break
-                if (size > 0) emit(buffer.array().copyOf(size))
+            for (chunk in incoming) {
+                emit(chunk)
             }
         }
 
         override suspend fun close() {
-            channel.close()
+            incoming.close()
+            hub.closeChannel(channel)
             state.value = ConnectionState.Closed
         }
     }
@@ -399,6 +596,14 @@ class RpcThroughputAndScalingStressTest {
     private fun usedHeapMiB(): Double {
         val rt = Runtime.getRuntime()
         return (rt.totalMemory() - rt.freeMemory()) / (1024.0 * 1024.0)
+    }
+
+    private fun rssMiB(): Double {
+        val status = File("/proc/self/status")
+        if (!status.isFile) return -1.0
+        val line = status.readLines().firstOrNull { it.startsWith("VmRSS:") } ?: return -1.0
+        val kb = line.substringAfter(":").trim().substringBefore(" ").toLongOrNull() ?: return -1.0
+        return kb / 1024.0
     }
 
     private fun openFdCount(): Int {
