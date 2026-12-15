@@ -174,15 +174,43 @@ final class ContentViewPresentationUITests: XCTestCase {
 
     @MainActor
     private func reveal(_ element: XCUIElement, in app: XCUIApplication, towardBottom: Bool) {
+        var swiped = false
         for _ in 0..<6 {
-            if element.isHittable { return }
+            if element.isHittable {
+                if swiped {
+                    waitForStableFrame(of: element)
+                }
+                return
+            }
+            swiped = true
             if towardBottom {
                 app.scrollViews.firstMatch.swipeUp()
             } else {
                 app.scrollViews.firstMatch.swipeDown()
             }
         }
+        if swiped {
+            waitForStableFrame(of: element)
+        }
         XCTAssertTrue(element.isHittable, "The actual production control must be reachable")
+    }
+
+    @MainActor
+    private func waitForStableFrame(of element: XCUIElement, timeout: TimeInterval = 1.0) {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        var previous = element.frame
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+            let current = element.frame
+            if !current.isNull && !current.isInfinite &&
+                abs(current.origin.x - previous.origin.x) < 0.5 &&
+                abs(current.origin.y - previous.origin.y) < 0.5 &&
+                abs(current.size.width - previous.size.width) < 0.5 &&
+                abs(current.size.height - previous.size.height) < 0.5 {
+                return
+            }
+            previous = current
+        }
     }
 
     @MainActor

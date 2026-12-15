@@ -150,6 +150,7 @@ TASK_NAMES = frozenset({
     "run-rpc-mac-campaign-test.py",
     "run-rpc-phone-ios-controls-test.py", "run-rpc-ios-handoff-test.py",
     "prepare-macos-rpc-desktop-test.py", "package-rpc-preview-test.py",
+    "independent-secure-v2-peer-test.py",
     "run-platform-tests-test.py", "audit-process-drain-deadline-test.py", "verify-rpc-windows-jdk21-test.py", "check-rpc-windows-packaging-test.py", "integrity-policy",
     "lock-coverage", "lock-writer-policy", "check-freemarker-floor-test.py", "check-jackson-floor-test.py", "check-guava-floor-test.py",
     "build-plugin-floors", "jvm-tests", "jmdns-close-tests", "supervisor-controls", "android-tests-and-apk", "desktop-tests-and-installer",
