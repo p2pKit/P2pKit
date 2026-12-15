@@ -135,7 +135,7 @@ class DeploymentEvidenceTests(unittest.TestCase):
             {"event": "status_retry", "state": "", "detail": "http_401"},
             {"event": "status_retry", "state": "", "detail": "curl_exit_0"},
             {"event": "deployment_state", "state": "PENDING", "detail": "poll_0"},
-            {"event": "deployment_state", "state": "PENDING", "detail": "poll_121"},
+            {"event": "deployment_state", "state": "PENDING", "detail": "poll_361"},
         ):
             self.events = copy.deepcopy(original)
             self.events[2]["detail"] = "poll_3"
@@ -149,6 +149,10 @@ class DeploymentEvidenceTests(unittest.TestCase):
                                "state": "", "detail": "http_429"})
         self.events.insert(3, {"timestamp": "2026-09-25T00:00:01.000Z", "event": "status_retry",
                                "state": "", "detail": "curl_exit_28"})
+        self.assertEqual(self.make()["deployment"]["state"], "PUBLISHED")
+
+    def test_extended_ninety_minute_poll_window_accepts_slow_portal_publish(self):
+        self.events[2]["detail"] = "poll_240"
         self.assertEqual(self.make()["deployment"]["state"], "PUBLISHED")
 
     def test_file_reads_reject_links_empty_and_oversized_files(self):

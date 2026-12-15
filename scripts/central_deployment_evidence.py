@@ -69,7 +69,7 @@ def validate_originals(originals, source, version, bundle_sha256):
            ("deploymentId" not in status or status["deploymentId"] == identifier),
            "Original Portal status is not this completed publication")
     lines = originals["portal-events.jsonl"].splitlines()
-    P.need(3 <= len(lines) <= 256, "Original Portal event count is outside its bound")
+    P.need(3 <= len(lines) <= 400, "Original Portal event count is outside its bound")
     events = [P.parsed(line) for line in lines]
     allowed = {"upload_started", "upload_accepted", "deployment_state", "status_retry", "publication_completed"}
     P.need(all(type(x) is dict and set(x) == {"timestamp", "event", "state", "detail"} and
@@ -89,7 +89,7 @@ def validate_originals(originals, source, version, bundle_sha256):
     for index, event in enumerate(events[2:-1], start=2):
         if event["event"] == "deployment_state":
             poll = re.fullmatch(r"poll_([1-9][0-9]{0,2})", event["detail"])
-            P.need(poll and poll_floor < int(poll[1]) <= 120 and event["state"] in valid_states and
+            P.need(poll and poll_floor < int(poll[1]) <= 360 and event["state"] in valid_states and
                    event["state"] != observed and observed != "PUBLISHED", "Impossible original Portal state transition")
             observed, poll_floor = event["state"], int(poll[1])
             P.need(observed != "PUBLISHED" or index == len(events) - 2,
@@ -100,7 +100,7 @@ def validate_originals(originals, source, version, bundle_sha256):
                    ((retry and int(retry[1]) <= 255) or re.fullmatch(r"http_(429|5[0-9]{2})", event["detail"])),
                    "Original Portal retry does not preserve the observed state")
             poll_floor += 1
-            P.need(poll_floor <= 120, "Portal retries exceed the original poll bound")
+            P.need(poll_floor <= 360, "Portal retries exceed the original poll bound")
     P.need(observed == "PUBLISHED" and events[-2]["event"] == "deployment_state",
            "Missing unique terminal PUBLISHED observation")
     return {"id": identifier, "name": name, "state": "PUBLISHED", "startedAt": events[0]["timestamp"],

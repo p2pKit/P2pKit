@@ -97,7 +97,7 @@ Use the matching published core/LAN/RPC version from Maven Central:
 
 ```kotlin
 commonMain.dependencies {
-    implementation("io.github.apdelrahman1911:p2p-rpc:0.8.0-rc13")
+    implementation("io.github.apdelrahman1911:p2p-rpc:0.8.0-rc15")
 }
 ```
 

@@ -3,19 +3,26 @@
 This file records release-facing behavior. Historical internal milestone tags,
 audits, trackers, and implementation evidence remain under `docs/archive/`.
 
-## 0.8.0-rc15 — development release candidate
+## 0.8.0-rc15 — development release candidate (2026-12-15)
 
 - Optimize the hot data plane across wire encoding/decoding, SHA-256 hashing,
-  AES-GCM encryption/decryption, file transfer buffering, and LAN TCP framing,
+  AEAD encryption/decryption, file transfer buffering, and LAN TCP framing,
   while reducing per-message allocations and lock contention.
 - Fix concurrency, security, and platform correctness issues across
   `p2p-core`, `p2p-transport-lan`, `p2p-rpc`, and Apple/Android/JVM
   implementations, including bounded session/transfer state handling,
   constant-time verification hygiene, and additive iOS durable file
-  destination and send helpers.
+  transfer parity (`durableFileDestination` and `P2pSession.sendFile(filePath)`).
 - Tighten CI/build verification and add regression coverage for the
   correctness, security, and throughput fixes.
   [PR #566](https://github.com/p2pKit/P2pKit/pull/566)
+
+Published on Maven Central from immutable tag `v0.8.0-rc15` (source
+`830107806988c6b2602176935ce284ee9e662422`, deployment
+`3fac1ebb-b8eb-4f59-bb40-6280b41d1f62`) with all 726 published files (242
+payload/signature files and 484 checksums across 21 coordinates) verified byte
+for byte against the retained signed bundle (`16826857537`). See the
+[release record](docs/releases/0.8.0-rc15.md).
 
 ## 0.8.0-rc14 — development release candidate
 

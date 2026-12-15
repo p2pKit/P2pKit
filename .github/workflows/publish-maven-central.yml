@@ -87,7 +87,7 @@ jobs:
     needs: [freeze-applications, verify-release]
     # Match the explicit macOS 15 Intel / Xcode 26.3 CLI consumer baseline.
     runs-on: macos-15-intel
-    timeout-minutes: 150
+    timeout-minutes: 240
     environment:
       name: maven-central
       url: https://central.sonatype.com/publishing
@@ -205,7 +205,7 @@ jobs:
 
       - name: Upload once and wait for publication
         env:
-          # Read-only actual job clock; no renewed 150-minute window.
+          # Read-only actual job clock; no renewed 240-minute window.
           GH_TOKEN: ${{ github.token }}
           MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}

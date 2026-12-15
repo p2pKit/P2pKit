@@ -854,27 +854,27 @@ class PublishedConsumerControls(unittest.TestCase):
                     "PATH": "/synthetic", "JAVA_HOME": "/synthetic-java", "ANDROID_HOME": "/synthetic-sdk",
                     "GH_TOKEN": "synthetic never forwarded", "MAVEN_SIGNING_PASSWORD": "synthetic never forwarded"}
 
-    def test_exact_active_job_uses_remaining_original_150_minutes_not_new_window(self):
+    def test_exact_active_job_uses_remaining_original_240_minutes_not_new_window(self):
         invocation, source, deadline = U.publication_context(self.api, self.env)
         self.assertEqual(self.invocation, invocation)
         self.assertEqual({"commit": SOURCE, "tree": TREE}, source)
-        self.assertEqual(8860.0, deadline)
+        self.assertEqual(14260.0, deadline)
 
     def test_http_deadline_uses_original_clock_and_reserves_five_minutes(self):
-        self.assertEqual(U.http_deadline(self.api, self.env, "upload"), 8620.0)
-        self.assertEqual(U.http_deadline(self.api, self.env, "verify"), 8620.0)
+        self.assertEqual(U.http_deadline(self.api, self.env, "upload"), 14020.0)
+        self.assertEqual(U.http_deadline(self.api, self.env, "verify"), 14020.0)
         with mock.patch.object(U.time, "time", return_value=1000.0), \
                 mock.patch.object(U.time, "monotonic", return_value=920.0):
             # Re-admission later in this same job cannot renew any HTTP budget.
-            self.assertEqual(U.http_deadline(self.api, self.env, "verify"), 8620.0)
+            self.assertEqual(U.http_deadline(self.api, self.env, "verify"), 14020.0)
 
     def test_near_deadline_refuses_upload_but_clips_read_only_verification(self):
-        with mock.patch.object(U.time, "time", return_value=8401.0):
+        with mock.patch.object(U.time, "time", return_value=13801.0):
             with self.assertRaisesRegex(ValueError, "HTTP/retention headroom"):
                 U.http_deadline(self.api, self.env, "upload")
             self.assertEqual(U.http_deadline(self.api, self.env, "verify"), 319.0)
         for purpose in ("upload", "verify"):
-            with mock.patch.object(U.time, "time", return_value=8700.0), self.assertRaises(ValueError):
+            with mock.patch.object(U.time, "time", return_value=14100.0), self.assertRaises(ValueError):
                 U.http_deadline(self.api, self.env, purpose)
 
     def test_http_admission_reuses_exact_job_binding_and_never_launches_consumers(self):
@@ -888,7 +888,7 @@ class PublishedConsumerControls(unittest.TestCase):
                 mock.patch.dict(U.os.environ, self.env), mock.patch.object(U, "execute") as execute, \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as output:
             self.assertEqual(U.main(["--http-deadline", "upload"]), 0)
-            self.assertEqual(output.getvalue(), "8620.000000\n")
+            self.assertEqual(output.getvalue(), "14020.000000\n")
             execute.assert_not_called()
 
     def test_stale_wrong_source_attempt_or_completed_job_is_rejected(self):
@@ -906,7 +906,7 @@ class PublishedConsumerControls(unittest.TestCase):
             with self.assertRaises(ValueError):
                 U.publication_context(self.api, self.env)
         self.api.pages.return_value = [self.job]
-        with mock.patch.object(U.time, "time", return_value=8940.0), self.assertRaises(ValueError):
+        with mock.patch.object(U.time, "time", return_value=14340.0), self.assertRaises(ValueError):
             U.publication_context(self.api, self.env)
 
     def test_original_source_version_must_match_tag(self):
@@ -918,7 +918,7 @@ class PublishedConsumerControls(unittest.TestCase):
         def execute(source, identity, env, directory, deadline):
             self.assertEqual(self.root, source)
             self.assertEqual({"commit": SOURCE, "tree": TREE}, identity)
-            self.assertEqual(8860.0, deadline)
+            self.assertEqual(14260.0, deadline)
             self.assertFalse({"GH_TOKEN", "MAVEN_SIGNING_PASSWORD"} & env.keys())
             self.assertEqual(str(directory / "home"), env["HOME"])
             self.assertEqual("complete", env["P2PKIT_CONSUMER_PROFILE"])
