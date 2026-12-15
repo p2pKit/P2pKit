@@ -12,6 +12,7 @@ on:
 permissions:
   contents: read
   actions: read
+  packages: read
 jobs:
   component:
     name: apple-x64

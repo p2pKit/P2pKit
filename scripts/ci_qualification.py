@@ -25,7 +25,7 @@ QUALIFY_JOB = "Qualify release components"
 COMPONENTS = {
     "source": ("Linux", "x86_64"), "dependencies": ("Linux", "x86_64"),
     "jvm-linux": ("Linux", "x86_64"), "jvm-windows": ("Windows", "AMD64"),
-    "android": ("Linux", "x86_64"), "apple-arm64": ("Darwin", "arm64"),
+    "android": ("Linux", "x86_64"), "apple-arm64": ("Linux", "x86_64"),
     "apple-x64": ("Darwin", "x86_64"), "desktop-linux": ("Linux", "x86_64"),
     "desktop-windows": ("Windows", "AMD64"), "desktop-macos": ("Darwin", "arm64"),
     "security": ("Linux", "x86_64"), "compatibility": ("Darwin", "arm64"),

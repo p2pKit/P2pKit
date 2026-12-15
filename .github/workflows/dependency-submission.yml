@@ -8,7 +8,7 @@ permissions:
 jobs:
   submit:
     if: ${{ github.repository == 'p2pKit/P2pKit' && github.ref == 'refs/heads/main' }}
-    runs-on: macos-26
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - name: Check out exact main source without credentials

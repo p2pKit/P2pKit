@@ -38,15 +38,21 @@ end
 
 def check_platform_policy(v)
   matrix = v[:matrix].fetch('include').to_h { |row| [row.fetch('component'), row] }
-  {'apple-arm64' => ['macos-26', 150, 'ios-arm64', 'native-platform-tests'],
+  {'apple-arm64' => ['ubuntu-24.04', 75, 'ios-arm64', 'native-platform-tests'],
    'apple-x64' => ['macos-15-intel', 120, 'ios-x64', 'native-platform-tests'],
    'macos-shared' => ['macos-15-intel', 120, 'macos-shared', 'shared-platform-tests']}.each do |name, (os, minutes, profile, task)|
     need(matrix.fetch(name).values_at('os', 'minutes', 'job_minutes') == [os, minutes, minutes + 10], 'Wrong native platform or operational budget')
     commands = v.fetch(name.to_sym)
-    need(commands.size == 1 && commands[0][0] == task &&
-         File.basename(commands[0][1][0]).start_with?('python') &&
-         commands[0][1].drop(1) == ['-B', 'scripts/run-platform-tests.py', profile],
-         'Native coverage driver/profile bypassed')
+    if name == 'apple-arm64'
+      need(commands.size == 1 && commands[0][0] == task &&
+           commands[0][1] == ['bash', 'scripts/run-darwinkit-apple-arm64.sh', profile],
+           'DarwinKit Linux iOS driver/profile bypassed')
+    else
+      need(commands.size == 1 && commands[0][0] == task &&
+           File.basename(commands[0][1][0]).start_with?('python') &&
+           commands[0][1].drop(1) == ['-B', 'scripts/run-platform-tests.py', profile],
+           'Native coverage driver/profile bypassed')
+    end
   end
   # Transaction behavior (prepare -> actual native -> stop -> restore, including
   # failure paths) is exercised by the routed offline component controls. Keep
@@ -62,7 +68,7 @@ def check_platform_policy(v)
        component.dig('strategy', 'fail-fast') == false && !component.key?('continue-on-error'),
        'Native components must execute independently without ignored failures')
   intel = v[:intel]
-  need(intel['permissions'] == {'contents' => 'read', 'actions' => 'read'} && !JSON.generate(intel).include?('secrets.'),
+  need(intel['permissions'] == {'contents' => 'read', 'actions' => 'read', 'packages' => 'read'} && !JSON.generate(intel).include?('secrets.'),
        'Intel workflow must remain read-only and secret-free')
   triggers = intel.fetch('on') { intel.fetch(true) }
   need(triggers.keys.sort == %w[schedule workflow_dispatch] && triggers['workflow_dispatch'] == INTEL_DIAGNOSTIC_INPUT &&

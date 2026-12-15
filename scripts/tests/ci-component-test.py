@@ -59,7 +59,7 @@ class ComponentTests(unittest.TestCase):
     def test_maintained_fourteen_matrix_is_unchanged_by_workflow_dispatch(self):
         expected = [('source', 'ubuntu-24.04', 30), ('dependencies', 'ubuntu-24.04', 45),
                     ('jvm-linux', 'ubuntu-24.04', 60), ('jvm-windows', 'windows-2025', 60),
-                    ('android', 'ubuntu-24.04', 75), ('apple-arm64', 'macos-26', 150),
+                    ('android', 'ubuntu-24.04', 75), ('apple-arm64', 'ubuntu-24.04', 75),
                     ('apple-x64', 'macos-15-intel', 120), ('desktop-linux', 'ubuntu-24.04', 75),
                     ('desktop-windows', 'windows-2025', 75), ('desktop-macos', 'macos-26', 75),
                     ('security', 'ubuntu-24.04', 30), ('compatibility', 'macos-26', 180),
@@ -335,8 +335,9 @@ class ComponentTests(unittest.TestCase):
         qualification = importlib.util.module_from_spec(spec); spec.loader.exec_module(qualification)
         self.assertEqual(set(C.COMPONENTS), set(qualification.COMPONENTS))
         self.assertEqual({name: row[0] for name, row in C.COMPONENTS.items()}, qualification.RUNNERS)
-        for component in ('apple-arm64', 'desktop-macos', 'compatibility'):
+        for component in ('desktop-macos', 'compatibility'):
             self.assertEqual(C.COMPONENTS[component][0], 'macos-26')
+        self.assertEqual(C.COMPONENTS['apple-arm64'][0], 'ubuntu-24.04')
         for status, stopped in ((0, 0), (7, 0), (0, 9), (7, 9)):
             code, report, calls, error = self.execute_model([Mock(returncode=status), Mock(returncode=stopped)],
                                                            component='consumers')

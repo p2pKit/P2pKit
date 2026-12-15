@@ -9,6 +9,7 @@ on:
 permissions:
   contents: read
   actions: read
+  packages: read
 jobs:
   plan:
     runs-on: ubuntu-24.04

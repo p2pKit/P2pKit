@@ -17,6 +17,7 @@ on:
 permissions:
   contents: read
   actions: read
+  packages: read
 jobs:
   run:
     name: Execute component
@@ -61,6 +62,81 @@ jobs:
         env:
           COMPONENT: ${{ inputs.component }}
         run: bash scripts/setup-ci-component.sh "$COMPONENT"
+      - name: Check out pinned DarwinKit v1.1.1 scripts for Linux iOS qualification
+        if: ${{ inputs.component == 'apple-arm64' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ios-linux/darwinkit
+          ref: ddd57a5d9bfc2f9b426ef509304a3dc921039da7
+          path: _darwinkit_src
+          persist-credentials: false
+      - name: Stage DarwinKit scripts outside workspace and prepare mount directories
+        if: ${{ inputs.component == 'apple-arm64' }}
+        run: |
+          set -euo pipefail
+          mv _darwinkit_src "$RUNNER_TEMP/darwinkit-src"
+          sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" \
+            /mnt/darwinkit /mnt/x86sim /mnt/x86sim/data /mnt/x86sim/cache /mnt/x86sim/data/applesim
+          {
+            echo "DARWINKIT_SRC_DIR=$RUNNER_TEMP/darwinkit-src"
+            echo "X86SIM_DATA=/mnt/x86sim/data"
+            echo "X86SIM_CACHE=/mnt/x86sim/cache"
+            echo "X86SIM_APPLESIM=/mnt/x86sim/data/applesim"
+            echo "X86SIM_OCR=0"
+            echo "X86SIM_NO_AUTO_AOT=1"
+            echo "X86SIM_APP_AOT=0"
+            echo "A64_BOOTWATCH=0"
+          } >> "$GITHUB_ENV"
+      - name: Install DarwinKit v1.1.1 toolchain on ubuntu-24.04
+        if: ${{ inputs.component == 'apple-arm64' }}
+        uses: ios-linux/darwinkit/actions/setup-toolchain@ddd57a5d9bfc2f9b426ef509304a3dc921039da7
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'true'
+          install_rcodesign: 'false'
+      - name: Prepare DarwinKit LLVM 20, Kotlin 2.4.20 overlay, private Apple SDK, and x86sim
+        if: ${{ inputs.component == 'apple-arm64' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: 'true'
+          OCI_REF: ghcr.io/p2pkit/darwinkit-apple-sdk:xcode-26
+          IOS_BUILD: '24B8117'
+        run: |
+          set -euo pipefail
+          sudo sysctl -w vm.max_map_count=1048576
+          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && \
+             [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" == "1" ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            echo "X86SIM_RESTORE_USERNS=1" >> "$GITHUB_ENV"
+          fi
+          sudo ip link set dev lo multicast on || true
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            clang-20 llvm-20 lld-20 libclang-20-dev zstd unzip zip mesa-vulkan-drivers >/dev/null
+          if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
+            so="$(find /usr/lib/llvm-20/lib /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libclang-20.so*' -o -name 'libclang.so*' | head -1)"
+            test -n "$so"
+            sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
+          fi
+          KOTLIN_VERSION=2.4.20 XTOOL_WORK="$RUNNER_TEMP/darwinkit-patch" \
+            bash "$DARWINKIT_SRC_DIR/integrations/kotlin-linux-apple/scripts/build-fast.sh"
+          echo "DARWINKIT_PATCHED_UTILS_JAR=$RUNNER_TEMP/darwinkit-patch/patched-utils.jar" >> "$GITHUB_ENV"
+          bash scripts/darwinkit-pull-private-sdk.sh "$OCI_REF" /mnt/darwinkit
+      - name: Extract applesim and boot x86sim iOS Simulator on ubuntu-24.04
+        if: ${{ inputs.component == 'apple-arm64' }}
+        env:
+          IOS_BUILD: '24B8117'
+        run: |
+          set -euo pipefail
+          test -f "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg"
+          x86sim ctl xip applesim "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
+          rm -f "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg"
+          x86sim runtime fetch "$IOS_BUILD"
+          x86sim device create --model 'iPhone 17 Pro' --ios "$IOS_BUILD" p2pkit-sim
+          x86sim fidelity p2pkit-sim fast
+          timeout 300 x86sim start p2pkit-sim --wait 120
+          timeout 620 x86sim --phone p2pkit-sim wait home 600
+          echo "X86SIM_DEVICE=p2pkit-sim" >> "$GITHUB_ENV"
       - name: Execute actual component and encrypt private evidence
         id: execution
         env:
@@ -102,3 +178,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           overwrite: false
+      - name: Stop x86sim, scrub temporary Apple SDK inputs, and restore sysctl
+        if: ${{ always() && inputs.component == 'apple-arm64' }}
+        run: |
+          if command -v x86sim >/dev/null 2>&1; then
+            timeout 30 x86sim stop p2pkit-sim >/dev/null 2>&1 || true
+          fi
+          rm -rf /mnt/darwinkit /mnt/x86sim "$RUNNER_TEMP"/darwinkit-* "$RUNNER_TEMP"/p2pkit-darwinkit-* || true
+          if [[ "${X86SIM_RESTORE_USERNS:-0}" == "1" ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
+          fi
