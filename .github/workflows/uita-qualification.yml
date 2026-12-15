@@ -1,0 +1,597 @@
+name: Multi-Platform UI Qualification (ui-test-actions)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: read
+concurrency:
+  group: uita-qualification-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  uita-desktop-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out P2pKit source without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out pinned ui-test-actions v5.4.3 SDK
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: dd95dbc3753afdef667c9d6ca12ef0b45ba66c88
+          path: _uita_sdk
+          persist-credentials: false
+      - name: Move ui-test-actions SDK out of workspace
+        run: mv _uita_sdk "$RUNNER_TEMP/uita-sdk"
+      - name: Configure Java 21 daemon runtime
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Configure Java 17 library toolchain
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Configure optional verified dependency cache
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          gradle-home-cache-excludes: |
+            caches/build-cache-1
+            caches/*/kotlin-dsl
+            caches/*/scripts
+            caches/*/groovy-dsl
+      - name: Install Linux Xvfb, AT-SPI2, Mesa, and Tesseract OCR tools
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            xvfb xauth xdotool xclip openbox wmctrl python3-pyatspi at-spi2-core dbus-x11 fonts-noto-core libgl1-mesa-dri tesseract-ocr python3-pil >/dev/null
+      - name: Build Desktop UI distributable
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4; do
+            if ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
+              --dependency-verification strict --max-workers=2 --no-parallel --console=plain \
+              :p2p-sample-desktop-ui:createDistributable; then
+              exit 0
+            fi
+            test "$attempt" -lt 4
+            sleep $((attempt * 20))
+          done
+      - name: Verify Pillow is importable for Desktop button OCR (Linux)
+        run: python3 -c "import PIL; print('PIL', PIL.__version__)"
+      - name: Prepare ephemeral bearer token, live peer, and observer
+        id: prep
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/uita-desktop-linux"
+          mkdir -m 700 -p "$work/peer" "$work/out"
+          python3 - <<'PY'
+          from hashlib import sha256
+          import os
+          from pathlib import Path
+          from secrets import token_hex
+          token = token_hex(32)
+          print(f"::add-mask::{token}", flush=True)
+          p = Path(os.environ["RUNNER_TEMP"]) / "uita-desktop-linux" / "token"
+          fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+          with os.fdopen(fd, "w") as f:
+              f.write(token)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"digest={sha256(token.encode()).hexdigest()}", file=out)
+          PY
+          python3 -B scripts/uita_peer_controller.py --mode serve --control-dir "$work/peer" > "$work/peer.log" 2>&1 &
+          (
+            set +e
+            python3 -B scripts/run_uita_qualification.py \
+              --target desktop-linux \
+              --uita-sdk-dir "$RUNNER_TEMP/uita-sdk" \
+              --runner-temp "$RUNNER_TEMP" \
+              --token-file "$work/token" \
+              --peer-control-dir "$work/peer" \
+              --output-dir "$work/out"
+            printf '%s\n' "$?" > "$work/observer.exit"
+          ) > "$work/observer.log" 2>&1 &
+      - name: Run ui-test-actions v5.4.3 session (Linux Desktop)
+        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88
+        with:
+          target: linux
+          transport: local
+          token-sha256: ${{ steps.prep.outputs.digest }}
+          duration-minutes: '10'
+          display-size: '1280x900'
+          launch: |
+            bin="$(find samples/p2p-sample-desktop-ui/build/compose/binaries/main/app -maxdepth 3 -path '*/bin/*' -type f -executable | head -1)"
+            echo "Launching Linux Desktop UI: $bin" >> "$RUNNER_TEMP/uita-desktop-linux/app.log"
+            SKIKO_RENDER_API=SOFTWARE LIBGL_ALWAYS_SOFTWARE=1 "$bin" >> "$RUNNER_TEMP/uita-desktop-linux/app.log" 2>&1 &
+          ready: |
+            wmctrl -l | grep -qi 'P2pKit' && wmctrl -r 'P2pKit' -b add,maximized_vert,maximized_horz
+      - name: Verify Desktop Linux UI qualification result
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        run: |
+          work="$RUNNER_TEMP/uita-desktop-linux"
+          for ((i=0; i<45; i++)); do [[ -f "$work/observer.exit" ]] && break; sleep 1; done
+          echo "=== APP LOG ==="
+          cat "$work/app.log" || true
+          echo "=== OBSERVER LOG ==="
+          cat "$work/observer.log" || true
+          echo "=== REPORT ==="
+          cat "$work/out/uita-report.json" || true
+          test "$(cat "$work/observer.exit")" = "0"
+      - name: Scrub token and upload Desktop Linux UI evidence
+        if: always()
+        run: rm -f "$RUNNER_TEMP/uita-desktop-linux/token"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: uita-desktop-linux-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/uita-desktop-linux/out
+            ${{ runner.temp }}/uita-desktop-linux/app.log
+            ${{ runner.temp }}/uita-desktop-linux/observer.log
+            ${{ runner.temp }}/uita-desktop-linux/peer.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  uita-desktop-windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Check out P2pKit source without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out pinned ui-test-actions v5.4.3 SDK
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: dd95dbc3753afdef667c9d6ca12ef0b45ba66c88
+          path: _uita_sdk
+          persist-credentials: false
+      - name: Move ui-test-actions SDK out of workspace
+        shell: bash
+        run: mv _uita_sdk "$RUNNER_TEMP/uita-sdk"
+      - name: Configure Java 21 daemon runtime
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Configure Java 17 library toolchain
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Configure optional verified dependency cache
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          gradle-home-cache-excludes: |
+            caches/build-cache-1
+            caches/*/kotlin-dsl
+            caches/*/scripts
+            caches/*/groovy-dsl
+      - name: Install Tesseract OCR and Pillow for Compose Desktop Skia visual verification on Windows
+        shell: pwsh
+        run: |
+          choco install tesseract --no-progress -y
+          Add-Content -Path $env:GITHUB_PATH -Value 'C:\Program Files\Tesseract-OCR'
+          python -m pip install --disable-pip-version-check pillow
+          python -c "import PIL; print('PIL', PIL.__version__)"
+      - name: Build Desktop UI distributable on Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4; do
+            if ./gradlew.bat --no-daemon --no-build-cache --no-configuration-cache \
+              --dependency-verification strict --max-workers=2 --no-parallel --console=plain \
+              :p2p-sample-desktop-ui:createDistributable; then
+              exit 0
+            fi
+            test "$attempt" -lt 4
+            sleep $((attempt * 20))
+          done
+      - name: Prepare ephemeral bearer token, live peer, and observer
+        id: prep
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/uita-desktop-windows"
+          mkdir -p "$work/peer" "$work/out"
+          python - <<'PY'
+          from hashlib import sha256
+          import os
+          from pathlib import Path
+          from secrets import token_hex
+          token = token_hex(32)
+          print(f"::add-mask::{token}", flush=True)
+          p = Path(os.environ["RUNNER_TEMP"]) / "uita-desktop-windows" / "token"
+          p.write_text(token, encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              print(f"digest={sha256(token.encode()).hexdigest()}", file=out)
+          PY
+          python -B scripts/uita_peer_controller.py --mode serve --control-dir "$work/peer" > "$work/peer.log" 2>&1 &
+          (
+            set +e
+            python -B scripts/run_uita_qualification.py \
+              --target desktop-windows \
+              --uita-sdk-dir "$RUNNER_TEMP/uita-sdk" \
+              --runner-temp "$RUNNER_TEMP" \
+              --token-file "$work/token" \
+              --peer-control-dir "$work/peer" \
+              --output-dir "$work/out"
+            printf '%s\n' "$?" > "$work/observer.exit"
+          ) > "$work/observer.log" 2>&1 &
+      - name: Run ui-test-actions v5.4.3 session (Windows Desktop)
+        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88
+        with:
+          target: windows
+          transport: local
+          token-sha256: ${{ steps.prep.outputs.digest }}
+          duration-minutes: '10'
+          launch: |
+            SKIKO_RENDER_API=SOFTWARE "samples/p2p-sample-desktop-ui/build/compose/binaries/main/app/P2pKit Sample/P2pKit Sample.exe" > "$RUNNER_TEMP/uita-desktop-windows/app.log" 2>&1 &
+          ready: |
+            tasklist //FI "IMAGENAME eq P2pKit Sample.exe" 2>/dev/null | grep -qi "P2pKit"
+      - name: Verify Desktop Windows UI qualification result
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        shell: bash
+        run: |
+          work="$RUNNER_TEMP/uita-desktop-windows"
+          for ((i=0; i<45; i++)); do [[ -f "$work/observer.exit" ]] && break; sleep 1; done
+          echo "=== APP LOG ==="
+          cat "$work/app.log" || true
+          echo "=== OBSERVER LOG ==="
+          cat "$work/observer.log" || true
+          echo "=== REPORT ==="
+          cat "$work/out/uita-report.json" || true
+          test "$(cat "$work/observer.exit")" = "0"
+      - name: Scrub token
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/uita-desktop-windows/token"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: uita-desktop-windows-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/uita-desktop-windows/out
+            ${{ runner.temp }}/uita-desktop-windows/app.log
+            ${{ runner.temp }}/uita-desktop-windows/observer.log
+            ${{ runner.temp }}/uita-desktop-windows/peer.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  uita-android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out P2pKit source without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out pinned ui-test-actions v5.4.3 SDK
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: dd95dbc3753afdef667c9d6ca12ef0b45ba66c88
+          path: _uita_sdk
+          persist-credentials: false
+      - name: Move ui-test-actions SDK out of workspace
+        run: mv _uita_sdk "$RUNNER_TEMP/uita-sdk"
+      - name: Configure Java 21 daemon runtime
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Configure Java 17 library toolchain
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Configure optional verified dependency cache
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          gradle-home-cache-excludes: |
+            caches/build-cache-1
+            caches/*/kotlin-dsl
+            caches/*/scripts
+            caches/*/groovy-dsl
+      - name: Install Android SDK platforms, NDK, and API 35 emulator image
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$tools/sdkmanager" \
+            'platforms;android-36' 'platforms;android-37.0' 'ndk;29.0.14206865' \
+            'emulator' 'system-images;android-35;google_apis;x86_64' 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Build Android sample debug APK
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4; do
+            if ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
+              --dependency-verification strict --max-workers=2 --no-parallel --console=plain \
+              :p2p-sample-android:assembleDebug; then
+              exit 0
+            fi
+            test "$attempt" -lt 4
+            sleep $((attempt * 20))
+          done
+      - name: Boot KVM Android API 35 emulator
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/live-ui-avds"
+          mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
+          adb start-server
+          echo no | "$tools/avdmanager" create avd --force --name p2pkit-api35 \
+            --package 'system-images;android-35;google_apis;x86_64' --path "$ANDROID_AVD_HOME/p2pkit-api35.avd"
+          "$ANDROID_HOME/emulator/emulator" -avd p2pkit-api35 -port 5554 -no-window -no-audio \
+            -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emu_pid=$!
+          timeout 360 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do kill -0 "$1" || exit 1; sleep 2; done' bash "$emu_pid"
+          adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
+          adb -s emulator-5554 shell wm dismiss-keyguard
+          adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 0
+          adb -s emulator-5554 logcat -c
+      - name: Prepare ephemeral bearer token, live peer, and observer
+        id: prep
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/uita-android"
+          mkdir -m 700 -p "$work/peer" "$work/out"
+          python3 - <<'PY'
+          from hashlib import sha256
+          import os
+          from pathlib import Path
+          from secrets import token_hex
+          token = token_hex(32)
+          print(f"::add-mask::{token}", flush=True)
+          p = Path(os.environ["RUNNER_TEMP"]) / "uita-android" / "token"
+          fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+          with os.fdopen(fd, "w") as f:
+              f.write(token)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"digest={sha256(token.encode()).hexdigest()}", file=out)
+          PY
+          python3 -B scripts/uita_peer_controller.py --mode dial --control-dir "$work/peer" > "$work/peer.log" 2>&1 &
+          (
+            set +e
+            python3 -B scripts/run_uita_qualification.py \
+              --target android \
+              --uita-sdk-dir "$RUNNER_TEMP/uita-sdk" \
+              --runner-temp "$RUNNER_TEMP" \
+              --token-file "$work/token" \
+              --peer-control-dir "$work/peer" \
+              --output-dir "$work/out" \
+              --adb-serial emulator-5554
+            printf '%s\n' "$?" > "$work/observer.exit"
+          ) > "$work/observer.log" 2>&1 &
+      - name: Run ui-test-actions v5.4.3 session (Android Emulator)
+        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88
+        with:
+          target: android
+          device: emulator-5554
+          transport: local
+          token-sha256: ${{ steps.prep.outputs.digest }}
+          duration-minutes: '12'
+          app-ids: dev.p2pkit.sample.android
+          app-installs: '{"dev.p2pkit.sample.android":"samples/p2p-sample-android/build/outputs/apk/debug/p2p-sample-android-debug.apk"}'
+          launch: |
+            adb -s emulator-5554 install -r -g samples/p2p-sample-android/build/outputs/apk/debug/p2p-sample-android-debug.apk
+            adb -s emulator-5554 shell am start -W -n dev.p2pkit.sample.android/.MainActivity
+          ready: |
+            adb -s emulator-5554 shell dumpsys activity activities | grep -q 'dev.p2pkit.sample.android'
+      - name: Verify Android UI qualification result
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        run: |
+          work="$RUNNER_TEMP/uita-android"
+          for ((i=0; i<45; i++)); do [[ -f "$work/observer.exit" ]] && break; sleep 1; done
+          echo "=== OBSERVER LOG ==="
+          cat "$work/observer.log" || true
+          echo "=== REPORT ==="
+          cat "$work/out/uita-report.json" || true
+          test "$(cat "$work/observer.exit")" = "0"
+      - name: Scrub token
+        if: always()
+        run: rm -f "$RUNNER_TEMP/uita-android/token"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: uita-android-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/uita-android/out
+            ${{ runner.temp }}/uita-android/observer.log
+            ${{ runner.temp }}/uita-android/peer.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  uita-ios-x86sim:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      OCI_REF: ghcr.io/p2pkit/darwinkit-apple-sdk:xcode-26
+      IOS_BUILD: '24B8117'
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+      X86SIM_OCR: '0'
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+    steps:
+      - name: Check out P2pKit source without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out pinned DarwinKit v1.1.1 scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ios-linux/darwinkit
+          ref: ddd57a5d9bfc2f9b426ef509304a3dc921039da7
+          path: _darwinkit_src
+          persist-credentials: false
+      - name: Check out pinned ui-test-actions v5.4.3 SDK
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: dd95dbc3753afdef667c9d6ca12ef0b45ba66c88
+          path: _uita_sdk
+          persist-credentials: false
+      - name: Move external checkouts out of workspace
+        run: |
+          mv _darwinkit_src "$RUNNER_TEMP/darwinkit-src"
+          mv _uita_sdk "$RUNNER_TEMP/uita-sdk"
+      - name: Configure Java 21 daemon runtime
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Configure Java 17 library toolchain
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare /mnt/x86sim and /mnt/darwinkit directories for runner user
+        run: |
+          sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit /mnt/x86sim /mnt/x86sim/data /mnt/x86sim/cache /mnt/x86sim/data/applesim
+      - name: Install DarwinKit v1.1.1 toolchain on ubuntu-24.04
+        uses: ios-linux/darwinkit/actions/setup-toolchain@ddd57a5d9bfc2f9b426ef509304a3dc921039da7
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'true'
+          install_rcodesign: 'false'
+      - name: Install LLVM 20, Vulkan Lavapipe, sysctl, Swift, and Android SDK pins
+        run: |
+          set -euo pipefail
+          sudo sysctl -w vm.max_map_count=1048576
+          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && \
+             [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" == "1" ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            echo "X86SIM_RESTORE_USERNS=1" >> "$GITHUB_ENV"
+          fi
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            clang-20 llvm-20 lld-20 libclang-20-dev zstd unzip zip mesa-vulkan-drivers >/dev/null
+          if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
+            so="$(find /usr/lib/llvm-20/lib /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libclang-20.so*' -o -name 'libclang.so*' | head -1)"
+            test -n "$so"
+            sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
+          fi
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'platforms;android-37.0' 'ndk;29.0.14206865'
+          command -v swiftc || GITHUB_WORKSPACE="$RUNNER_TEMP/darwinkit-src" bash "$RUNNER_TEMP/darwinkit-src/qualification/scripts/setup/swift-linux.sh"
+      - name: Pull strictly private GHCR Apple SDK package
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP_SYSTEM_RESOURCES: 'true'
+        run: bash scripts/darwinkit-pull-private-sdk.sh "$OCI_REF" /mnt/darwinkit
+      - name: Build Kotlin 2.4.20 overlay, P2pKitShared.framework, and P2pKitSample.app on Linux
+        run: |
+          set -euo pipefail
+          KOTLIN_VERSION=2.4.20 XTOOL_WORK="$RUNNER_TEMP/patch" \
+            bash "$RUNNER_TEMP/darwinkit-src/integrations/kotlin-linux-apple/scripts/build-fast.sh"
+          bash scripts/darwinkit-ios-linux.sh ios_simulator_arm64 \
+            "$RUNNER_TEMP/darwinkit-src" "$RUNNER_TEMP/patch/patched-utils.jar"
+          bash scripts/darwinkit-build-ios-app.sh \
+            "library/p2p-transport-lan/build/bin/iosSimulatorArm64/debugFramework/P2pKitShared.framework" \
+            "$RUNNER_TEMP/P2pKitSample.app"
+      - name: Extract applesim, boot x86sim iOS Simulator, and install P2pKitSample.app
+        run: |
+          set -euo pipefail
+          sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/x86sim "$X86SIM_DATA" "$X86SIM_CACHE" "$X86SIM_APPLESIM"
+          x86sim ctl xip applesim "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
+          rm -f "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg"
+          x86sim runtime fetch "$IOS_BUILD"
+          x86sim device create --model 'iPhone 17 Pro' --ios "$IOS_BUILD" p2pkit-uita
+          x86sim fidelity p2pkit-uita fast
+          timeout 300 x86sim start p2pkit-uita --wait 120
+          timeout 620 x86sim --phone p2pkit-uita wait home 600
+          x86sim --phone p2pkit-uita install "$RUNNER_TEMP/P2pKitSample.app"
+      - name: Prepare ephemeral bearer token, live peer, and observer
+        id: prep
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/uita-ios-x86sim"
+          mkdir -m 700 -p "$work/peer" "$work/out"
+          python3 - <<'PY'
+          from hashlib import sha256
+          import os
+          from pathlib import Path
+          from secrets import token_hex
+          token = token_hex(32)
+          print(f"::add-mask::{token}", flush=True)
+          p = Path(os.environ["RUNNER_TEMP"]) / "uita-ios-x86sim" / "token"
+          fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+          with os.fdopen(fd, "w") as f:
+              f.write(token)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"digest={sha256(token.encode()).hexdigest()}", file=out)
+          PY
+          python3 -B scripts/uita_peer_controller.py --mode serve --control-dir "$work/peer" > "$work/peer.log" 2>&1 &
+          (
+            set +e
+            python3 -B scripts/run_uita_qualification.py \
+              --target ios-x86sim \
+              --uita-sdk-dir "$RUNNER_TEMP/uita-sdk" \
+              --runner-temp "$RUNNER_TEMP" \
+              --token-file "$work/token" \
+              --peer-control-dir "$work/peer" \
+              --output-dir "$work/out"
+            printf '%s\n' "$?" > "$work/observer.exit"
+          ) > "$work/observer.log" 2>&1 &
+      - name: Run ui-test-actions v5.4.3 session (iOS x86sim on Linux)
+        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88
+        with:
+          target: ios
+          ios-backend: x86sim
+          device: p2pkit-uita
+          transport: local
+          token-sha256: ${{ steps.prep.outputs.digest }}
+          duration-minutes: '12'
+          app-ids: dev.p2pkit.sample
+          launch: |
+            for i in 1 2 3; do
+              if x86sim --phone p2pkit-uita launch dev.p2pkit.sample; then
+                exit 0
+              fi
+              sleep 5
+            done
+            exit 1
+          ready: |
+            x86sim --phone p2pkit-uita app-state dev.p2pkit.sample | grep -qiE 'running|foreground'
+      - name: Verify iOS x86sim UI qualification result
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        run: |
+          work="$RUNNER_TEMP/uita-ios-x86sim"
+          for ((i=0; i<45; i++)); do [[ -f "$work/observer.exit" ]] && break; sleep 1; done
+          echo "=== OBSERVER LOG ==="
+          cat "$work/observer.log" || true
+          echo "=== REPORT ==="
+          cat "$work/out/uita-report.json" || true
+          test "$(cat "$work/observer.exit")" = "0"
+      - name: Stop x86sim, scrub temporary Apple inputs, and restore sysctl
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/uita-ios-x86sim/token" || true
+          timeout 30 x86sim stop p2pkit-uita >/dev/null 2>&1 || true
+          rm -rf /mnt/darwinkit /mnt/x86sim "$RUNNER_TEMP"/P2pKitSample.app "$RUNNER_TEMP"/p2pkit-darwinkit-* || true
+          if [[ "${X86SIM_RESTORE_USERNS:-0}" == "1" ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: uita-ios-x86sim-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/uita-ios-x86sim/out
+            ${{ runner.temp }}/uita-ios-x86sim/observer.log
+            ${{ runner.temp }}/uita-ios-x86sim/peer.log
+          if-no-files-found: warn
+          retention-days: 14
