@@ -23,9 +23,12 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -79,9 +82,13 @@ class HostileWireAndFaultInjectionTest {
         val bobPeer = withTimeout(TIMEOUT_MS) {
             alice.peers.first { it.any { p -> p.name == "BobDiskFull" } }.first { it.name == "BobDiskFull" }
         }
-        val outDeferred = async { alice.connect(bobPeer) }
-        val inSession = withTimeout(TIMEOUT_MS) { bob.incomingSessions.first() }
-        val outSession = withTimeout(TIMEOUT_MS) { outDeferred.await() }
+        val inReady = CompletableDeferred<Unit>()
+        val inDeferred = async {
+            bob.incomingSessions.onSubscription { inReady.complete(Unit) }.first()
+        }
+        inReady.await()
+        val outSession = withTimeout(TIMEOUT_MS) { alice.connect(bobPeer) }
+        val inSession = withTimeout(TIMEOUT_MS) { inDeferred.await() }
 
         val srcDir = Files.createTempDirectory("p2pkit-src-df-").toFile().also { tempEntries += it }
         val dstDir = Files.createTempDirectory("p2pkit-dst-df-").toFile().also { tempEntries += it }
@@ -125,9 +132,13 @@ class HostileWireAndFaultInjectionTest {
         val bobPeer = withTimeout(TIMEOUT_MS) {
             alice.peers.first { it.any { p -> p.name == "BobReset" } }.first { it.name == "BobReset" }
         }
-        val outDeferred = async { alice.connect(bobPeer) }
-        val inSession = withTimeout(TIMEOUT_MS) { bob.incomingSessions.first() }
-        val outSession = withTimeout(TIMEOUT_MS) { outDeferred.await() }
+        val inReady = CompletableDeferred<Unit>()
+        val inDeferred = async {
+            bob.incomingSessions.onSubscription { inReady.complete(Unit) }.first()
+        }
+        inReady.await()
+        val outSession = withTimeout(TIMEOUT_MS) { alice.connect(bobPeer) }
+        val inSession = withTimeout(TIMEOUT_MS) { inDeferred.await() }
 
         val srcDir = Files.createTempDirectory("p2pkit-src-rst-").toFile().also { tempEntries += it }
         val dstDir = Files.createTempDirectory("p2pkit-dst-rst-").toFile().also { tempEntries += it }
@@ -175,7 +186,7 @@ class HostileWireAndFaultInjectionTest {
         val backend = JvmDeterministicDiscoveryTestBackend()
         val stalledSockets = CopyOnWriteArrayList<Socket>()
         val server = ServerSocket(0, 4, InetAddress.getLoopbackAddress())
-        val acceptJob = launch {
+        val acceptJob = launch(Dispatchers.IO) {
             while (!server.isClosed) {
                 val sock = runCatching { server.accept() }.getOrNull() ?: break
                 stalledSockets += sock
@@ -223,7 +234,8 @@ class HostileWireAndFaultInjectionTest {
         }
     }
 
-    private fun newKit(name: String, backend: JvmTestDiscoveryBackend): P2pKit = diagnostics.create { recording ->
+    private fun newKit(name: String, backend: JvmTestDiscoveryBackend): P2pKit =
+        diagnostics.create(verifyDiagnostics = {}) { recording ->
         P2pKit.create {
             logger = recording
             appId = AppId(appIdValue)

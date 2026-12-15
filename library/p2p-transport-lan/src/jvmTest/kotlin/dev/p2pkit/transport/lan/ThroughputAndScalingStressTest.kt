@@ -89,9 +89,13 @@ class ThroughputAndScalingStressTest {
             val bobPeer = withTimeout(30_000) {
                 alice.peers.first { it.any { p -> p.name == "StressBob" } }.first { it.name == "StressBob" }
             }
-            val outDef = async { alice.connect(bobPeer) }
-            val inSession = withTimeout(30_000) { bob.incomingSessions.first() }
-            val outSession = withTimeout(30_000) { outDef.await() }
+            val inReady = CompletableDeferred<Unit>()
+            val inDef = async {
+                bob.incomingSessions.onSubscription { inReady.complete(Unit) }.first()
+            }
+            inReady.await()
+            val outSession = withTimeout(30_000) { alice.connect(bobPeer) }
+            val inSession = withTimeout(30_000) { inDef.await() }
 
             // Measure 128 MiB of 64 KiB encrypted secure-v2 binary messages (2048 messages)
             run {
