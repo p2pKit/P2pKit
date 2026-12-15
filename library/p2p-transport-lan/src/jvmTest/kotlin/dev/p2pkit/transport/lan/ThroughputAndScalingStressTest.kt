@@ -1,10 +1,15 @@
 package dev.p2pkit.transport.lan
 
 import dev.p2pkit.core.AppId
+import dev.p2pkit.core.ConnectionState
 import dev.p2pkit.core.ExplicitSecurityRisk
 import dev.p2pkit.core.P2pKit
 import dev.p2pkit.core.P2pMessage
 import dev.p2pkit.core.P2pSession
+import dev.p2pkit.core.P2pSessionProfile
+import dev.p2pkit.core.PayloadBudget
+import dev.p2pkit.core.PeerAdmission
+import dev.p2pkit.core.PeerAdmissionController
 import dev.p2pkit.core.PeerAuthorizationPolicy
 import dev.p2pkit.core.PeerId
 import dev.p2pkit.core.SecurityMode
@@ -220,13 +225,30 @@ class ThroughputAndScalingStressTest {
             outFile.appendText(line + "\n")
             System.err.println(line)
         }
-        val tiers = listOf(64, 128, 256, 320)
+        val tiers = listOf(
+            "ordinary" to 64,
+            "ordinary_sat" to 72,
+            "profiled256" to 64,
+            "profiled256" to 128,
+            "profiled256" to 256,
+            "profiled256_sat" to 272
+        )
 
-        for (tier in tiers) {
+        for ((modeName, tier) in tiers) {
+            val isProfiled = modeName.startsWith("profiled256")
             val fdsBefore = openFdCount()
             val backend = JvmDeterministicDiscoveryTestBackend()
-            val appId = AppId("p2pkit-ramp-$tier-${System.currentTimeMillis()}")
-            val host = newKit(appId, "RampHost-$tier", backend)
+            val appId = AppId("p2pkit-ramp-$modeName-$tier-${System.currentTimeMillis()}")
+            val hostProfile = if (isProfiled) {
+                P2pSessionProfile(
+                    admission = PeerAdmissionController { PeerAdmission.Trusted },
+                    payloadBudget = PayloadBudget(64L * 1024L * 1024L),
+                    maxTrustedSessions = 256
+                )
+            } else {
+                null
+            }
+            val host = newKit(appId, "RampHost-$tier", backend, role = LanRole.Host, profile = hostProfile)
             val clients = mutableListOf<P2pKit>()
             val sessions = mutableListOf<P2pSession>()
             try {
@@ -243,8 +265,14 @@ class ThroughputAndScalingStressTest {
                                     }.complete(Unit)
                                 }
                                 .collect { msg ->
-                                    if (msg is P2pMessage.Text) {
-                                        runCatching { incoming.send(P2pMessage.Text("ack:${msg.value}")) }
+                                    when (msg) {
+                                        is P2pMessage.Text ->
+                                            runCatching { incoming.send(P2pMessage.Text("ack:${msg.value}")) }
+                                        is P2pMessage.Binary ->
+                                            runCatching {
+                                                val text = msg.bytes.decodeToString()
+                                                incoming.send(P2pMessage.Binary("ack:$text".encodeToByteArray()))
+                                            }
                                     }
                                 }
                         }
@@ -266,29 +294,64 @@ class ThroughputAndScalingStressTest {
                     val batchResults = coroutineScope {
                         (batchStart until batchEnd).map { idx ->
                             async(Dispatchers.Default) {
-                                val c = newKit(appId, "Client-$tier-$idx", backend, role = LanRole.DialOnly)
+                                val clientProfile = if (isProfiled) {
+                                    P2pSessionProfile(
+                                        admission = PeerAdmissionController { PeerAdmission.Trusted },
+                                        payloadBudget = PayloadBudget(4L * 1024L * 1024L),
+                                        maxTrustedSessions = 4
+                                    )
+                                } else {
+                                    null
+                                }
+                                val c = newKit(
+                                    appId,
+                                    "Client-$tier-$idx",
+                                    backend,
+                                    role = LanRole.DialOnly,
+                                    profile = clientProfile
+                                )
                                 synchronized(clients) { clients += c }
                                 val t0 = System.nanoTime()
                                 val res = runCatching {
-                                    withTimeout(20_000) {
+                                    withTimeout(10_000) {
                                         c.startDiscovery()
                                         val hostPeer = c.peers
                                             .first { list -> list.any { it.name == "RampHost-$tier" } }
                                             .first { it.name == "RampHost-$tier" }
                                         val s = c.connect(hostPeer)
-                                        hostSubscribed.computeIfAbsent(c.localPeerId) {
+                                        val admittedDef = hostSubscribed.computeIfAbsent(c.localPeerId) {
                                             CompletableDeferred()
-                                        }.await()
+                                        }
+                                        val closedWatcher = launch(Dispatchers.Default) {
+                                            val st = s.state.first {
+                                                it == ConnectionState.Closed || it == ConnectionState.Failed
+                                            }
+                                            admittedDef.completeExceptionally(
+                                                IllegalStateException("CapacityRejected:$st")
+                                            )
+                                        }
+                                        try {
+                                            admittedDef.await()
+                                        } finally {
+                                            closedWatcher.cancel()
+                                        }
                                         val ready = CompletableDeferred<Unit>()
                                         val replyDef = async {
                                             s.incoming.onSubscription { ready.complete(Unit) }.first()
                                         }
                                         try {
                                             ready.await()
-                                            s.send(P2pMessage.Text("ping-$idx"))
-                                            val reply = replyDef.await()
-                                            assertIs<P2pMessage.Text>(reply)
-                                            assertEquals("ack:ping-$idx", reply.value)
+                                            if (isProfiled) {
+                                                s.send(P2pMessage.Binary("ping-$idx".encodeToByteArray()))
+                                                val reply = replyDef.await()
+                                                assertIs<P2pMessage.Binary>(reply)
+                                                assertEquals("ack:ping-$idx", reply.bytes.decodeToString())
+                                            } else {
+                                                s.send(P2pMessage.Text("ping-$idx"))
+                                                val reply = replyDef.await()
+                                                assertIs<P2pMessage.Text>(reply)
+                                                assertEquals("ack:ping-$idx", reply.value)
+                                            }
                                         } finally {
                                             replyDef.cancel()
                                         }
@@ -306,7 +369,11 @@ class ThroughputAndScalingStressTest {
                             sessions += s
                         }.onFailure { err ->
                             failed += 1
-                            val key = err::class.simpleName ?: "Throwable"
+                            val key = if (err.message?.startsWith("CapacityRejected") == true) {
+                                "CapacityRejected"
+                            } else {
+                                err::class.simpleName ?: "Throwable"
+                            }
                             errors[key] = (errors[key] ?: 0) + 1
                         }
                     }
@@ -328,10 +395,17 @@ class ThroughputAndScalingStressTest {
                                         }
                                         try {
                                             ready.await()
-                                            s.send(P2pMessage.Text("wave-$idx"))
-                                            val reply = replyDef.await()
-                                            assertIs<P2pMessage.Text>(reply)
-                                            assertEquals("ack:wave-$idx", reply.value)
+                                            if (isProfiled) {
+                                                s.send(P2pMessage.Binary("wave-$idx".encodeToByteArray()))
+                                                val reply = replyDef.await()
+                                                assertIs<P2pMessage.Binary>(reply)
+                                                assertEquals("ack:wave-$idx", reply.bytes.decodeToString())
+                                            } else {
+                                                s.send(P2pMessage.Text("wave-$idx"))
+                                                val reply = replyDef.await()
+                                                assertIs<P2pMessage.Text>(reply)
+                                                assertEquals("ack:wave-$idx", reply.value)
+                                            }
                                         } finally {
                                             replyDef.cancel()
                                         }
@@ -368,12 +442,13 @@ class ThroughputAndScalingStressTest {
 
                 connectLatencies.sort()
                 waveLatencies.sort()
-                val fmt = "RAMP tier=%d ok=%d fail=%d wave_ok=%d elapsed_s=%.2f " +
+                val fmt = "RAMP mode=%s tier=%d ok=%d fail=%d wave_ok=%d elapsed_s=%.2f " +
                     "p50_ms=%.1f p95_ms=%.1f p99_ms=%.1f wave_p50_ms=%.1f wave_p95_ms=%.1f wave_p99_ms=%.1f " +
                     "threads_peak=%d fds_before=%d fds_peak=%d fds_after=%d host_sessions_after=%d " +
                     "heap_mib=%.1f rss_hwm_mib=%.1f gc_count=%d gc_ms=%d errors=%s"
                 emitLine(
                     fmt.format(
+                        modeName,
                         tier,
                         succeeded,
                         failed,
@@ -409,11 +484,13 @@ class ThroughputAndScalingStressTest {
         appId: AppId,
         name: String,
         backend: JvmTestDiscoveryBackend,
-        role: LanRole = LanRole.Host
+        role: LanRole = LanRole.Host,
+        profile: P2pSessionProfile? = null
     ): P2pKit =
         P2pKit.create {
             this.appId = appId
             deviceName = name
+            sessionProfile = profile
             jvmSecureIdentityStore(InMemoryTestJvmSecureIdentityStore())
             security {
                 mode = SecurityMode.AuthenticatedV2(PeerAuthorizationPolicy.AcceptAnyAuthenticatedSameApp)
