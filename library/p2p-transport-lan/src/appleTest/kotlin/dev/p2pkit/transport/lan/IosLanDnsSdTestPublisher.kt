@@ -163,7 +163,8 @@ internal class IosLanDnsSdTestPublisher(
         val snapshot = collectAppleInterfaceAddressSnapshot()
         check(snapshot.enumerationErrorCode == null) { "Could not enumerate the test loopback interface" }
         val indices = snapshot.candidates.filter {
-            it.interfaceName == "lo0" && it.ipVersion == 4 && it.addressBytes.size == 4 &&
+            (it.interfaceName == "lo0" || it.interfaceName == "lo") &&
+                it.ipVersion == 4 && it.addressBytes.size == 4 &&
                 (it.addressBytes[0].toInt() and 0xFF) == 127 &&
                 it.interfaceIsUp && it.interfaceIsRunning && it.interfaceIsLoopback && it.interfaceSupportsMulticast
         }.map { it.interfaceIndex }.distinct()
@@ -171,7 +172,14 @@ internal class IosLanDnsSdTestPublisher(
             0u, kDNSServiceInterfaceIndexLocalOnly, kDNSServiceInterfaceIndexP2P,
             kDNSServiceInterfaceIndexUnicast, kDNSServiceInterfaceIndexBLE, kDNSServiceInterfaceIndexInfra
         )
-        check(indices.size == 1 && indices.none { it in reserved }) { "Invalid test loopback interface" }
+        check(indices.size == 1 && indices.none { it in reserved }) {
+            val summary = snapshot.candidates.joinToString("; ") {
+                "${it.interfaceName}#${it.interfaceIndex}/v${it.ipVersion}" +
+                    "/up=${it.interfaceIsUp}/run=${it.interfaceIsRunning}" +
+                    "/lo=${it.interfaceIsLoopback}/mc=${it.interfaceSupportsMulticast}"
+            }
+            "Invalid test loopback interface: indices=$indices candidates=[$summary]"
+        }
         return indices.single()
     }
 

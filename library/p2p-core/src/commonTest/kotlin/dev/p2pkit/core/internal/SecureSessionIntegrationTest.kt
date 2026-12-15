@@ -544,6 +544,7 @@ class SecureSessionIntegrationTest {
                 assertEquals(FileTransferFailureKind.SOURCE_CHANGED, receiverError.kind)
                 assertEquals(FileTransferPhase.SOURCE_READ, receiverError.phase)
                 assertFalse(destination.committed)
+                withTimeout(5_000) { destination.aborted.await() }
                 assertEquals(0L, destination.buffer.size)
             }
         }
@@ -1206,6 +1207,7 @@ private class TestCommitDestination(
 ) : FileTransferDestination {
     val buffer = Buffer()
     var committed: Boolean = false
+    val aborted = CompletableDeferred<Unit>()
 
     override fun openSink(): RawSink = buffer
 
@@ -1216,6 +1218,7 @@ private class TestCommitDestination(
 
     override suspend fun abort(cause: P2pError.FileTransferFailed?) {
         buffer.clear()
+        aborted.complete(Unit)
     }
 }
 

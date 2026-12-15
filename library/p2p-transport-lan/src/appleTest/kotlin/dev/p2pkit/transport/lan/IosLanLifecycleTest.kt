@@ -277,6 +277,25 @@ class IosLanLifecycleTest {
             val charliePeer = bobSees.first { it.id == charlie.localPeerId }
             val alicePeerFromCharlie = charlieSees.first { it.id == alice.localPeerId }
 
+            val bobReady = CompletableDeferred<Unit>()
+            val charlieReady = CompletableDeferred<Unit>()
+            val aliceReady = CompletableDeferred<Unit>()
+            val inABDef = async {
+                bob.incomingSessions.onSubscription { bobReady.complete(Unit) }
+                    .first { it.peer.id == alice.localPeerId }
+            }
+            val inBCDef = async {
+                charlie.incomingSessions.onSubscription { charlieReady.complete(Unit) }
+                    .first { it.peer.id == bob.localPeerId }
+            }
+            val inCADef = async {
+                alice.incomingSessions.onSubscription { aliceReady.complete(Unit) }
+                    .first { it.peer.id == charlie.localPeerId }
+            }
+            bobReady.await()
+            charlieReady.await()
+            aliceReady.await()
+
             val sAB = async { alice.connect(bobPeer) }
             val sBC = async { bob.connect(charliePeer) }
             val sCA = async { charlie.connect(alicePeerFromCharlie) }
@@ -284,12 +303,44 @@ class IosLanLifecycleTest {
             val ab = lanTimeouts.withTimeout(Phase.HANDSHAKE_1, HANDSHAKE_TIMEOUT_MS) { sAB.await() }
             val bc = lanTimeouts.withTimeout(Phase.HANDSHAKE_2, HANDSHAKE_TIMEOUT_MS) { sBC.await() }
             val ca = lanTimeouts.withTimeout(Phase.HANDSHAKE_3, HANDSHAKE_TIMEOUT_MS) { sCA.await() }
+            val inAB = lanTimeouts.withTimeout(Phase.HANDSHAKE_INCOMING, HANDSHAKE_TIMEOUT_MS) { inABDef.await() }
+            val inBC = lanTimeouts.withTimeout(Phase.HANDSHAKE_INCOMING, HANDSHAKE_TIMEOUT_MS) { inBCDef.await() }
+            val inCA = lanTimeouts.withTimeout(Phase.HANDSHAKE_INCOMING, HANDSHAKE_TIMEOUT_MS) { inCADef.await() }
 
-            // Round-trip one message per session so we know the actual
-            // wire is working, not just session bookkeeping.
+            // Round-trip one message per session and confirm delivery before
+            // teardown so in-flight frames never race kit shutdown.
+            val msgABReady = CompletableDeferred<Unit>()
+            val msgBCReady = CompletableDeferred<Unit>()
+            val msgCAReady = CompletableDeferred<Unit>()
+            val recvAB = async {
+                inAB.incoming.onSubscription { msgABReady.complete(Unit) }.first()
+            }
+            val recvBC = async {
+                inBC.incoming.onSubscription { msgBCReady.complete(Unit) }.first()
+            }
+            val recvCA = async {
+                inCA.incoming.onSubscription { msgCAReady.complete(Unit) }.first()
+            }
+            msgABReady.await()
+            msgBCReady.await()
+            msgCAReady.await()
+
             ab.send(P2pMessage.Text("hi-AB"))
             bc.send(P2pMessage.Text("hi-BC"))
             ca.send(P2pMessage.Text("hi-CA"))
+
+            assertEquals(
+                P2pMessage.Text("hi-AB"),
+                lanTimeouts.withTimeout(Phase.MESSAGE_RECEIVE, HANDSHAKE_TIMEOUT_MS) { recvAB.await() }
+            )
+            assertEquals(
+                P2pMessage.Text("hi-BC"),
+                lanTimeouts.withTimeout(Phase.MESSAGE_RECEIVE, HANDSHAKE_TIMEOUT_MS) { recvBC.await() }
+            )
+            assertEquals(
+                P2pMessage.Text("hi-CA"),
+                lanTimeouts.withTimeout(Phase.MESSAGE_RECEIVE, HANDSHAKE_TIMEOUT_MS) { recvCA.await() }
+            )
         }
     }
 

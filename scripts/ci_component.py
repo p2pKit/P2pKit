@@ -21,7 +21,7 @@ COMPONENTS = {
     'jvm-linux': ('ubuntu-24.04', 60),
     'jvm-windows': ('windows-2025', 60),
     'android': ('ubuntu-24.04', 75),
-    'apple-arm64': ('macos-26', 150),
+    'apple-arm64': ('ubuntu-24.04', 75),
     'apple-x64': ('macos-15-intel', 120),
     'desktop-linux': ('ubuntu-24.04', 75),
     'desktop-windows': ('windows-2025', 75),
@@ -172,9 +172,10 @@ def commands(component):
                 [('rpc-windows-package-inspection', py + ['scripts/inspect-rpc-windows-package.py']),
                  ('rpc-windows-runtime-readback', py + ['scripts/check-rpc-windows-image-runtime.py'])]
                 if options else [])
-    if component in ('apple-arm64', 'apple-x64'):
-        return [('native-platform-tests', py + ['scripts/run-platform-tests.py',
-                 'ios-arm64' if component == 'apple-arm64' else 'ios-x64'])]
+    if component == 'apple-arm64':
+        return [('native-platform-tests', bash + ['scripts/run-darwinkit-apple-arm64.sh', 'ios-arm64'])]
+    if component == 'apple-x64':
+        return [('native-platform-tests', py + ['scripts/run-platform-tests.py', 'ios-x64'])]
     if component == 'macos-shared':
         return [('shared-platform-tests', py + ['scripts/run-platform-tests.py', 'macos-shared'])]
     if component == 'jmdns-diagnostic':
@@ -227,7 +228,7 @@ def record_tools(component):
     if component not in ('source', 'security'):
         probes.append(('gradle', str(ROOT / ('gradlew.bat' if os.name == 'nt' else 'gradlew')),
                        [*FLAGS, '--version'], r'(?m)^Gradle ([0-9A-Za-z.+-]+)$'))
-    if component in ('apple-arm64', 'apple-x64', 'desktop-macos', 'compatibility', 'consumers', 'macos-shared', *DIAGNOSTICS):
+    if component in ('apple-x64', 'desktop-macos', 'compatibility', 'consumers', 'macos-shared', *DIAGNOSTICS):
         probes.append(('xcode', shutil.which('xcodebuild'), ['-version'], r'(?m)^Xcode ([0-9.]+)$'))
     for name, executable, args, pattern in probes:
         if executable is None:

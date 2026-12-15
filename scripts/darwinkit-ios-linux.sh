@@ -1,0 +1,219 @@
+#!/usr/bin/env bash
+# Build and verify P2pKit iOS Kotlin/Native targets on ubuntu-24.04 via ios-linux/darwinkit.
+# Usage:
+#   bash scripts/darwinkit-ios-linux.sh <ios_simulator_arm64|ios_arm64|ios_x64> <darwinkit_src_dir> <patched_utils_jar>
+set -euo pipefail
+umask 077
+
+target="${1:?Usage: darwinkit-ios-linux.sh <target> <darwinkit_src_dir> <patched_utils_jar>}"
+darwinkit_src="${2:?Missing darwinkit source checkout path}"
+patched_utils_jar="${3:?Missing patched-utils.jar path}"
+
+kotlin_version="${KOTLIN_VERSION:-2.4.20}"
+ios_min="${IOS_MIN:-14.0}"
+xcode_app="${XCODE_APP:-/mnt/darwinkit/Xcode.app}"
+llvm_home="${LLVM_HOME:-/usr/lib/llvm-20}"
+run_abi="${DARWINKIT_RUN_ABI:-false}"
+run_x86sim="${DARWINKIT_RUN_X86SIM:-false}"
+x86sim_device="${X86SIM_DEVICE:-}"
+
+base="${darwinkit_src}/integrations/kotlin-linux-apple"
+test -d "$base"
+test -f "$patched_utils_jar"
+test -d "$xcode_app/Contents/Developer"
+
+case "$target" in
+  ios_arm64)
+    plat="iPhoneOS"
+    swift_plat="iphoneos"
+    suffix="IosArm64"
+    macho_platform="2"
+    macho_arch="arm64"
+    ;;
+  ios_simulator_arm64)
+    plat="iPhoneSimulator"
+    swift_plat="iphonesimulator"
+    suffix="IosSimulatorArm64"
+    macho_platform="7"
+    macho_arch="arm64"
+    ;;
+  ios_x64)
+    plat="iPhoneSimulator"
+    swift_plat="iphonesimulator"
+    suffix="IosX64"
+    macho_platform="7"
+    macho_arch="x86_64"
+    ;;
+  *)
+    echo "Unsupported target: $target" >&2
+    exit 2
+    ;;
+esac
+
+dev="$xcode_app/Contents/Developer"
+sdk="$(find "$dev/Platforms/$plat.platform/Developer/SDKs" -maxdepth 1 -name "${plat}[0-9]*.sdk" | sort -V | tail -1)"
+test -d "$sdk"
+
+work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/p2pkit-darwinkit-${target}.XXXXXX")"
+tc_root="$work/tc"
+mkdir -p "$tc_root" "$work/konan-data"
+cp "$patched_utils_jar" "$work/patched-utils.jar"
+
+bash "${darwinkit_src}/qualification/scripts/setup/xtool-linker.sh" "$tc_root/darwin-toolset"
+LD64_LLD="$tc_root/darwin-toolset/bin/ld64.lld" bash "$base/scripts/toolchain.sh" \
+  "$tc_root/apple" "$llvm_home" "$dev/Toolchains/XcodeDefault.xctoolchain/usr"
+
+# Workaround for darwinkit v1.1.1 ld wrapper: rewrite hardcoded macOS Xcode paths
+# emitted by third-party Swift-interop klibs (e.g. dev.whyoleg.cryptography) and
+# ensure ld64.lld searches staged SDK/toolchain Swift runtime library directories.
+cat > "$tc_root/apple/bin/ld" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+args=()
+for a in "\$@"; do
+  a="\${a//\/Applications\/Xcode.app/$xcode_app}"
+  args+=("\$a")
+done
+exec "$tc_root/darwin-toolset/bin/ld64.lld" "\${args[@]}" \
+  -L"$sdk/usr/lib/swift" \
+  -L"$tc_root/apple/lib/swift/$swift_plat"
+EOF
+chmod 755 "$tc_root/apple/bin/ld"
+
+export KOTLIN_VERSION="$kotlin_version"
+export XTOOL_KONAN_TARGET="$target"
+export XTOOL_WORK="$work"
+export SDKROOT="$sdk"
+export XTOOL_APPLE_SDKROOT="$sdk"
+export APPLE_TOOLCHAIN="$tc_root/apple"
+export LD64_LLD="$tc_root/darwin-toolset/bin/ld64.lld"
+export LLVM_HOME="$llvm_home"
+export KONAN_DATA_DIR="$work/konan-data"
+export IOS_MIN="$ios_min"
+
+echo "=== Preparing DarwinKit Kotlin/Native $kotlin_version overlay for $target (SDK $(basename "$sdk"), iOS min $ios_min) ==="
+bash "$base/scripts/prepare.sh"
+
+# Gradle tasks per target
+gradle_tasks=(
+  ":p2p-core:compileKotlin${suffix}"
+  ":p2p-transport-lan:compileKotlin${suffix}"
+  ":p2p-rpc:compileKotlin${suffix}"
+  ":p2p-sample-rpc:compileKotlin${suffix}"
+  ":p2p-transport-lan:linkReleaseFramework${suffix}"
+)
+
+if [[ "$target" == "ios_simulator_arm64" || "$target" == "ios_x64" ]]; then
+  gradle_tasks+=(
+    ":p2p-core:linkDebugTest${suffix}"
+    ":p2p-transport-lan:linkDebugTest${suffix}"
+    ":p2p-rpc:linkDebugTest${suffix}"
+    ":p2p-sample-rpc:linkDebugTest${suffix}"
+  )
+fi
+
+if [[ "$target" == "ios_simulator_arm64" ]]; then
+  gradle_tasks+=(":p2p-transport-lan:linkDebugFramework${suffix}")
+fi
+
+echo "=== Running Gradle via darwinkit native-tool for $target ==="
+# Note: darwinkit overlays kotlin-native-utils & kotlin-compiler-embeddable locally (verified
+# against release-maven.sha256 before patching in prepare.sh), so Gradle verification runs lenient
+# while still checking every unmodified upstream artifact.
+run_darwinkit_gradle() {
+  local tasks=("$@")
+  local gradle_cmd=(
+    env XTOOL_FIXTURE_CENTRAL_MIRROR=1
+    "$base/scripts/native-tool" gradle ./gradlew
+    --no-daemon
+    --console=plain
+    --max-workers=2
+    --no-parallel
+    --dependency-verification=lenient
+    -Dorg.gradle.jvmargs=-Xmx2g
+    -Pkotlin.native.disableCompilerDaemon=true
+    -Pkotlin.native.jvmArgs=-Xmx4g
+    -Pkotlin.disableSwiftPMImport=true
+    "${tasks[@]}"
+  )
+  local attempt
+  for attempt in 1 2 3; do
+    if "${gradle_cmd[@]}"; then
+      return 0
+    fi
+    if [[ "$attempt" -lt 3 ]]; then
+      echo "Gradle invocation failed (attempt $attempt/3); retrying after backoff..." >&2
+      sleep $((attempt * 15))
+    fi
+  done
+  return 1
+}
+
+run_darwinkit_gradle "${gradle_tasks[@]}"
+
+# Verify Mach-O headers & minimum OS 14.0 using llvm-readobj
+# (darwinkit v1.1.1 scripts/macho.py hardcodes minimum iOS 17.0 instead of honoring IOS_MIN=14.0).
+verify_macho_slice() {
+  local bin="$1"
+  local expected_arch="$2"
+  local expected_platform="$3"
+  local report="$work/$(basename "$bin").macho.txt"
+  "$llvm_home/bin/llvm-readobj" --file-headers --macho-version-min "$bin" | tee "$report"
+  if [[ "$expected_arch" == "arm64" ]]; then
+    grep -Eq 'Arch:[[:space:]]*aarch64' "$report"
+  else
+    grep -Eq 'Arch:[[:space:]]*x86_64' "$report"
+  fi
+  if [[ "$expected_platform" == "2" ]]; then
+    grep -Eqi 'Platform:[[:space:]]*(iOS|2)([[:space:]]|$)' "$report"
+  else
+    grep -Eqi 'Platform:[[:space:]]*(iOSSimulator|7)([[:space:]]|$)' "$report"
+  fi
+  grep -Eq "MinOS:[[:space:]]*${ios_min}|Version:[[:space:]]*${ios_min}" "$report"
+}
+
+camel_target="${suffix,}"
+fw_bin="library/p2p-transport-lan/build/bin/${camel_target}/releaseFramework/P2pKitShared.framework/P2pKitShared"
+test -s "$fw_bin"
+echo "=== Verifying Mach-O slice: $fw_bin (platform=$macho_platform arch=$macho_arch minOS=$ios_min) ==="
+verify_macho_slice "$fw_bin" "$macho_arch" "$macho_platform"
+
+if [[ "$target" == "ios_simulator_arm64" || "$target" == "ios_x64" ]]; then
+  for mod in library/p2p-core library/p2p-transport-lan library/p2p-rpc samples/p2p-sample-rpc; do
+    kexe="$mod/build/bin/${camel_target}/debugTest/test.kexe"
+    test -s "$kexe"
+    echo "=== Verifying test binary Mach-O: $kexe ==="
+    verify_macho_slice "$kexe" "$macho_arch" "$macho_platform"
+  done
+fi
+
+if [[ "$target" == "ios_simulator_arm64" && "$run_x86sim" == "true" ]]; then
+  : "${x86sim_device:?X86SIM_DEVICE is required when DARWINKIT_RUN_X86SIM=true}"
+  x86sim_failures=0
+  for mod in library/p2p-core library/p2p-transport-lan library/p2p-rpc samples/p2p-sample-rpc; do
+    kexe="$PWD/$mod/build/bin/${camel_target}/debugTest/test.kexe"
+    echo "=== Executing $kexe inside x86sim ($x86sim_device) ==="
+    if timeout 600 x86sim --phone "$x86sim_device" spawn --timeout 540 "$kexe"; then
+      echo "=== PASS: $mod ==="
+    else
+      rc=$?
+      echo "=== FAIL: $mod (exit=$rc) ===" >&2
+      x86sim_failures=$((x86sim_failures + 1))
+    fi
+  done
+  if [[ "$x86sim_failures" -ne 0 ]]; then
+    echo "FAIL: $x86sim_failures iOS test binary(ies) failed inside x86sim" >&2
+    exit 1
+  fi
+fi
+
+if [[ "$run_abi" == "true" ]]; then
+  # Note: darwinkit v1.1.1 unlocks one XTOOL_KONAN_TARGET per Gradle invocation.
+  # :p2p-core and :p2p-transport-lan pass checkKotlinAbi under single-target mode,
+  # whereas :p2p-rpc (which depends on cinterop module :p2p-transport-lan) sees only
+  # [iosSimulatorArm64] in single-target mode instead of all 3 iOS targets.
+  echo "=== Running Kotlin ABI checks (:p2p-core, :p2p-transport-lan) ==="
+  run_darwinkit_gradle ":p2p-core:checkKotlinAbi" ":p2p-transport-lan:checkKotlinAbi"
+fi
+
+echo "PASS: DarwinKit Linux iOS qualification succeeded for $target"
