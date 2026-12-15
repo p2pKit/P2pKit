@@ -248,13 +248,15 @@ class ThroughputAndScalingStressTest {
                 var failed = 0
                 val errors = mutableMapOf<String, Int>()
 
-                // Connect in bounded batches of 32 so loopback backlog does not drop SYN packets.
-                for (batchStart in 0 until tier step 32) {
-                    val batchEnd = minOf(tier, batchStart + 32)
+                // Connect in bounded batches of 4 from 127.0.0.1 to stay within
+                // JvmLanDataTransport's per-source pre-handshake admission limit (4/IP)
+                // while keeping all `tier` established sessions simultaneously active.
+                for (batchStart in 0 until tier step 4) {
+                    val batchEnd = minOf(tier, batchStart + 4)
                     val batchResults = coroutineScope {
                         (batchStart until batchEnd).map { idx ->
                             async(Dispatchers.Default) {
-                                val c = newKit(appId, "Client-$tier-$idx", backend)
+                                val c = newKit(appId, "Client-$tier-$idx", backend, role = LanRole.DialOnly)
                                 synchronized(clients) { clients += c }
                                 val t0 = System.nanoTime()
                                 val res = runCatching {
@@ -296,7 +298,44 @@ class ThroughputAndScalingStressTest {
                         }
                     }
                 }
+
+                // Simultaneous echo wave across every currently active session.
+                val waveLatencies = DoubleArray(sessions.size)
+                var waveOk = 0
+                if (sessions.isNotEmpty()) {
+                    val waveResults = coroutineScope {
+                        sessions.mapIndexed { idx, s ->
+                            async(Dispatchers.Default) {
+                                val t0 = System.nanoTime()
+                                val ok = runCatching {
+                                    withTimeout(15_000) {
+                                        val ready = CompletableDeferred<Unit>()
+                                        val replyDef = async {
+                                            s.incoming.onSubscription { ready.complete(Unit) }.first()
+                                        }
+                                        try {
+                                            ready.await()
+                                            s.send(P2pMessage.Text("wave-$idx"))
+                                            val reply = replyDef.await()
+                                            assertIs<P2pMessage.Text>(reply)
+                                            assertEquals("ack:wave-$idx", reply.value)
+                                        } finally {
+                                            replyDef.cancel()
+                                        }
+                                    }
+                                }.isSuccess
+                                Triple(idx, (System.nanoTime() - t0) / 1e6, ok)
+                            }
+                        }.awaitAll()
+                    }
+                    for ((idx, latMs, ok) in waveResults) {
+                        waveLatencies[idx] = latMs
+                        if (ok) waveOk += 1
+                    }
+                }
+
                 val totalSec = (System.nanoTime() - tierStart) / 1e9
+                val threadsPeak = ManagementFactory.getThreadMXBean().threadCount
                 val fdsPeak = openFdCount()
                 val heapPeak = usedHeapMiB()
                 val rssPeak = rssHwmMiB()
@@ -315,18 +354,25 @@ class ThroughputAndScalingStressTest {
                 val remainingHostSessions = host.sessions.value.size
 
                 connectLatencies.sort()
-                val fmt = "RAMP tier=%d ok=%d fail=%d elapsed_s=%.2f p50_ms=%.1f p95_ms=%.1f p99_ms=%.1f " +
-                    "fds_before=%d fds_peak=%d fds_after=%d host_sessions_after=%d " +
+                waveLatencies.sort()
+                val fmt = "RAMP tier=%d ok=%d fail=%d wave_ok=%d elapsed_s=%.2f " +
+                    "p50_ms=%.1f p95_ms=%.1f p99_ms=%.1f wave_p50_ms=%.1f wave_p95_ms=%.1f wave_p99_ms=%.1f " +
+                    "threads_peak=%d fds_before=%d fds_peak=%d fds_after=%d host_sessions_after=%d " +
                     "heap_mib=%.1f rss_hwm_mib=%.1f gc_count=%d gc_ms=%d errors=%s"
                 emitLine(
                     fmt.format(
                         tier,
                         succeeded,
                         failed,
+                        waveOk,
                         totalSec,
                         percentile(connectLatencies, 50.0),
                         percentile(connectLatencies, 95.0),
                         percentile(connectLatencies, 99.0),
+                        percentile(waveLatencies, 50.0),
+                        percentile(waveLatencies, 95.0),
+                        percentile(waveLatencies, 99.0),
+                        threadsPeak,
                         fdsBefore,
                         fdsPeak,
                         fdsAfter,
@@ -346,7 +392,12 @@ class ThroughputAndScalingStressTest {
         }
     }
 
-    private fun newKit(appId: AppId, name: String, backend: JvmTestDiscoveryBackend): P2pKit =
+    private fun newKit(
+        appId: AppId,
+        name: String,
+        backend: JvmTestDiscoveryBackend,
+        role: LanRole = LanRole.Host
+    ): P2pKit =
         P2pKit.create {
             this.appId = appId
             deviceName = name
@@ -359,7 +410,7 @@ class ThroughputAndScalingStressTest {
                 timeoutMillis = 120_000
             }
             transports {
-                register(JvmDeterministicLanTestFactory(backend))
+                register(JvmDeterministicLanTestFactory(backend, role = role))
             }
         }
 
