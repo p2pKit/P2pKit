@@ -47,6 +47,7 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 JSON_LIMIT = 4 * 1024**2
 ARTIFACT_LIMIT = 1024**3
 RETENTION = 14 * 86400
+RETENTION_CLOCK_SLACK = 60
 
 
 class AdmissionError(ValueError):
@@ -114,7 +115,8 @@ def artifact_identity(item, run_id, source, branch, now=None):
     need(run.get("id") == run_id and run.get("head_sha") == source and run.get("head_branch") == branch,
          "Artifact source/run/branch differs")
     created, expires = timestamp(item.get("created_at")), timestamp(item.get("expires_at"))
-    need(created <= now < expires <= created + RETENTION, "Original artifact retention expired/changed")
+    need(created <= now + RETENTION_CLOCK_SLACK and now < expires <= created + RETENTION + RETENTION_CLOCK_SLACK,
+         "Original artifact retention expired/changed")
     integer(item.get("id"))
     return {key: item[key] for key in ("id", "name", "size_in_bytes", "digest", "created_at", "expires_at")}
 

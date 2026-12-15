@@ -195,11 +195,16 @@ class QualificationTests(unittest.TestCase):
         selection = self.f.selection()
         for change in ({"expired": True}, {"digest": "sha256:" + "f" * 64},
                        {"created_at": "2026-09-15T10:25:00Z"}, {"expires_at": "2026-09-19T10:15:00Z"},
+                       {"expires_at": "2026-09-15T10:16:01Z"},
                        {"workflow_run": {"id": 301, "head_sha": SOURCE, "head_branch": "main"}}):
             old = dict(artifact); artifact.update(change)
             with self.subTest(change=change), self.assertRaises(Q.AdmissionError):
                 Q.aggregate(self.api, selection)
             artifact.clear(); artifact.update(old)
+        # Allow minor GitHub Artifact API finalizer jitter (e.g. +2s between created_at and expires_at).
+        old = dict(artifact); artifact.update({"expires_at": "2026-09-15T10:15:02Z"})
+        self.assertEqual(len(Q.aggregate(self.api, selection)["components"]), 14)
+        artifact.clear(); artifact.update(old)
         manifests = copy.deepcopy(self.f.manifests)
         manifests["apple-x64"]["host"]["arch"] = "arm64"
         with self.assertRaises(Q.AdmissionError):
