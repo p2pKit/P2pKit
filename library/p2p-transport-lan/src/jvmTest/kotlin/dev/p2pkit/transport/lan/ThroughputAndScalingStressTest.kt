@@ -248,11 +248,11 @@ class ThroughputAndScalingStressTest {
                 var failed = 0
                 val errors = mutableMapOf<String, Int>()
 
-                // Connect in bounded batches of 4 from 127.0.0.1 to stay within
-                // JvmLanDataTransport's per-source pre-handshake admission limit (4/IP)
+                // Connect in bounded batches of 2 from 127.0.0.1 to stay within
+                // PerSourceAdmissionLimiter (MAX_PRE_HANDSHAKE_CONNECTIONS_PER_SOURCE = 2/IP)
                 // while keeping all `tier` established sessions simultaneously active.
-                for (batchStart in 0 until tier step 4) {
-                    val batchEnd = minOf(tier, batchStart + 4)
+                for (batchStart in 0 until tier step 2) {
+                    val batchEnd = minOf(tier, batchStart + 2)
                     val batchResults = coroutineScope {
                         (batchStart until batchEnd).map { idx ->
                             async(Dispatchers.Default) {
