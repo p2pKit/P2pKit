@@ -501,7 +501,7 @@ int main(int argc, const char **argv) {
                 const char *original = getenv("P2PKIT_CI_COMMAND_DEADLINE_NS");
                 modularDeadline = config[@"environment"][@"P2PKIT_CI_COMMAND_DEADLINE_NS"];
                 NSString *job = config[@"environment"][@"GITHUB_JOB"];
-                double maximum = [job isEqualToString:@"publish-release"] ? 9000 :
+                double maximum = [job isEqualToString:@"publish-release"] ? 14400 :
                     [job isEqualToString:@"verify-recovery"] ? 5400 : 0;
                 if (![modularDeadline isKindOfClass:NSString.class] || !original ||
                     ![modularDeadline isEqualToString:[NSString stringWithUTF8String:original]] ||

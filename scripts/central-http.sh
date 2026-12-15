@@ -18,7 +18,7 @@ if os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('GITHUB_JOB') =
     raise SystemExit('publisher requires original-job HTTP deadline')
 if job_deadline is not None:
     bound = float(job_deadline)
-    if not math.isfinite(bound) or bound <= 0 or bound > now + 150 * 60:
+    if not math.isfinite(bound) or bound <= 0 or bound > now + 240 * 60:
         raise SystemExit('invalid publisher HTTP deadline')
     deadline = min(deadline, bound)
 print(deadline)
