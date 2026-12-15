@@ -54,6 +54,7 @@ import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.serializer
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
@@ -85,7 +86,8 @@ class RpcThroughputAndScalingStressTest {
 
         val hub = NioLoopbackHub()
         try {
-            // 1. High-rate sequential RPC burst: 5,000 authenticated calls over live loopback TCP
+            // 1. Single-client sequential RPC burst up to the exact recordsPerClient=1024 retention cap,
+            //    followed by deterministic Overloaded rejection on call #1025.
             run {
                 val hostStore = StressTrustStore(app, RpcTrustPurpose.HostClients)
                 val hostPeer = TcpPeer(LanRole.Host, hub)
@@ -111,7 +113,7 @@ class RpcThroughputAndScalingStressTest {
                     host.reloadTrustFromStore()
                     withTimeout(20_000) { client.connect(target) }
 
-                    val totalCalls = 5_000
+                    val totalCalls = RpcLimits.host256().recordsPerClient
                     val latencies = DoubleArray(totalCalls)
                     val gcBefore = gcSnapshot()
                     val tStart = System.nanoTime()
@@ -123,12 +125,18 @@ class RpcThroughputAndScalingStressTest {
                     }
                     val totalSec = (System.nanoTime() - tStart) / 1e9
                     val gcDelta = gcSnapshot() - gcBefore
+                    // Call #(recordsPerClient + 1) within the retention window must be rejected Overloaded.
+                    val overflow = assertFailsWith<RpcFailure> {
+                        withTimeout(10_000) { client.call(echoProc, "req-overflow") }
+                    }
+                    assertEquals(RpcFailureKind.Overloaded, overflow.kind)
                     latencies.sort()
-                    val fmt = "RPC_BURST calls=%d req_per_s=%.1f elapsed_s=%.3f " +
+                    val fmt = "RPC_SINGLE_BURST calls=%d overflow=%s req_per_s=%.1f elapsed_s=%.3f " +
                         "p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f gc_count=%d gc_ms=%d heap_mib=%.1f rss_mib=%.1f"
                     emitLine(
                         fmt.format(
                             totalCalls,
+                            overflow.kind.name,
                             totalCalls / totalSec,
                             totalSec,
                             percentile(latencies, 50.0),
@@ -146,7 +154,84 @@ class RpcThroughputAndScalingStressTest {
                 }
             }
 
-            // 2. Concurrent RPC client scaling ramp on host256(): 64 -> 128 -> 256
+            // 2. Multi-client aggregate RPC throughput burst: 16 clients x 250 calls = 4,000 authenticated calls
+            run {
+                val clientCount = 16
+                val callsPerClient = 250
+                val totalCalls = clientCount * callsPerClient
+                val hostStore = StressTrustStore(app, RpcTrustPurpose.HostClients)
+                val hostPeer = TcpPeer(LanRole.Host, hub)
+                val host = RpcHost.create(hostPeer.platform, this) {
+                    appId = app
+                    lan = this@RpcThroughputAndScalingStressTest.lan
+                    trustStore = hostStore
+                    advertise = false
+                    limits = RpcLimits.host256()
+                    register(echoProc, authorize = { true }) { _, req -> RpcReply.Success(req) }
+                }
+                val clients = mutableListOf<RpcClient>()
+                try {
+                    host.start()
+                    val target = RpcSelectedHost(host.fingerprint, host.endpoint())
+                    repeat(clientCount) {
+                        val peer = TcpPeer(LanRole.DialOnly, hub)
+                        clients += RpcClient.create(peer.platform, this) {
+                            appId = app
+                            lan = this@RpcThroughputAndScalingStressTest.lan
+                            transportReconnect = false
+                            trustStore = StressTrustStore(app, RpcTrustPurpose.SelectedHosts, setOf(target.fingerprint))
+                        }
+                    }
+                    hostStore.commit(clients.map { it.fingerprint }.toSet())
+                    host.reloadTrustFromStore()
+                    coroutineScope {
+                        clients.map { c -> async(Dispatchers.Default) { withTimeout(20_000) { c.connect(target) } } }
+                            .awaitAll()
+                    }
+                    val latencies = DoubleArray(totalCalls)
+                    val gcBefore = gcSnapshot()
+                    val tStart = System.nanoTime()
+                    coroutineScope {
+                        clients.mapIndexed { ci, client ->
+                            async(Dispatchers.Default) {
+                                val base = ci * callsPerClient
+                                for (j in 0 until callsPerClient) {
+                                    val t0 = System.nanoTime()
+                                    val payload = "m-$ci-$j"
+                                    val reply = withTimeout(10_000) { client.call(echoProc, payload) }
+                                    latencies[base + j] = (System.nanoTime() - t0) / 1e6
+                                    assertEquals(RpcReply.Success(payload), reply)
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    val totalSec = (System.nanoTime() - tStart) / 1e9
+                    val gcDelta = gcSnapshot() - gcBefore
+                    latencies.sort()
+                    val fmt = "RPC_MULTI_BURST clients=%d calls=%d req_per_s=%.1f elapsed_s=%.3f " +
+                        "p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f gc_count=%d gc_ms=%d heap_mib=%.1f rss_mib=%.1f"
+                    emitLine(
+                        fmt.format(
+                            clientCount,
+                            totalCalls,
+                            totalCalls / totalSec,
+                            totalSec,
+                            percentile(latencies, 50.0),
+                            percentile(latencies, 95.0),
+                            percentile(latencies, 99.0),
+                            gcDelta.first,
+                            gcDelta.second,
+                            usedHeapMiB(),
+                            rssMiB(),
+                        )
+                    )
+                } finally {
+                    clients.forEach { runCatching { it.close() } }
+                    runCatching { host.close() }
+                }
+            }
+
+            // 3. Concurrent RPC client scaling ramp on host256(): 64 -> 128 -> 256
             //    with simultaneous wave of N concurrent RPC calls across all N connected clients.
             for (tier in listOf(64, 128, 256)) {
                 delay(200)
