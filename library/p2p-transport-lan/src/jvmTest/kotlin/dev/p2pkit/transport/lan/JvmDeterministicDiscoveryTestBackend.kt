@@ -65,7 +65,8 @@ internal class JvmDeterministicDiscoveryTestBackend(
 
 /** Real JVM LAN data transport plus deterministic test-only discovery. */
 internal class JvmDeterministicLanTestFactory(
-    private val discoveryBackend: JvmTestDiscoveryBackend
+    private val discoveryBackend: JvmTestDiscoveryBackend,
+    private val role: LanRole = LanRole.Host
 ) : TransportFactory {
     override val descriptor: TransportDescriptor =
         TransportDescriptor.dataAndDiscovery(TransportKind.LAN)
@@ -80,7 +81,7 @@ internal class JvmDeterministicLanTestFactory(
             fingerprint = context.localFingerprint
         )
         return TransportPair(
-            data = JvmLanDataTransport(registration),
+            data = JvmLanDataTransport(registration, role = role),
             discovery = JvmLanDiscoveryTransport(registration, discoveryBackend)
         )
     }
