@@ -21,7 +21,8 @@ Published on Maven Central from immutable tag `v0.8.0-rc15` (source
 `830107806988c6b2602176935ce284ee9e662422`, deployment
 `3fac1ebb-b8eb-4f59-bb40-6280b41d1f62`) with all 726 published files (242
 payload/signature files and 484 checksums across 21 coordinates) verified byte
-for byte against the retained signed bundle (`16826857537`). See the
+for byte against the retained signed bundle (`16826857537`) and isolated live
+consumer builds passing (`49506176006`, artifact `16863900738`). See the
 [release record](docs/releases/0.8.0-rc15.md).
 
 ## 0.8.0-rc14 — development release candidate

@@ -363,7 +363,9 @@ bundle (`16826857537`) and 88-component SBOM, and uploaded deployment
 after upload), so post-publication verification was completed directly against
 the live Maven Central repository: all 242 payload and `.asc` files and all
 484 checksum files matched the retained signed bundle byte for byte (726/726,
-0 mismatches). Frozen application delivery awaits separate owner evidence
+0 mismatches), and isolated external consumer verification passed against live
+Maven Central ([published-consumers-diagnostic 49506176006](https://github.com/p2pKit/P2pKit/actions/runs/49506176006),
+artifact `16863900738`). Frozen application delivery awaits separate owner evidence
 review. The installed phone-test apps and results remain bound to their own
 lab source.
 
