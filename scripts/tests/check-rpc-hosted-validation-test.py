@@ -141,7 +141,7 @@ def check_desktop_dispatch(source):
     require(inputs == {'component': {'type': 'choice', 'default': 'all',
             'options': ['all', 'desktop-linux', 'desktop-windows', 'desktop-macos']}},
             'Desktop selector must retain all three maintained components')
-    require(document['permissions'] == {'contents': 'read', 'actions': 'read'},
+    require(document['permissions'] == {'contents': 'read', 'actions': 'read', 'packages': 'read'},
             'Desktop dispatch cannot acquire write credentials')
     jobs = document['jobs']
     require(set(jobs) == {'plan', 'component'}, 'Desktop dispatch cannot add a qualification or inline native job')
