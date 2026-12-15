@@ -2,7 +2,6 @@ package dev.p2pkit.transport.lan
 
 import dev.p2pkit.core.AppId
 import dev.p2pkit.core.ConnectionState
-import dev.p2pkit.core.ExplicitSecurityRisk
 import dev.p2pkit.core.P2pKit
 import dev.p2pkit.core.P2pMessage
 import dev.p2pkit.core.PeerAuthorizationPolicy
@@ -40,7 +39,6 @@ import kotlin.test.assertTrue
  * implemented zero-dependency Python `secure-v2` reference peer
  * (`scripts/independent_secure_v2_peer.py`, Issue #550).
  */
-@OptIn(ExplicitSecurityRisk::class)
 class IndependentSecureV2PeerInteropTest {
 
     private val appIdValue = "p2pkit-interop-550-${System.currentTimeMillis()}"
@@ -189,14 +187,27 @@ class IndependentSecureV2PeerInteropTest {
         assertEquals(pythonPeerId, session.peer.id)
         assertEquals(pythonFp, session.peerIdentity.fingerprint)
 
-        val received = assertIs<P2pMessage.Text>(withTimeout(TIMEOUT_MS) { session.incoming.first() })
+        // Subscribe to the hot incoming flow before signaling readiness so the peer's
+        // first message cannot race ahead of collector registration.
+        val incomingReady = CompletableDeferred<Unit>()
+        val incomingMsgDeferred = async {
+            session.incoming.onSubscription { incomingReady.complete(Unit) }.first()
+        }
+        incomingReady.await()
+        session.send(P2pMessage.Text("ready-from-kotlin-responder"))
+
+        val received = assertIs<P2pMessage.Text>(withTimeout(TIMEOUT_MS) { incomingMsgDeferred.await() })
         assertEquals("hello-from-independent-python", received.value)
         assertEquals("initiator", received.metadata["role"])
+        assertEquals("1", received.metadata["a"])
 
         session.send(P2pMessage.Text("reply-from-kotlin-responder"))
         val dialResult = dialProc.awaitResult()
         assertEquals(0, dialProc.exitCode)
-        assertEquals("reply-from-kotlin-responder", dialResult["receivedTexts"])
+        assertEquals(
+            "ready-from-kotlin-responder,reply-from-kotlin-responder",
+            dialResult["receivedTexts"]
+        )
     }
 
     @Test
@@ -216,7 +227,8 @@ class IndependentSecureV2PeerInteropTest {
             name = "StrictKotlinResponder",
             appId = appIdValue,
             policy = PeerAuthorizationPolicy.PinnedOnly(setOf(allowedFp)),
-            discoveryBackend = listenerBackend
+            discoveryBackend = listenerBackend,
+            verifyDiagnostics = {}
         )
         responderKit.startAdvertising()
         val port = withTimeout(TIMEOUT_MS) { advertisedPort.await() }
@@ -270,7 +282,8 @@ class IndependentSecureV2PeerInteropTest {
                 name = "NegativeCheck-$scenario",
                 appId = appIdValue,
                 policy = PeerAuthorizationPolicy.PinnedOnly(setOf(pythonFp)),
-                discoveryBackend = discoveryBackend
+                discoveryBackend = discoveryBackend,
+                verifyDiagnostics = {}
             )
             kit.startDiscovery()
             advertisePythonPeer(
@@ -310,7 +323,8 @@ class IndependentSecureV2PeerInteropTest {
                 name = "PostHandshake-$scenario",
                 appId = appIdValue,
                 policy = PeerAuthorizationPolicy.PinnedOnly(setOf(pythonFp)),
-                discoveryBackend = discoveryBackend
+                discoveryBackend = discoveryBackend,
+                verifyDiagnostics = {}
             )
             kit.startDiscovery()
             advertisePythonPeer(
@@ -326,10 +340,10 @@ class IndependentSecureV2PeerInteropTest {
             }
             val session = withTimeout(TIMEOUT_MS) { kit.connect(discovered, pythonFp) }
             val terminalState = withTimeout(TIMEOUT_MS) {
-                session.state.first { it is ConnectionState.Failed || it is ConnectionState.Closed }
+                session.state.first { it == ConnectionState.Failed || it == ConnectionState.Closed }
             }
             assertTrue(
-                terminalState is ConnectionState.Failed || terminalState is ConnectionState.Closed,
+                terminalState == ConnectionState.Failed || terminalState == ConnectionState.Closed,
                 "Scenario '$scenario' must terminate the session"
             )
             peerProc.awaitResult()
@@ -341,8 +355,9 @@ class IndependentSecureV2PeerInteropTest {
         name: String,
         appId: String,
         policy: PeerAuthorizationPolicy,
-        discoveryBackend: JvmTestDiscoveryBackend
-    ): P2pKit = diagnostics.create { recording ->
+        discoveryBackend: JvmTestDiscoveryBackend,
+        verifyDiagnostics: (KitTestDiagnostics.Recording) -> Unit = { it.assertQuiet() }
+    ): P2pKit = diagnostics.create(verifyDiagnostics = verifyDiagnostics) { recording ->
         P2pKit.create {
             logger = recording
             this.appId = AppId(appId)

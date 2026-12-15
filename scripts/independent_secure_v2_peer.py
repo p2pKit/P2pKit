@@ -865,6 +865,11 @@ def run_session_scenario(
 
     if scenario == "wrong-envelope-sender":
         send_app_msg(True, b"forged", sender_override=remote_identity["peerId"])
+        try:
+            conn.sock.settimeout(5.0)
+            conn.recv_frame()
+        except Exception:
+            pass
         return {"scenario": scenario, "sent": True}
 
     if scenario == "replayed-transport-record":
@@ -872,12 +877,17 @@ def run_session_scenario(
         assert conn.last_raw_record is not None
         # Replay the exact ciphertext bytes from the previous record (wrong nonce!).
         conn.sock.sendall(conn.last_raw_record)
+        try:
+            conn.sock.settimeout(5.0)
+            conn.recv_frame()
+        except Exception:
+            pass
         return {"scenario": scenario, "sent": True}
 
     if scenario == "initiator-roundtrip":
-        send_app_msg(True, b"hello-from-independent-python", {"role": "initiator", "a": "1"})
         received_texts: List[str] = []
-        while len(received_texts) < 1:
+        sent_greeting = False
+        while len(received_texts) < 2:
             _, pt, fl, mid, _, _, pl = conn.recv_frame()
             if pt == PT_PING:
                 conn.send_frame(PT_PONG, FLAG_LAST_CHUNK, os.urandom(16), 0, 1, b"")
@@ -885,6 +895,13 @@ def run_session_scenario(
                 env = decode_app_envelope(pl, mid)
                 if env["isText"]:
                     received_texts.append(bytes(env["content"]).decode("utf-8"))
+                    if not sent_greeting:
+                        send_app_msg(
+                            True,
+                            b"hello-from-independent-python",
+                            {"role": "initiator", "a": "1"},
+                        )
+                        sent_greeting = True
             elif pt == PT_CLOSE:
                 break
         conn.send_frame(PT_CLOSE, FLAG_LAST_CHUNK, os.urandom(16), 0, 1, b"")

@@ -232,33 +232,38 @@ final class ContentViewPresentationUITests: XCTestCase {
         // a fresh hosted keyboard. Send each original character exactly once;
         // no paste, value injection, deletion, retry, or repaired port token.
         // Each typeText call synchronizes with the app before the next input.
-        let waitResult = KeyboardReadiness.waitForInput(
-            timeout: 5.0,
-            now: { ProcessInfo.processInfo.systemUptime },
-            sleep: { interval in
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: interval))
+        var lastObservation: KeyboardInputObservation?
+        var lastElapsed: Double?
+        var evaluations = 0
+        let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                evaluations += 1
+                let started = ProcessInfo.processInfo.systemUptime
+                // Positive input readiness needs the first original character's
+                // key, not an inventory of every key. Resolve that named query
+                // afresh for each probe; retain geometry and actual hit tests.
+                // One candidate is not a native-query latency/atomicity guarantee.
+                let key = app.keyboards.keys.matching(identifier: firstKeyIdentifier).firstMatch
+                lastObservation = KeyboardReadiness.observeInput(
+                    [key],
+                    exists: { $0.exists }, frame: { $0.frame }, isHittable: { $0.isHittable }
+                )
+                lastElapsed = ProcessInfo.processInfo.systemUptime - started
+                return lastObservation?.state == .hittable
             },
-            resolveKey: {
-                app.keyboards.keys.matching(identifier: firstKeyIdentifier).firstMatch
-            },
-            waitForExistence: { key, remaining in
-                key.waitForExistence(timeout: remaining)
-            },
-            exists: { $0.exists },
-            frame: { $0.frame },
-            isHittable: { $0.isHittable }
+            object: nil
         )
-        if !waitResult.completed {
+        let readinessResult = XCTWaiter.wait(for: [ready], timeout: 5)
+        if readinessResult != .completed {
             // Preserve the original cached failure before a separate diagnostic
             // snapshot. Neither observation changes readiness or repeats input.
-            let elapsed = waitResult.lastElapsedSeconds
-                .flatMap { $0.isFinite && $0 >= 0 ? String($0) : nil } ?? "UNAVAILABLE"
-            print("KEYBOARD_INPUT_READINESS_FAILURE waiter=2 " +
-                "evaluations=\(waitResult.evaluations) lastElapsedSeconds=\(elapsed) " +
-                (waitResult.lastObservation?.diagnostic ?? "state=NOT_OBSERVED"))
+            let elapsed = lastElapsed.flatMap { $0.isFinite && $0 >= 0 ? String($0) : nil } ?? "UNAVAILABLE"
+            print("KEYBOARD_INPUT_READINESS_FAILURE waiter=\(readinessResult.rawValue) " +
+                "evaluations=\(evaluations) lastElapsedSeconds=\(elapsed) " +
+                (lastObservation?.diagnostic ?? "state=NOT_OBSERVED"))
             recordKeyboardInputFailureSnapshot(in: app)
         }
-        XCTAssertTrue(waitResult.completed, "First requested keyboard key must become hittable within 5 seconds")
+        XCTAssertEqual(readinessResult, .completed)
         for character in text {
             field.typeText(String(character))
         }
