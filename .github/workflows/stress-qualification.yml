@@ -27,6 +27,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Configure optional verified dependency cache
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          gradle-home-cache-excludes: |
+            caches/build-cache-1
+            caches/*/kotlin-dsl
+            caches/*/scripts
+            caches/*/groovy-dsl
       - name: Run hostile-wire, data-plane throughput, and concurrency ceiling stress suite
         run: |
           set -euo pipefail

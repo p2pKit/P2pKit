@@ -154,16 +154,12 @@ class ThroughputAndScalingStressTest {
                         repeat(sizeMiB) { out.write(block) }
                     }
 
-                    val offerReady = CompletableDeferred<Unit>()
-                    val offerDef = async {
-                        inSession.incomingFiles.onSubscription { offerReady.complete(Unit) }.first()
-                    }
-                    offerReady.await()
-
                     val gcBefore = gcSnapshot()
                     val t0 = System.nanoTime()
                     val tx = outSession.sendFile(srcFile)
-                    val offer = withTimeout(60_000) { offerDef.await() }
+                    val offer = withTimeout(60_000) {
+                        inSession.pendingFileOffers.first { it.isNotEmpty() }.first()
+                    }
                     val rx = offer.accept(durableFileDestination(dstFile))
                     val txFinal = withTimeout(300_000) {
                         tx.state.first { it is FileTransferState.Completed || it is FileTransferState.Failed }

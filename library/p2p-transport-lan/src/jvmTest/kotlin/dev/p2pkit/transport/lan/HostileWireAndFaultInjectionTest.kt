@@ -23,11 +23,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -90,14 +88,10 @@ class HostileWireAndFaultInjectionTest {
         val srcFile = File(srcDir, "payload.bin").apply { writeBytes(ByteArray(128 * 1024) { it.toByte() }) }
         val dstFile = File(dstDir, "received.bin")
 
-        val offerReady = CompletableDeferred<Unit>()
-        val offerDeferred = async {
-            inSession.incomingFiles.onSubscription { offerReady.complete(Unit) }.first()
-        }
-        offerReady.await()
-
         val senderTransfer = outSession.sendFile(srcFile)
-        val offer = withTimeout(TIMEOUT_MS) { offerDeferred.await() }
+        val offer = withTimeout(TIMEOUT_MS) {
+            inSession.pendingFileOffers.first { it.isNotEmpty() }.first()
+        }
         val receiverTransfer = offer.accept(
             durableFileDestination(dstFile, minimumFreeSpaceBytes = Long.MAX_VALUE)
         )
@@ -145,14 +139,10 @@ class HostileWireAndFaultInjectionTest {
         }
         val dstFile = File(dstDir, "partial-must-not-exist.bin")
 
-        val offerReady = CompletableDeferred<Unit>()
-        val offerDeferred = async {
-            inSession.incomingFiles.onSubscription { offerReady.complete(Unit) }.first()
-        }
-        offerReady.await()
-
         val senderTransfer = outSession.sendFile(srcFile)
-        val offer = withTimeout(TIMEOUT_MS) { offerDeferred.await() }
+        val offer = withTimeout(TIMEOUT_MS) {
+            inSession.pendingFileOffers.first { it.isNotEmpty() }.first()
+        }
         val receiverTransfer = offer.accept(durableFileDestination(dstFile))
 
         // Kill the sender session abruptly once bytes start flowing (or immediately after accept).
