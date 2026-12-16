@@ -567,7 +567,7 @@ class HandoffControls(unittest.TestCase):
 
     def test_workflow_is_explicit_native_unsigned_private_and_independent_of_full_matrix(self):
         source = (ROOT / '.github/workflows/rpc-ios-handoff.yml').read_text()
-        for expected in ('[rpc-ios-handoff]', 'runs-on: macos-26', '/Applications/Xcode_26.5.app/Contents/Developer',
+        for expected in ('[rpc-ios-handoff]', 'runs-on: ubuntu-24.04', '/Applications/Xcode_26.5.app/Contents/Developer',
                          'cancel-in-progress: false', 'persist-credentials: false', 'fetch-tags: false', '--unshallow',
                          'with-darwin-audit-session.py', '--owner-authorized-phone-handoff', "steps.collect.outcome == 'success'",
                          '/public/p2pkit-rpc-iphone-unsigned.app.zip', 'retention-days: 7'):

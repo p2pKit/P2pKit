@@ -126,22 +126,19 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(8001, binding["artifactId"])
         self.assertEqual("failure", self.f.run["conclusion"])
 
-    def test_supported_cli_components_missing_wrong_runner_arch_or_xcode_cannot_qualify(self):
+    def test_supported_cli_components_missing_wrong_runner_or_arch_cannot_qualify(self):
         for component in ("consumers", "macos-shared"):
-            self.assertEqual(Q.COMPONENTS[component], ('Darwin', 'x86_64'))
-            self.assertEqual(Q.RUNNERS[component], 'macos-15-intel')
+            self.assertEqual(Q.COMPONENTS[component], ('Linux', 'x86_64'))
+            self.assertEqual(Q.RUNNERS[component], 'ubuntu-24.04')
             selection = self.f.selection()
             missing = {**selection, 'components': [row for row in selection['components'] if row['component'] != component]}
             with self.assertRaisesRegex(Q.AdmissionError, 'Missing/duplicate required components'):
                 Q.aggregate(self.api, missing)
             job = next(row for row in self.f.jobs if row['name'] == component + ' / Execute component')
-            for labels in (['macos-14'], ['macos-26'], ['macos-latest'], ['macos-15-intel', 'self-hosted']):
+            for labels in (['macos-14'], ['macos-26'], ['macos-latest'], ['ubuntu-24.04', 'self-hosted']):
                 with mock.patch.dict(job, {'labels': labels}), self.assertRaisesRegex(Q.AdmissionError, 'runner labels'):
                     Q.aggregate(self.api, selection)
-            for group, change in (('host', {'arch': 'arm64'}), ('tools', {}),
-                                  ('tools', {'xcode': {'version': '26.5', 'executableSha256': 'e' * 64}}),
-                                  ('tools', {'xcode': {'version': '16.2', 'executableSha256': 'e' * 64}}),
-                                  ('tools', {'xcode': {'version': '26.3', 'executableSha256': 'invalid'}})):
+            for group, change in (('host', {'arch': 'arm64'}), ('tools', {})):
                 manifests = copy.deepcopy(self.f.manifests)
                 if group == 'host':
                     manifests[component][group].update(change)

@@ -230,11 +230,9 @@ class Controls(unittest.TestCase):
 
     def test_workflow_selects_maintained_arm_setup_only_for_transfer(self):
         workflow = (ROOT / '.github/workflows/apple-issue-validation.yml').read_text()
-        self.assertIn("runs-on: ${{ inputs.operation == 'swift-jvm-transfer' && 'macos-26' || 'macos-15-intel' }}", workflow)
+        self.assertIn("runs-on: ubuntu-24.04", workflow)
         self.assertIn("SETUP_COMPONENT: ${{ inputs.operation == 'swift-jvm-transfer' && 'apple-arm64' || 'consumers' }}", workflow)
         self.assertIn('bash scripts/setup-ci-component.sh "$SETUP_COMPONENT"', workflow)
-        setup = (ROOT / 'scripts/setup-ci-component.sh').read_text()
-        self.assertIn('ARM64 ]]; then xcode=/Applications/Xcode_26.5.app/Contents/Developer', setup)
 
     def test_workflow_encryption_step_describes_receipt_validation_not_native_execution(self):
         workflow = (ROOT / '.github/workflows/apple-issue-validation.yml').read_text()

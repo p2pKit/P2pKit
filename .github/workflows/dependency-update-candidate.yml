@@ -25,11 +25,11 @@ on:
 permissions:
   contents: read
   actions: read
+  packages: read
 jobs:
   generate:
     if: ${{ github.repository == 'p2pKit/P2pKit' }}
-    # Match the explicit macOS 15 Intel / Xcode 26.3 CLI consumer baseline.
-    runs-on: macos-15-intel
+    runs-on: ubuntu-24.04
     timeout-minutes: 210
     defaults:
       run:
@@ -78,6 +78,31 @@ jobs:
       - name: Install reviewed platform tools
         working-directory: controller
         run: bash scripts/setup-ci-component.sh dependency-update
+      - name: Check out pinned DarwinKit v1.1.5 scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ios-linux/darwinkit
+          ref: cfa7e602f811fa6ac20380a2e46a3b4559918b57
+          path: _darwinkit_src
+          persist-credentials: false
+      - name: Prepare DarwinKit multi-target iOS overlay
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: 'false'
+        run: |
+          set -euo pipefail
+          mv _darwinkit_src "$RUNNER_TEMP/darwinkit-src"
+          sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            clang-20 llvm-20 lld-20 libclang-20-dev zstd unzip zip libxml2-utils >/dev/null
+          if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
+            so="$(find /usr/lib/llvm-20/lib /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libclang-20.so*' -o -name 'libclang.so*' | head -1)"
+            test -n "$so"
+            sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
+          fi
+          bash controller/scripts/darwinkit-pull-private-sdk.sh ghcr.io/p2pkit/darwinkit-apple-sdk:xcode-26 /mnt/darwinkit
+          bash controller/scripts/darwinkit-prepare-ios-all.sh "$RUNNER_TEMP/darwinkit-src" "$RUNNER_TEMP/darwinkit-ios-all"
       - name: Run the maintained full generator and encrypt original diagnostics
         id: generate
         working-directory: controller

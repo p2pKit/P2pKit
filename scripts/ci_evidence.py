@@ -144,6 +144,7 @@ TASK_NAMES = frozenset({
     "inspect-rpc-windows-package-test.py", "verify-rpc-windows-app-image-test.py",
     "verify-rpc-windows-msi-payload-test.py", "rpc-windows-package-inspection",
     "check-rpc-windows-image-runtime-test.py", "rpc-windows-runtime-readback",
+    "desktop-macos-darwinkit-package", "macos-jvm-jni-cross-build",
     "rpc-capacity-evidence-test.py", "run-rpc-capacity-lab-test.py", "rpc-capacity-macos-stage-test.py",
     "rpc-mobile-capacity-test.py", "rpc-mobile-commands-test.py", "rpc-ios-usb-test.py",
     "run-rpc-mobile-capacity-test.py", "rpc-mobile-mac-control-test.py", "rpc-darwin-capacity-test.py",

@@ -140,7 +140,7 @@ def git(root, *arguments):
     return result.stdout.strip()
 
 
-def context(root, environment=None):
+def context(root, environment=None, target_platform=None, target_arch=None):
     env = os.environ if environment is None else environment
     require(env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_ENVIRONMENT") == "github-hosted" and
             env.get("GITHUB_REPOSITORY") == REPOSITORY and env.get("GITHUB_SERVER_URL") == "https://github.com" and
@@ -179,10 +179,18 @@ def context(root, environment=None):
                 (probe.returncode == 1 and not probe.stdout.strip() and not probe.stderr.strip()),
                 "Translated or indeterminate Mac process")
         translation = "NATIVE_0" if probe.returncode == 0 else "OPTIONAL_KEY_ABSENT_EXIT_1"
+    host_platform = {"Linux": "linux", "Windows": "windows", "Darwin": "macos"}[system]
+    effective_platform = host_platform if target_platform is None else target_platform
+    effective_arch = arch if target_arch is None else target_arch
+    require(effective_platform in ("linux", "windows", "macos") and effective_arch in ("x64", "arm64"),
+            "Unsupported target platform/architecture")
+    if effective_platform != host_platform:
+        require(host_platform == "linux" and effective_platform == "macos" and effective_arch == "arm64",
+                "Cross-platform packaging is only supported for Linux -> macos arm64 via darwinkit")
     return {"repository": REPOSITORY, "commit": fields.pop("sha"), "tree": tree, **fields,
             "canonicalVersion": IDENTITY.VERSION.repository_version(root)["canonicalVersion"],
-            "platform": {"Linux": "linux", "Windows": "windows", "Darwin": "macos"}[system],
-            "architecture": arch, "osRelease": platform.release(), "python": platform.python_version(),
+            "platform": effective_platform,
+            "architecture": effective_arch, "osRelease": platform.release(), "python": platform.python_version(),
             "translation": translation}
 
 
@@ -204,8 +212,8 @@ def generated_roots(identity, kind="all"):
         [APK] if identity["platform"] == "linux" and kind == "all" else [])
 
 
-def prepare(root, output, kind="all"):
-    identity = context(root)
+def prepare(root, output, kind="all", target_platform=None, target_arch=None):
+    identity = context(root, target_platform=target_platform, target_arch=target_arch)
     roots = generated_roots(identity, kind)
     for relative in roots:
         require(not os.path.lexists(root / relative), "Intended generated application output already exists")
@@ -563,10 +571,10 @@ def finish_manifest(root, directory, identity, payload):
         stream.write("\n".join(lines) + "\n")
 
 
-def package(root, output, kind="all"):
+def package(root, output, kind="all", target_platform=None, target_arch=None):
     physical_directory(output)
     prepared = read_json(output / ".prepare.json")
-    identity = context(root)
+    identity = context(root, target_platform=target_platform, target_arch=target_arch)
     require(prepared == {"schema": 1, "context": identity, "root": str(root), "outputIdentity": signature(output)[:2],
                          "generatedRoots": generated_roots(identity, kind)},
             "Prepare identity differs from current source/run/output")
@@ -596,7 +604,7 @@ def package(root, output, kind="all"):
             android = stage / "android"
             android.mkdir()
             finish_manifest(root, android, identity, android_artifact(root, android, identity))
-        require(context(root) == identity, "Source/run changed during packaging")
+        require(context(root, target_platform=target_platform, target_arch=target_arch) == identity, "Source/run changed during packaging")
         for directory in stage.iterdir():
             directory.rename(output / directory.name)
         write_new(output / ".complete.json", {"schema": 1, "context": identity, "scope": SCOPE})
@@ -609,10 +617,14 @@ def main():
     parser.add_argument("command", choices=("prepare", "package"))
     parser.add_argument("--output", required=True)
     parser.add_argument("--kind", choices=("all", "android", "desktop"), default="all")
+    parser.add_argument("--target-platform", choices=("linux", "windows", "macos"), default=None)
+    parser.add_argument("--target-arch", choices=("x64", "arm64"), default=None)
     arguments = parser.parse_args()
     try:
         output = output_path(arguments.output)
-        {"prepare": prepare, "package": package}[arguments.command](ROOT, output, arguments.kind)
+        {"prepare": prepare, "package": package}[arguments.command](
+            ROOT, output, arguments.kind, arguments.target_platform, arguments.target_arch
+        )
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, UnicodeError, subprocess.SubprocessError,
             zipfile.BadZipFile, tarfile.TarError) as error:
         print("Sample app packaging failed: " + type(error).__name__ + ": " + str(error), file=sys.stderr)

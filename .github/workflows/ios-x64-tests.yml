@@ -20,14 +20,14 @@ jobs:
     uses: ./.github/workflows/ci-component.yml
     with:
       component: apple-x64
-      runner: macos-15-intel
+      runner: ubuntu-24.04
       minutes: 120
       job_minutes: 130
 
   intel-environment-diagnostics:
     name: Intel Bonjour environment (READ ONLY, NOT QUALIFICATION)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnostics-only == true }}
-    runs-on: macos-15-intel
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check out the exact diagnostic source

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import tempfile
 import zipfile
@@ -22,7 +23,13 @@ def main():
     parser.add_argument('--jdk', type=Path, required=True)
     args = parser.parse_args()
     root = args.root.resolve(strict=True)
-    assert platform.system() == 'Darwin' and platform.machine() == 'arm64'
+    host_system = platform.system()
+    if host_system == 'Darwin':
+        assert platform.machine() == 'arm64'
+    elif host_system == 'Linux':
+        assert os.environ.get('XTOOL_MACOS_SDK'), 'Linux cross-build requires XTOOL_MACOS_SDK'
+    else:
+        raise AssertionError(f'Unsupported host platform for macOS JNI build: {host_system}')
     assert not run(['git', 'status', '--porcelain', '--untracked-files=all'], root), 'Clean source required'
     source = run(['git', 'rev-parse', 'HEAD'], root)
     tree = run(['git', 'rev-parse', 'HEAD^{tree}'], root)
@@ -38,22 +45,53 @@ def main():
     os.chmod(stage, 0o700)
     # Retain failed staging directories for diagnosis, never overwrite a previous producer.
     native = root / 'library/p2p-transport-lan/src/nativeInterop/macosJvm'
-    clang = run(['/usr/bin/xcrun', '--sdk', 'macosx', '--find', 'clang'])
-    sdk = Path(run(['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-path'])).resolve(strict=True)
-    assert all((sdk / 'usr/include' / name).is_file() for name in ('errno.h', 'dns_sd.h'))
     library = stage / 'libp2pkit_lan_socket.dylib'
-    command = [clang, '-isysroot', str(sdk), '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wpedantic',
-               '-O2', '-fvisibility=hidden',
-               '-arch', 'arm64', '-dynamiclib', '-pthread', '-Wl,-install_name,@rpath/libp2pkit_lan_socket.dylib',
-               '-I' + str(args.jdk / 'include'), '-I' + str(args.jdk / 'include/darwin'),
-               '-DP2P_LAN_BUILD_SOURCE="' + source + '"', '-DP2P_LAN_BUILD_TREE="' + tree + '"',
-               str(native / 'p2pkit_lan_socket.c'), str(native / 'p2pkit_lan_jni.c'),
-               str(native / 'p2pkit_bonjour.c'), str(native / 'p2pkit_bonjour_jni.c'), '-o', str(library)]
-    subprocess.run(command, check=True)
-    subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(library)], check=True)
-    subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(library)], check=True)
-    dependencies = run(['/usr/bin/otool', '-L', str(library)])
-    deps = [line.strip().split(' (')[0] for line in dependencies.splitlines()[1:]]
+    if host_system == 'Darwin':
+        clang = run(['/usr/bin/xcrun', '--sdk', 'macosx', '--find', 'clang'])
+        sdk = Path(run(['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-path'])).resolve(strict=True)
+        sdk_version = run(['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-version'])
+        assert all((sdk / 'usr/include' / name).is_file() for name in ('errno.h', 'dns_sd.h'))
+        command = [clang, '-isysroot', str(sdk), '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wpedantic',
+                   '-O2', '-fvisibility=hidden',
+                   '-arch', 'arm64', '-dynamiclib', '-pthread', '-Wl,-install_name,@rpath/libp2pkit_lan_socket.dylib',
+                   '-I' + str(args.jdk / 'include'), '-I' + str(args.jdk / 'include/darwin'),
+                   '-DP2P_LAN_BUILD_SOURCE="' + source + '"', '-DP2P_LAN_BUILD_TREE="' + tree + '"',
+                   str(native / 'p2pkit_lan_socket.c'), str(native / 'p2pkit_lan_jni.c'),
+                   str(native / 'p2pkit_bonjour.c'), str(native / 'p2pkit_bonjour_jni.c'), '-o', str(library)]
+        subprocess.run(command, check=True)
+        subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(library)], check=True)
+        subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(library)], check=True)
+        dependencies = run(['/usr/bin/otool', '-L', str(library)])
+        deps = [line.strip().split(' (')[0] for line in dependencies.splitlines()[1:]]
+    else:
+        llvm_home = Path(os.environ.get('LLVM_HOME', '/usr/lib/llvm-20'))
+        clang = str(llvm_home / 'bin/clang') if (llvm_home / 'bin/clang').is_file() else (shutil.which('clang-20') or shutil.which('clang'))
+        assert clang, 'clang is required for Linux macOS JNI cross-build'
+        ld64_lld = os.environ.get('LD64_LLD') or shutil.which('ld64.lld') or str(llvm_home / 'bin/ld64.lld')
+        sdk = Path(os.environ['XTOOL_MACOS_SDK']).resolve(strict=True)
+        sdk_version = sdk.name.removeprefix('MacOSX').removesuffix('.sdk')
+        assert all((sdk / 'usr/include' / name).is_file() for name in ('errno.h', 'dns_sd.h'))
+        jni_md_inc = args.jdk / 'include/darwin'
+        if not jni_md_inc.is_dir():
+            jni_md_inc = args.jdk / 'include/linux'
+        command = [clang, '-target', 'arm64-apple-macos14.0', '-isysroot', str(sdk), f'-fuse-ld={ld64_lld}',
+                   '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wpedantic',
+                   '-O2', '-fvisibility=hidden',
+                   '-dynamiclib', '-pthread', '-Wl,-install_name,@rpath/libp2pkit_lan_socket.dylib',
+                   '-I' + str(args.jdk / 'include'), '-I' + str(jni_md_inc),
+                   '-DP2P_LAN_BUILD_SOURCE="' + source + '"', '-DP2P_LAN_BUILD_TREE="' + tree + '"',
+                   str(native / 'p2pkit_lan_socket.c'), str(native / 'p2pkit_lan_jni.c'),
+                   str(native / 'p2pkit_bonjour.c'), str(native / 'p2pkit_bonjour_jni.c'), '-o', str(library)]
+        subprocess.run(command, check=True)
+        rcodesign = os.environ.get('IOS_ON_LINUX_RCODESIGN') or shutil.which('rcodesign')
+        if rcodesign:
+            rc_env = {k: v for k, v in os.environ.items() if k != 'RCODESIGN_BIN'}
+            subprocess.run([rcodesign, 'sign', str(library)], check=True, env=rc_env)
+        objdump = str(llvm_home / 'bin/llvm-objdump') if (llvm_home / 'bin/llvm-objdump').is_file() else shutil.which('llvm-objdump')
+        assert objdump, 'llvm-objdump is required to inspect cross-compiled dylib'
+        dependencies = run([objdump, '--macho', '--dylib-id', '--dylibs-used', str(library)])
+        deps = [line.strip().split(' (')[0] for line in dependencies.splitlines()
+                if line.strip().startswith(('@rpath/', '/usr/lib/', '/System/'))]
     assert deps == ['@rpath/libp2pkit_lan_socket.dylib', '/usr/lib/libSystem.B.dylib'], deps
     values = dict(abi='1', platform='macos', arch='arm64', source=source, tree=tree, file=library.name,
                   bytes=str(library.stat().st_size), sha256=hashlib.sha256(library.read_bytes()).hexdigest())
@@ -63,7 +101,7 @@ def main():
         info = zipfile.ZipInfo('META-INF/p2pkit/macos-tcp.properties', (1980, 1, 1, 0, 0, 0))
         jar.writestr(info, manifest)
     (stage / 'producer.json').write_text(json.dumps(dict(source=source, tree=tree, command=command,
-        dependencies=deps, compiler=run([clang, '--version']), sdk=run(['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-version']),
+        dependencies=deps, compiler=run([clang, '--version']), sdk=sdk_version,
         sdkPath=str(sdk),
         signing='local-ad-hoc-not-distribution-notarization', manifest=values), indent=2)+'\n')
     assert run(['git', 'rev-parse', 'HEAD'], root) == source

@@ -24,7 +24,7 @@ jobs:
   selected_host:
     name: Audit native Intel owned Flow helper
     if: ${{ github.event_name == 'push' && !github.event.deleted }}
-    runs-on: macos-15-intel
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     defaults:
       run:

@@ -152,14 +152,19 @@ class ModularPolicyTests < Minitest::Test
     altered(path, 'timeout-minutes: 240', 'timeout-minutes: 120')
   end
   def test_writer_cannot_select_floating_or_native_toolchain_baseline
-    altered('.github/workflows/dependency-update-candidate.yml', 'runs-on: macos-15-intel', 'runs-on: macos-latest')
+    altered('.github/workflows/dependency-update-candidate.yml', 'runs-on: ubuntu-24.04', 'runs-on: macos-latest')
     altered('.github/workflows/dependency-update-candidate.yml', 'setup-ci-component.sh dependency-update',
             'setup-ci-component.sh dependencies')
+  end
+  def test_macos_runners_are_permanently_banned
+    altered('.github/workflows/verify-maven-namespace.yml', 'runs-on: ubuntu-24.04', 'runs-on: macos-15')
+    altered('scripts/ci_component.py', "'apple-x64': ('ubuntu-24.04', 75)", "'apple-x64': ('macos-15-intel', 120)")
+    altered('scripts/ci_qualification.py', '"ubuntu-24.04"', '"macos-26"')
   end
   def test_publication_and_recovery_require_supported_complete_consumer_context
     %w[publish-maven-central recover-maven-central].each do |workflow|
       path = ".github/workflows/#{workflow}.yml"
-      altered(path, 'runs-on: macos-15-intel', 'runs-on: macos-26')
+      altered(path, 'runs-on: ubuntu-24.04', 'runs-on: macos-26')
       altered(path, 'run: bash scripts/setup-ci-component.sh consumers', 'run: true')
       altered(path, 'java-version: "21"', 'java-version: "17"')
       step = workflow == 'publish-maven-central' ? 'Verify immutable remote bytes and consumers' :

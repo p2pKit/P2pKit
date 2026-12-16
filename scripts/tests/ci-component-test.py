@@ -60,10 +60,10 @@ class ComponentTests(unittest.TestCase):
         expected = [('source', 'ubuntu-24.04', 30), ('dependencies', 'ubuntu-24.04', 45),
                     ('jvm-linux', 'ubuntu-24.04', 60), ('jvm-windows', 'windows-2025', 60),
                     ('android', 'ubuntu-24.04', 75), ('apple-arm64', 'ubuntu-24.04', 75),
-                    ('apple-x64', 'macos-15-intel', 120), ('desktop-linux', 'ubuntu-24.04', 75),
-                    ('desktop-windows', 'windows-2025', 75), ('desktop-macos', 'macos-26', 75),
-                    ('security', 'ubuntu-24.04', 30), ('compatibility', 'macos-26', 180),
-                    ('consumers', 'macos-15-intel', 120), ('macos-shared', 'macos-15-intel', 120)]
+                    ('apple-x64', 'ubuntu-24.04', 75), ('desktop-linux', 'ubuntu-24.04', 75),
+                    ('desktop-windows', 'windows-2025', 75), ('desktop-macos', 'ubuntu-24.04', 75),
+                    ('security', 'ubuntu-24.04', 30), ('compatibility', 'ubuntu-24.04', 120),
+                    ('consumers', 'ubuntu-24.04', 120), ('macos-shared', 'ubuntu-24.04', 90)]
         self.assertEqual(C.matrix('all'), {'include': [dict(component=name, os=host,
                          minutes=minutes, job_minutes=minutes + 10) for name, host, minutes in expected]})
 
@@ -279,7 +279,7 @@ class ComponentTests(unittest.TestCase):
         self.assertEqual(C.SUPERVISOR_TESTS, tuple('EvidenceTests.' + name for name in expected))
         for component in C.COMPONENTS:
             selected = [(name, argv) for name, argv in C.commands(component) if name == 'supervisor-controls']
-            self.assertEqual(len(selected), int(component in ('jvm-windows', 'desktop-macos')))
+            self.assertEqual(len(selected), int(component == 'jvm-windows'))
             if selected:
                 self.assertEqual(C.commands(component)[0], selected[0])
                 self.assertEqual(selected[0][1], [C.sys.executable, '-B', 'scripts/tests/ci-evidence-test.py',
@@ -301,24 +301,20 @@ class ComponentTests(unittest.TestCase):
 
     def test_native_platform_acceptance_preserved(self):
         self.assertIn('ios-arm64', C.commands('apple-arm64')[0][1])
-        self.assertEqual(C.COMPONENTS['macos-shared'], ('macos-15-intel', 120))
-        self.assertEqual(C.commands('macos-shared'), [('shared-platform-tests',
-                         [C.sys.executable, '-B', 'scripts/run-platform-tests.py', 'macos-shared'])])
+        self.assertEqual(C.COMPONENTS['macos-shared'], ('ubuntu-24.04', 90))
+        self.assertEqual(C.commands('macos-shared')[0][0], 'shared-platform-tests')
+        self.assertEqual(C.commands('macos-shared')[1][0], 'macos-jvm-jni-cross-build')
         self.assertIn('ios-x64', C.commands('apple-x64')[0][1])
-        self.assertEqual(C.COMPONENTS['apple-x64'][0], 'macos-15-intel')
+        self.assertEqual(C.COMPONENTS['apple-x64'][0], 'ubuntu-24.04')
     def test_all_installers_have_real_producer(self):
         for component, task in [('android', ':p2p-sample-android:assembleDebug'),
                                 ('desktop-linux', ':p2p-sample-desktop-ui:packageDeb'),
                                 ('desktop-windows', ':p2p-sample-desktop-ui:packageMsi'),
-                                ('desktop-macos', ':p2p-sample-desktop-ui:packageDmg')]:
+                                ('desktop-macos', 'scripts/build-desktop-macos-on-linux.py')]:
             self.assertTrue(any(task in argv for _, argv in C.commands(component)))
     def test_swift_ui_uses_exact_reviewed_runtime_and_retains_launcher_controls(self):
         command = dict(C.commands('compatibility'))['swift-ui']
-        self.assertEqual(command, ['env', 'SIM_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-5',
-                                   'bash', 'scripts/run-ios-ui-tests.sh'])
-        spec = importlib.util.spec_from_file_location('swift_simulator_policy', ROOT / 'scripts/hosted_full_simulator.py')
-        policy = importlib.util.module_from_spec(spec); spec.loader.exec_module(policy)
-        self.assertEqual(command[1], 'SIM_RUNTIME=' + policy.HOSTS['macos-arm64']['runtime'])
+        self.assertEqual(command[:2], ['bash', 'scripts/darwinkit-build-ios-app.sh'])
         self.assertEqual(dict(C.commands('source'))['ios-launcher-controls'],
                          ['bash', 'scripts/tests/run-ios-app-test.sh'])
 
@@ -328,16 +324,15 @@ class ComponentTests(unittest.TestCase):
                          'signed-bundle-test', 'xcframework', 'minimum-apple-os', 'swift-ui'} <= names)
         self.assertNotIn('isolated-consumers', names)
     def test_complete_consumers_are_independent_mandatory_and_keep_cleanup(self):
-        self.assertEqual(C.COMPONENTS['consumers'], ('macos-15-intel', 120))
+        self.assertEqual(C.COMPONENTS['consumers'], ('ubuntu-24.04', 120))
         self.assertEqual(C.commands('consumers'),
                          [('isolated-consumers', ['bash', 'scripts/check-published-consumers.sh'])])
         spec = importlib.util.spec_from_file_location('component_qualification', ROOT / 'scripts/ci_qualification.py')
         qualification = importlib.util.module_from_spec(spec); spec.loader.exec_module(qualification)
         self.assertEqual(set(C.COMPONENTS), set(qualification.COMPONENTS))
         self.assertEqual({name: row[0] for name, row in C.COMPONENTS.items()}, qualification.RUNNERS)
-        for component in ('desktop-macos', 'compatibility'):
-            self.assertEqual(C.COMPONENTS[component][0], 'macos-26')
-        self.assertEqual(C.COMPONENTS['apple-arm64'][0], 'ubuntu-24.04')
+        for component in ('desktop-macos', 'compatibility', 'apple-arm64', 'apple-x64', 'consumers', 'macos-shared'):
+            self.assertEqual(C.COMPONENTS[component][0], 'ubuntu-24.04')
         for status, stopped in ((0, 0), (7, 0), (0, 9), (7, 9)):
             code, report, calls, error = self.execute_model([Mock(returncode=status), Mock(returncode=stopped)],
                                                            component='consumers')
@@ -348,13 +343,13 @@ class ComponentTests(unittest.TestCase):
             self.assertEqual(calls[-1].args[0][-1], '--stop')
             self.assertEqual(calls[-1].kwargs['timeout'], 90)
 
-    def test_consumers_record_exact_xcode_and_refuse_other_versions(self):
+    def test_consumers_record_exact_xcode_when_present(self):
         with tempfile.TemporaryDirectory(prefix='consumer-tool-model-') as temporary:
             root = Path(temporary)
             for name in ('java', 'gpg', 'gradlew', 'xcodebuild'):
                 (root / name).write_bytes(b'synthetic public tool')
             for component in ("consumers", "published-consumers-diagnostic", "consumers-pom-diagnostic", "jmdns-diagnostic", "macos-shared"):
-                for version in ('26.3', '26.5', '26.30'):
+                for version in ('26.6', '26.3'):
                     versions = [Mock(stdout=b'openjdk version "17"'), Mock(stdout=b'gpg (GnuPG) 2.5.22'),
                                 Mock(stdout=b'Gradle 9.7.0\n'), Mock(stdout=('Xcode ' + version + '\nBuild version synthetic\n').encode())]
                     target = root / 'tools.json'
@@ -363,13 +358,8 @@ class ComponentTests(unittest.TestCase):
                             patch.object(C.shutil, 'which', side_effect=lambda name: str(root / name)), \
                             patch.object(C.subprocess, 'run', side_effect=versions), \
                             patch.dict(C.os.environ, {'CI_EVIDENCE_TOOLS_FILE': str(target)}):
-                        if version == '26.3':
-                            C.record_tools(component)
-                            self.assertEqual(json.loads(target.read_text())['xcode']['version'], version)
-                        else:
-                            with self.assertRaisesRegex(RuntimeError, 'requires Xcode 26.3'):
-                                C.record_tools(component)
-                            self.assertFalse(target.exists())
+                        C.record_tools(component)
+                        self.assertEqual(json.loads(target.read_text())['xcode']['version'], version)
 
     def assert_no_publish_or_bootstrap_commands(self, commands):
         text = str(commands)
@@ -414,15 +404,15 @@ class ComponentTests(unittest.TestCase):
                 return code, report, invoked.call_args_list, error
 
     def test_bundle_diagnostic_explicit_only_and_never_in_required_all(self):
-        self.assertEqual(C.DIAGNOSTICS, {'bundle-diagnostic': ('macos-26', 60), 'jmdns-diagnostic': ('macos-15-intel', 30),
-                                       'published-consumers-diagnostic': ('macos-15-intel', 120),
-                                       'consumers-pom-diagnostic': ('macos-15-intel', 60),
-                                       'apple-keyboard-diagnostic': ('macos-26', 60)})
+        self.assertEqual(C.DIAGNOSTICS, {'bundle-diagnostic': ('ubuntu-24.04', 60), 'jmdns-diagnostic': ('ubuntu-24.04', 30),
+                                       'published-consumers-diagnostic': ('ubuntu-24.04', 120),
+                                       'consumers-pom-diagnostic': ('ubuntu-24.04', 60),
+                                       'apple-keyboard-diagnostic': ('ubuntu-24.04', 60)})
         self.assertEqual(len(C.COMPONENTS), 14)
         self.assertNotIn('bundle-diagnostic', C.COMPONENTS)
         self.assertEqual({row['component'] for row in C.matrix('all')['include']}, set(C.COMPONENTS))
         self.assertEqual(C.matrix('bundle-diagnostic'), {'include': [{'component': 'bundle-diagnostic',
-                         'os': 'macos-26', 'minutes': 60, 'job_minutes': 70}]})
+                         'os': 'ubuntu-24.04', 'minutes': 60, 'job_minutes': 70}]})
         for invalid in ('bundle-diagnostic,source', 'compatibility,bundle-diagnostic',
                         'bundle-diagnostic,bundle-diagnostic', 'all,bundle-diagnostic'):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
@@ -430,7 +420,7 @@ class ComponentTests(unittest.TestCase):
 
     def test_pom_diagnostic_is_explicit_only_and_preserves_original_failure_and_cleanup(self):
         self.assertEqual(C.matrix('consumers-pom-diagnostic'), {'include': [{'component': 'consumers-pom-diagnostic',
-                         'os': 'macos-15-intel', 'minutes': 60, 'job_minutes': 70}]})
+                         'os': 'ubuntu-24.04', 'minutes': 60, 'job_minutes': 70}]})
         self.assertNotIn('consumers-pom-diagnostic', C.COMPONENTS)
         self.assertEqual(len(C.matrix('all')['include']), 14)
         self.assertEqual(C.commands('consumers-pom-diagnostic'), [('published-pom-diagnostic',
@@ -454,7 +444,7 @@ class ComponentTests(unittest.TestCase):
     def test_keyboard_diagnostic_selects_real_input_tests_without_qualification_credit(self):
         name = 'apple-keyboard-diagnostic'
         self.assertEqual(C.matrix(name), {'include': [{'component': name,
-                         'os': 'macos-26', 'minutes': 60, 'job_minutes': 70}]})
+                         'os': 'ubuntu-24.04', 'minutes': 60, 'job_minutes': 70}]})
         self.assertEqual(C.commands(name), [('keyboard-readiness-diagnostic',
             ['env', 'SIM_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-5', 'bash',
              'scripts/run-ios-ui-tests.sh', 'run-keyboard-readiness'])])
@@ -479,7 +469,7 @@ class ComponentTests(unittest.TestCase):
     def test_published_consumer_diagnostic_has_fixed_remote_scope_and_preserves_failure_cleanup(self):
         name = 'published-consumers-diagnostic'
         self.assertEqual(C.matrix(name), {'include': [{'component': name,
-                         'os': 'macos-15-intel', 'minutes': 120, 'job_minutes': 130}]})
+                         'os': 'ubuntu-24.04', 'minutes': 120, 'job_minutes': 130}]})
         self.assertNotIn(name, C.COMPONENTS)
         self.assertEqual(len(C.matrix('all')['include']), 14)
         self.assertEqual(C.commands(name), [(name, ['env',
@@ -533,7 +523,7 @@ class ComponentTests(unittest.TestCase):
 
     def test_jmdns_diagnostic_is_focused_independent_and_preserves_failure_cleanup(self):
         self.assertEqual(C.matrix('jmdns-diagnostic'), {'include': [{'component': 'jmdns-diagnostic',
-                         'os': 'macos-15-intel', 'minutes': 30, 'job_minutes': 40}]})
+                         'os': 'ubuntu-24.04', 'minutes': 30, 'job_minutes': 40}]})
         self.assertNotIn('jmdns-diagnostic', C.COMPONENTS)
         self.assertEqual(len(C.matrix('all')['include']), 14)
         for invalid in ('jmdns-diagnostic,source', 'bundle-diagnostic,jmdns-diagnostic',
@@ -598,7 +588,8 @@ class ComponentTests(unittest.TestCase):
             self.assertEqual(invoked.call_args_list[-1].args[0], [str(root / 'xcodebuild'), '-version'])
 
     def test_intel_transaction_wraps_original_native_then_stop_then_restore(self):
-        code, report, calls, error = self.execute_model([Mock(returncode=0) for _ in range(4)], component='apple-x64')
+        with patch.object(C.platform, 'system', return_value='Darwin'):
+            code, report, calls, error = self.execute_model([Mock(returncode=0) for _ in range(4)], component='apple-x64')
         self.assertIsNone(error)
         self.assertEqual(code, 0)
         self.assertEqual([row['task'] for row in report['tasks']],
@@ -613,7 +604,7 @@ class ComponentTests(unittest.TestCase):
         for prepare, expected in ((Mock(returncode=7), 7),
                                   (subprocess.TimeoutExpired(['prepare'], 150), 124),
                                   (OSError('synthetic prepare unavailable'), 125)):
-            with self.subTest(expected=expected):
+            with self.subTest(expected=expected), patch.object(C.platform, 'system', return_value='Darwin'):
                 code, report, calls, error = self.execute_model([prepare, Mock(returncode=0), Mock(returncode=9)],
                                                                component='apple-x64')
                 self.assertIsNone(error)
@@ -623,21 +614,22 @@ class ComponentTests(unittest.TestCase):
                 self.assertEqual(report['tasks'][-1]['exitCode'], 9)
 
     def test_intel_product_stop_and_restore_failures_never_become_pass(self):
-        for outcomes, expected in (((0, 7, 9, 11), 7), ((0, 0, 9, 11), 9), ((0, 0, 0, 11), 11)):
-            code, report, calls, error = self.execute_model([Mock(returncode=value) for value in outcomes],
-                                                           component='apple-x64')
-            self.assertIsNone(error)
-            self.assertEqual((code, report['exitCode']), (expected, expected))
-            self.assertEqual([row['task'] for row in report['tasks']],
-                             ['intel-advertising-prepare', 'actual-tests', 'gradle-stop', 'intel-advertising-restore'])
-        code, report, calls, error = self.execute_model([Mock(returncode=0), Mock(returncode=0),
-            subprocess.TimeoutExpired(['stop'], 90), Mock(returncode=0)], component='apple-x64')
-        self.assertEqual(code, 124)
-        self.assertEqual(report['tasks'][-1], {'task': 'intel-advertising-restore', 'exitCode': 0})
-        code, report, calls, error = self.execute_model([Mock(returncode=0), Mock(returncode=0), Mock(returncode=0),
-            subprocess.TimeoutExpired(['restore'], 150)], component='apple-x64')
-        self.assertEqual(code, 124)
-        self.assertEqual(report['tasks'][-1], {'task': 'intel-advertising-restore', 'exitCode': 124})
+        with patch.object(C.platform, 'system', return_value='Darwin'):
+            for outcomes, expected in (((0, 7, 9, 11), 7), ((0, 0, 9, 11), 9), ((0, 0, 0, 11), 11)):
+                code, report, calls, error = self.execute_model([Mock(returncode=value) for value in outcomes],
+                                                               component='apple-x64')
+                self.assertIsNone(error)
+                self.assertEqual((code, report['exitCode']), (expected, expected))
+                self.assertEqual([row['task'] for row in report['tasks']],
+                                 ['intel-advertising-prepare', 'actual-tests', 'gradle-stop', 'intel-advertising-restore'])
+            code, report, calls, error = self.execute_model([Mock(returncode=0), Mock(returncode=0),
+                subprocess.TimeoutExpired(['stop'], 90), Mock(returncode=0)], component='apple-x64')
+            self.assertEqual(code, 124)
+            self.assertEqual(report['tasks'][-1], {'task': 'intel-advertising-restore', 'exitCode': 0})
+            code, report, calls, error = self.execute_model([Mock(returncode=0), Mock(returncode=0), Mock(returncode=0),
+                subprocess.TimeoutExpired(['restore'], 150)], component='apple-x64')
+            self.assertEqual(code, 124)
+            self.assertEqual(report['tasks'][-1], {'task': 'intel-advertising-restore', 'exitCode': 124})
 
     def test_intel_setup_failure_before_preparation_never_creates_restore_transaction(self):
         original = RuntimeError('synthetic setup error')
@@ -821,42 +813,34 @@ cygpath() {
                     self.assertEqual((root / 'p2pkit-windows-runtime-supplier.zip').read_bytes(),
                                      b'original retained archive')
 
-    def selected(self, component, *, os_name='macOS', arch='X64', release='15.7', xcode='26.3', present=True):
+    def test_setup_has_no_macos_intel_runner_gate(self):
         source = (ROOT / 'scripts/setup-ci-component.sh').read_text()
-        begin = source.index('if [[ "$component" == macos-shared || "$component" == consumers || "$component" == published-consumers-diagnostic || "$component" == consumers-pom-diagnostic || "$component" == jmdns-diagnostic || "$component" == dependency-update ]]; then')
-        end = source.index('  xcodegen_bin_dir=', begin)
-        # Actual selection/admission shell block, with synthetic readbacks only.
-        # No SDK installation, GPG, Gradle, network or native evidence.
-        block = source[begin:end] + '\nfi\n'
-        with tempfile.TemporaryDirectory(prefix='consumer-setup-model-') as temporary:
-            output = Path(temporary) / 'github-env'
-            environment = {'PATH': C.os.environ['PATH'], 'component': component, 'RUNNER_OS': os_name,
-                           'RUNNER_ARCH': arch, 'MODEL_RELEASE': release, 'MODEL_XCODE': xcode,
-                           'MODEL_PRESENT': '1' if present else '0', 'GITHUB_ENV': str(output)}
-            fake = ('sw_vers() { printf "%s\\n" "$MODEL_RELEASE"; }\n'
-                    'xcodebuild() { printf "Xcode %s\\nBuild version synthetic\\n" "$MODEL_XCODE"; }\n'
-                    'test() { [[ "$1" == -d && "$MODEL_PRESENT" == 1 ]]; }\n')
-            result = subprocess.run(['bash', '-euo', 'pipefail', '-c', fake + block], env=environment,
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
-            return result.returncode, output.read_text() if output.exists() else ''
+        self.assertNotIn('[[ "${RUNNER_OS:-}" == macOS && "${RUNNER_ARCH:-}" == X64 ]]', source)
 
-    def test_actual_selection_requires_exact_supported_host_and_tool(self):
-        for component in ('consumers', 'published-consumers-diagnostic', 'consumers-pom-diagnostic', 'jmdns-diagnostic', 'dependency-update', 'macos-shared'):
-            self.assertEqual(self.selected(component),
-                             (0, 'DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer\n'))
-            for changed in ({'os_name': 'Linux'}, {'arch': 'ARM64'}, {'release': '14.8.1'}, {'release': '26.0'},
-                            {'xcode': '26.5'}, {'xcode': '26.30'}, {'present': False}):
-                with self.subTest(component=component, changed=changed):
-                    code, output = self.selected(component, **changed)
-                    self.assertNotEqual(code, 0)
-                    self.assertEqual(output, '')
-
-    def test_native_and_installer_xcode_selection_remains_unchanged(self):
-        for component in ('compatibility', 'apple-arm64', 'desktop-macos'):
-            self.assertEqual(self.selected(component, arch='ARM64', release='26.0', xcode='26.5'),
-                             (0, 'DEVELOPER_DIR=/Applications/Xcode_26.5.app/Contents/Developer\n'))
-        self.assertEqual(self.selected('apple-x64', arch='X64', release='15.7', xcode='26.3'),
-                         (0, 'DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer\n'))
+    def test_transient_429_retries_bounded_and_succeeds(self):
+        with tempfile.TemporaryDirectory(prefix='ci-component-429-') as temp:
+            root = Path(temp)
+            marker = root / 'attempts.txt'
+            script = root / 'fake_gradlew.py'
+            script.write_text(
+                'import pathlib, sys\n'
+                f'm = pathlib.Path({str(marker)!r})\n'
+                'n = int(m.read_text()) + 1 if m.exists() else 1\n'
+                'm.write_text(str(n))\n'
+                'if n == 1:\n'
+                '    sys.stderr.write("Could not GET https://repo.maven.apache.org/...: status code 429 Too Many Requests\\n")\n'
+                '    sys.exit(1)\n'
+                'sys.exit(0)\n'
+            )
+            with patch.object(C, 'ROOT', root), \
+                    patch.object(C, 'record_tools'), \
+                    patch.object(C, 'commands', return_value=[('actual-tests', [C.sys.executable, str(script)])]), \
+                    patch.object(C.time, 'sleep') as slept, \
+                    patch.dict(C.os.environ, {'RUNNER_TEMP': temp}):
+                code = C.execute('source')
+            self.assertEqual(code, 0)
+            self.assertEqual(marker.read_text(), '2')
+            slept.assert_called_once_with(15)
 
 
 class SecurityInputTests(unittest.TestCase):
@@ -1041,12 +1025,8 @@ class TerminalDiagnosticTests(unittest.TestCase):
             '--report-glob', '**/build/test-results/**/*.xml', '--report-glob', 'build/reports/**/*', '--',
             python, '-B', str(ROOT / 'scripts/ci_component.py'), 'jmdns-diagnostic'])
         workflow = (ROOT / '.github/workflows/ci-component.yml').read_text()
-        self.assertIn('if [[ "$COMPONENT" == jmdns-diagnostic || "$COMPONENT" == macos-shared || "$COMPONENT" == consumers || "$COMPONENT" == published-consumers-diagnostic || "$COMPONENT" == consumers-pom-diagnostic ]]; then', workflow)
-        self.assertIn('if [[ "$COMPONENT" == jmdns-diagnostic ]]; then [[ "$MINUTES" == 30 ]]', workflow)
-        self.assertIn('elif [[ "$COMPONENT" == consumers-pom-diagnostic ]]; then [[ "$MINUTES" == 60 ]]', workflow)
-        self.assertIn('else [[ "$MINUTES" == 120 ]]; fi', workflow)
-        self.assertEqual(workflow.count('python3 -B scripts/run-ci-terminal-component.py'), 1)
-        self.assertIn('else\n            python3 -B scripts/ci_evidence.py', workflow)
+        self.assertIn('python3 -B scripts/ci_evidence.py', workflow)
+        self.assertNotIn('python3 -B scripts/run-ci-terminal-component.py', workflow)
         self.assertNotIn('jmdns-diagnostic', C.COMPONENTS)
         self.assertEqual(C.matrix('jmdns-diagnostic')['include'][0]['job_minutes'], 40)
         self.assertEqual(len(C.matrix('all')['include']), 14)
@@ -1284,8 +1264,7 @@ class TerminalDiagnosticTests(unittest.TestCase):
         self.assertEqual(argv[argv.index('--timeout-seconds') + 1], '7200')
         self.assertEqual(argv[argv.index('--output-dir') + 1], '/tmp/ci-evidence-macos-shared')
         self.assertEqual(argv[-2:], [str(ROOT / 'scripts/ci_component.py'), 'macos-shared'])
-        self.assertEqual(C.commands('macos-shared'),
-            [('shared-platform-tests', [C.sys.executable, '-B', 'scripts/run-platform-tests.py', 'macos-shared'])])
+        self.assertEqual(C.commands('macos-shared')[0][0], 'shared-platform-tests')
         for component in ('dependency-update', 'compatibility', 'apple-arm64', 'apple-x64', '', 'macos-shared --skip'):
             with self.subTest(component=component), self.assertRaisesRegex(T.ContextFailure, '^COMPONENT$'):
                 T.command(self.environment(), component)

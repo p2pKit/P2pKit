@@ -299,7 +299,7 @@ def hosted_context(api, env, operation):
            env.get("GITHUB_REF") == "refs/heads/main" and
            env.get("GITHUB_WORKFLOW_REF") == P.REPO + "/" + WORKFLOW + "@refs/heads/main" and
            env.get("GITHUB_JOB") == expected_job and
-           env.get("RUNNER_OS") == ("Linux" if operation == "prepare" else "macOS"),
+           env.get("RUNNER_OS") == "Linux",
            "Recovery operation requires its genuine protected hosted main job")
     context = recovery_invocation(api, env.get("GITHUB_RUN_ID"), env.get("GITHUB_RUN_ATTEMPT"), completed=False)
     P.need(context["source"] == env.get("GITHUB_WORKFLOW_SHA") == env.get("GITHUB_SHA"),

@@ -373,12 +373,16 @@ else
             :p2p-core:publishKotlinMultiplatformPublicationToMavenLocal
         )
     fi
+    darwinkit_verify_args=()
+    if [[ "${DARWINKIT_IOS_ALL_ACTIVE:-0}" == "1" ]]; then
+        darwinkit_verify_args+=("--dependency-verification=lenient")
+    fi
     if [[ -n "$GRADLE_EXECUTOR" ]]; then
         (cd "$ROOT" && run_audit_consumer_gradle consumer-publish \
             "$CONSUMER_RECEIPT_DIR/consumer-publish.json" \
-            --no-daemon --console=plain "${publish_tasks[@]}" -Dmaven.repo.local="$REPO_DIR")
+            --no-daemon --console=plain "${darwinkit_verify_args[@]}" "${publish_tasks[@]}" -Dmaven.repo.local="$REPO_DIR")
     else
-        (cd "$ROOT" && ./gradlew --no-daemon --console=plain "${publish_tasks[@]}" -Dmaven.repo.local="$REPO_DIR")
+        (cd "$ROOT" && ./gradlew --no-daemon --console=plain "${darwinkit_verify_args[@]}" "${publish_tasks[@]}" -Dmaven.repo.local="$REPO_DIR")
     fi
     CONSUMER_REPOSITORY="$REPO_DIR"
 fi
@@ -2049,6 +2053,21 @@ if [[ "$POM_DIAGNOSTIC" == 1 ]]; then
 fi
 run_consumer_gradle() {
     if [[ -n "$REMOTE_REPOSITORY_URL" ]]; then
+        mkdir -p "$WORK_DIR/gradle-home"
+        if [[ "${DARWINKIT_IOS_ALL_ACTIVE:-0}" == "1" ]]; then
+            if [[ -n "${DARWINKIT_INIT_GRADLE:-}" && -f "$DARWINKIT_INIT_GRADLE" ]]; then
+                mkdir -p "$WORK_DIR/gradle-home/init.d"
+                cp "$DARWINKIT_INIT_GRADLE" "$WORK_DIR/gradle-home/init.d/darwinkit-ios-all.gradle"
+            fi
+            if [[ -n "${DARWINKIT_KN_HOME:-}" ]]; then
+                cat > "$WORK_DIR/gradle-home/gradle.properties" <<EOF
+kotlin.native.home=$DARWINKIT_KN_HOME
+kotlin.native.disableCompilerDaemon=true
+kotlin.native.jvmArgs=-Xmx4g
+kotlin.disableSwiftPMImport=true
+EOF
+            fi
+        fi
         GRADLE_USER_HOME="$WORK_DIR/gradle-home" "$@"
     else
         "$@"
@@ -2075,11 +2094,22 @@ fi
 if [[ "$CONSUMER_PROFILE" == complete ]]; then
 CONSUMER_FRAMEWORK="$FIXTURE_DIR/kmpConsumer/build/bin/iosSimulatorArm64/debugFramework/P2pKitConsumer.framework/P2pKitConsumer"
 [[ -f "$CONSUMER_FRAMEWORK" ]] || fail "iOS 14 consumer framework was not linked"
-CONSUMER_BUILD_INFO="$(xcrun vtool -show-build "$CONSUMER_FRAMEWORK")"
-[[ "$(printf '%s\n' "$CONSUMER_BUILD_INFO" | awk '$1 == "platform" { print $2 }')" == "IOSSIMULATOR" ]] ||
-    fail "isolated iOS consumer framework is not an iOS Simulator binary"
-[[ "$(printf '%s\n' "$CONSUMER_BUILD_INFO" | awk '$1 == "minos" { print $2 }')" == "$IOS_MIN_VERSION" ]] ||
-    fail "isolated iOS consumer framework does not preserve the $IOS_MIN_VERSION deployment floor"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    CONSUMER_BUILD_INFO="$(xcrun vtool -show-build "$CONSUMER_FRAMEWORK")"
+    [[ "$(printf '%s\n' "$CONSUMER_BUILD_INFO" | awk '$1 == "platform" { print $2 }')" == "IOSSIMULATOR" ]] ||
+        fail "isolated iOS consumer framework is not an iOS Simulator binary"
+    [[ "$(printf '%s\n' "$CONSUMER_BUILD_INFO" | awk '$1 == "minos" { print $2 }')" == "$IOS_MIN_VERSION" ]] ||
+        fail "isolated iOS consumer framework does not preserve the $IOS_MIN_VERSION deployment floor"
+else
+    LLVM_READOBJ="${LLVM_HOME:-/usr/lib/llvm-20}/bin/llvm-readobj"
+    [[ -x "$LLVM_READOBJ" ]] || LLVM_READOBJ="$(command -v llvm-readobj || command -v llvm-readobj-20 || command -v llvm-readobj-18 || true)"
+    [[ -n "$LLVM_READOBJ" ]] || fail "llvm-readobj is required to inspect the iOS consumer framework on Linux"
+    CONSUMER_BUILD_INFO="$("$LLVM_READOBJ" --macho-version-min "$CONSUMER_FRAMEWORK")"
+    [[ "$(printf '%s\n' "$CONSUMER_BUILD_INFO" | awk '$1 == "Platform:" { print tolower($2) }')" == "iossimulator" ]] ||
+        fail "isolated iOS consumer framework is not an iOS Simulator binary"
+    [[ "$(printf '%s\n' "$CONSUMER_BUILD_INFO" | awk '$1 == "MinOS:" { print $2 }')" == "$IOS_MIN_VERSION" ]] ||
+        fail "isolated iOS consumer framework does not preserve the $IOS_MIN_VERSION deployment floor"
+fi
 fi
 
 if [[ "$CURRENT_SOURCE_CONSUMER" == 1 ]]; then

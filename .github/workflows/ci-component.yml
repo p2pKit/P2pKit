@@ -62,16 +62,16 @@ jobs:
         env:
           COMPONENT: ${{ inputs.component }}
         run: bash scripts/setup-ci-component.sh "$COMPONENT"
-      - name: Check out pinned DarwinKit v1.1.1 scripts for Linux iOS qualification
-        if: ${{ inputs.component == 'apple-arm64' }}
+      - name: Check out pinned DarwinKit v1.1.5 scripts for Linux Apple qualification
+        if: ${{ inputs.component == 'apple-arm64' || inputs.component == 'apple-x64' || inputs.component == 'compatibility' || inputs.component == 'consumers' || inputs.component == 'desktop-macos' || inputs.component == 'macos-shared' || inputs.component == 'bundle-diagnostic' || inputs.component == 'published-consumers-diagnostic' || inputs.component == 'consumers-pom-diagnostic' || inputs.component == 'apple-keyboard-diagnostic' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ios-linux/darwinkit
-          ref: ddd57a5d9bfc2f9b426ef509304a3dc921039da7
+          ref: cfa7e602f811fa6ac20380a2e46a3b4559918b57
           path: _darwinkit_src
           persist-credentials: false
       - name: Stage DarwinKit scripts outside workspace and prepare mount directories
-        if: ${{ inputs.component == 'apple-arm64' }}
+        if: ${{ inputs.component == 'apple-arm64' || inputs.component == 'apple-x64' || inputs.component == 'compatibility' || inputs.component == 'consumers' || inputs.component == 'desktop-macos' || inputs.component == 'macos-shared' || inputs.component == 'bundle-diagnostic' || inputs.component == 'published-consumers-diagnostic' || inputs.component == 'consumers-pom-diagnostic' || inputs.component == 'apple-keyboard-diagnostic' }}
         run: |
           set -euo pipefail
           mv _darwinkit_src "$RUNNER_TEMP/darwinkit-src"
@@ -87,41 +87,60 @@ jobs:
             echo "X86SIM_APP_AOT=0"
             echo "A64_BOOTWATCH=0"
           } >> "$GITHUB_ENV"
-      - name: Install DarwinKit v1.1.1 toolchain on ubuntu-24.04
-        if: ${{ inputs.component == 'apple-arm64' }}
-        uses: ios-linux/darwinkit/actions/setup-toolchain@ddd57a5d9bfc2f9b426ef509304a3dc921039da7
+      - name: Install DarwinKit v1.1.5 toolchain on ubuntu-24.04
+        if: ${{ inputs.component == 'apple-arm64' || inputs.component == 'apple-x64' || inputs.component == 'compatibility' || inputs.component == 'consumers' || inputs.component == 'desktop-macos' || inputs.component == 'macos-shared' || inputs.component == 'bundle-diagnostic' || inputs.component == 'published-consumers-diagnostic' || inputs.component == 'consumers-pom-diagnostic' || inputs.component == 'apple-keyboard-diagnostic' }}
+        uses: ios-linux/darwinkit/actions/setup-toolchain@cfa7e602f811fa6ac20380a2e46a3b4559918b57
         with:
-          install_xtool: 'true'
-          install_x86sim: 'true'
-          install_rcodesign: 'false'
-      - name: Prepare DarwinKit LLVM 20, Kotlin 2.4.20 overlay, private Apple SDK, and x86sim
-        if: ${{ inputs.component == 'apple-arm64' }}
+          install_xtool: ${{ (inputs.component == 'apple-arm64' || inputs.component == 'apple-x64' || inputs.component == 'compatibility' || inputs.component == 'consumers' || inputs.component == 'bundle-diagnostic' || inputs.component == 'published-consumers-diagnostic' || inputs.component == 'consumers-pom-diagnostic' || inputs.component == 'apple-keyboard-diagnostic') && 'true' || 'false' }}
+          install_x86sim: ${{ inputs.component == 'apple-arm64' && 'true' || 'false' }}
+          install_rcodesign: ${{ (inputs.component == 'desktop-macos' || inputs.component == 'macos-shared') && 'true' || 'false' }}
+          install_packaging_tools: ${{ inputs.component == 'desktop-macos' && 'true' || 'false' }}
+      - name: Prepare DarwinKit LLVM 20, private Apple SDK, and Kotlin overlay on ubuntu-24.04
+        if: ${{ inputs.component == 'apple-arm64' || inputs.component == 'apple-x64' || inputs.component == 'compatibility' || inputs.component == 'consumers' || inputs.component == 'desktop-macos' || inputs.component == 'macos-shared' || inputs.component == 'bundle-diagnostic' || inputs.component == 'published-consumers-diagnostic' || inputs.component == 'consumers-pom-diagnostic' || inputs.component == 'apple-keyboard-diagnostic' }}
         env:
+          COMPONENT: ${{ inputs.component }}
           GITHUB_TOKEN: ${{ github.token }}
-          KEEP_SYSTEM_RESOURCES: 'true'
+          KEEP_SYSTEM_RESOURCES: ${{ inputs.component == 'apple-arm64' && 'true' || 'false' }}
           OCI_REF: ghcr.io/p2pkit/darwinkit-apple-sdk:xcode-26
-          IOS_BUILD: '24B8117'
         run: |
           set -euo pipefail
-          sudo sysctl -w vm.max_map_count=1048576
-          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && \
-             [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" == "1" ]]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-            echo "X86SIM_RESTORE_USERNS=1" >> "$GITHUB_ENV"
+          if [[ "$COMPONENT" == "apple-arm64" ]]; then
+            sudo sysctl -w vm.max_map_count=1048576
+            if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && \
+               [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" == "1" ]]; then
+              sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+              echo "X86SIM_RESTORE_USERNS=1" >> "$GITHUB_ENV"
+            fi
+            sudo ip link set dev lo multicast on || true
           fi
-          sudo ip link set dev lo multicast on || true
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
-            clang-20 llvm-20 lld-20 libclang-20-dev zstd unzip zip mesa-vulkan-drivers >/dev/null
+            clang-20 llvm-20 lld-20 libclang-20-dev zstd unzip zip libxml2-utils mesa-vulkan-drivers >/dev/null
           if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
             so="$(find /usr/lib/llvm-20/lib /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libclang-20.so*' -o -name 'libclang.so*' | head -1)"
             test -n "$so"
             sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
           fi
-          KOTLIN_VERSION=2.4.20 XTOOL_WORK="$RUNNER_TEMP/darwinkit-patch" \
-            bash "$DARWINKIT_SRC_DIR/integrations/kotlin-linux-apple/scripts/build-fast.sh"
-          echo "DARWINKIT_PATCHED_UTILS_JAR=$RUNNER_TEMP/darwinkit-patch/patched-utils.jar" >> "$GITHUB_ENV"
           bash scripts/darwinkit-pull-private-sdk.sh "$OCI_REF" /mnt/darwinkit
+          macos_sdk="$(find /mnt/darwinkit/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs -maxdepth 1 -name 'MacOSX[0-9]*.sdk' | sort -V | tail -1)"
+          if [[ -d "$macos_sdk" ]]; then
+            echo "XTOOL_MACOS_SDK=$macos_sdk" >> "$GITHUB_ENV"
+          fi
+          echo "LLVM_HOME=/usr/lib/llvm-20" >> "$GITHUB_ENV"
+          case "$COMPONENT" in
+            apple-arm64|apple-x64)
+              KOTLIN_VERSION=2.4.20 XTOOL_WORK="$RUNNER_TEMP/darwinkit-patch" \
+                bash "$DARWINKIT_SRC_DIR/integrations/kotlin-linux-apple/scripts/build-fast.sh"
+              echo "DARWINKIT_PATCHED_UTILS_JAR=$RUNNER_TEMP/darwinkit-patch/patched-utils.jar" >> "$GITHUB_ENV"
+              ;;
+            compatibility|consumers|bundle-diagnostic|published-consumers-diagnostic|consumers-pom-diagnostic)
+              bash scripts/darwinkit-prepare-ios-all.sh "$DARWINKIT_SRC_DIR" "$RUNNER_TEMP/darwinkit-ios-all"
+              ;;
+            desktop-macos|macos-shared)
+              bash "$DARWINKIT_SRC_DIR/qualification/scripts/setup/xtool-linker.sh" "$RUNNER_TEMP/darwinkit-linker"
+              echo "LD64_LLD=$RUNNER_TEMP/darwinkit-linker/bin/ld64.lld" >> "$GITHUB_ENV"
+              ;;
+          esac
       - name: Extract applesim and boot x86sim iOS Simulator on ubuntu-24.04
         if: ${{ inputs.component == 'apple-arm64' }}
         env:
@@ -143,14 +162,7 @@ jobs:
           COMPONENT: ${{ inputs.component }}
           MINUTES: ${{ inputs.minutes }}
         run: |
-          if [[ "$COMPONENT" == jmdns-diagnostic || "$COMPONENT" == macos-shared || "$COMPONENT" == consumers || "$COMPONENT" == published-consumers-diagnostic || "$COMPONENT" == consumers-pom-diagnostic ]]; then
-            if [[ "$COMPONENT" == jmdns-diagnostic ]]; then [[ "$MINUTES" == 30 ]]
-            elif [[ "$COMPONENT" == consumers-pom-diagnostic ]]; then [[ "$MINUTES" == 60 ]]
-            else [[ "$MINUTES" == 120 ]]; fi
-            python3 -B scripts/run-ci-terminal-component.py --component "$COMPONENT"
-          else
-            python3 -B scripts/ci_evidence.py --component "$COMPONENT" --timeout-seconds "$((MINUTES * 60))" --output-dir "$RUNNER_TEMP/ci-evidence-$COMPONENT" --report-glob '**/build/test-results/**/*.xml' --report-glob 'build/reports/**/*' -- python3 -B scripts/ci_component.py "$COMPONENT"
-          fi
+          python3 -B scripts/ci_evidence.py --component "$COMPONENT" --timeout-seconds "$((MINUTES * 60))" --output-dir "$RUNNER_TEMP/ci-evidence-$COMPONENT" --report-glob '**/build/test-results/**/*.xml' --report-glob 'build/reports/**/*' -- python3 -B scripts/ci_component.py "$COMPONENT"
       - name: Retain genuine component evidence, including failures
         if: ${{ always() && steps.execution.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -179,12 +191,12 @@ jobs:
           retention-days: 14
           overwrite: false
       - name: Stop x86sim, scrub temporary Apple SDK inputs, and restore sysctl
-        if: ${{ always() && inputs.component == 'apple-arm64' }}
+        if: ${{ always() && (inputs.component == 'apple-arm64' || inputs.component == 'apple-x64' || inputs.component == 'compatibility' || inputs.component == 'consumers' || inputs.component == 'desktop-macos' || inputs.component == 'macos-shared' || inputs.component == 'bundle-diagnostic' || inputs.component == 'published-consumers-diagnostic' || inputs.component == 'consumers-pom-diagnostic' || inputs.component == 'apple-keyboard-diagnostic') }}
         run: |
           if command -v x86sim >/dev/null 2>&1; then
             timeout 30 x86sim stop p2pkit-sim >/dev/null 2>&1 || true
           fi
-          rm -rf /mnt/darwinkit /mnt/x86sim "$RUNNER_TEMP"/darwinkit-* "$RUNNER_TEMP"/p2pkit-darwinkit-* || true
+          rm -rf /mnt/darwinkit /mnt/x86sim "$RUNNER_TEMP"/darwinkit-* "$RUNNER_TEMP"/p2pkit-darwinkit-* "$RUNNER_TEMP"/p2pkit-desktop-macos-* "$RUNNER_TEMP"/p2pkit-macos-shared-* || true
           if [[ "${X86SIM_RESTORE_USERNS:-0}" == "1" ]]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
           fi

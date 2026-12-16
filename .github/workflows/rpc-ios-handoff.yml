@@ -19,7 +19,7 @@ jobs:
       github.ref == 'refs/heads/work/rpc-lan-20260927-054728-8b1b11da' &&
       github.event_name == 'push' && !github.event.deleted &&
       contains(github.event.head_commit.message, '[rpc-ios-handoff]')
-    runs-on: macos-26
+    runs-on: ubuntu-24.04
     timeout-minutes: 360
     defaults:
       run:

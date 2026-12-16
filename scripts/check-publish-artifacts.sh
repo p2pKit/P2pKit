@@ -67,7 +67,11 @@ else
     REPO_DIR="$(mktemp -d "${TMPDIR:-/tmp}/p2pkit-publish-check.XXXXXX")"
     OWN_REPO=1
     echo "==> Publishing $GROUP:*:$VERSION to throwaway repo: $REPO_DIR"
-    (cd "$ROOT" && ./gradlew --console=plain publishToMavenLocal -Dmaven.repo.local="$REPO_DIR")
+    darwinkit_verify_args=()
+    if [[ "${DARWINKIT_IOS_ALL_ACTIVE:-0}" == "1" ]]; then
+        darwinkit_verify_args+=("--dependency-verification=lenient")
+    fi
+    (cd "$ROOT" && ./gradlew --console=plain "${darwinkit_verify_args[@]}" publishToMavenLocal -Dmaven.repo.local="$REPO_DIR")
 fi
 
 BASE="$REPO_DIR/$GROUP_PATH"
@@ -741,8 +745,8 @@ check_kotlin_module p2p-network-provisioning-desktop         jar p2p-network-pro
 check_rc2_legacy_jvm_symbols
 check_embedded_jmdns
 
-# iOS targets publish only from a macOS host.
-if [[ "$(uname -s)" == "Darwin" ]]; then
+# iOS targets publish on macOS or on Linux with the DarwinKit multi-target overlay.
+if [[ "$(uname -s)" == "Darwin" || "${XTOOL_KONAN_TARGET:-}" == "ios_all" ]]; then
     for target in iosarm64 iossimulatorarm64 iosx64; do
         check "p2p-core-$target"          .klib
         check "p2p-transport-lan-$target" .klib

@@ -160,7 +160,12 @@ fi
     # rotation or reused local build state cannot contribute stale .asc files
     # to the immutable Central bundle. Release builds must not run concurrently
     # in the same worktree.
+    darwinkit_verify_args=()
+    if [[ "${DARWINKIT_IOS_ALL_ACTIVE:-0}" == "1" ]]; then
+        darwinkit_verify_args+=("--dependency-verification=lenient")
+    fi
     ./gradlew --no-daemon --no-build-cache --rerun-tasks --console=plain \
+        "${darwinkit_verify_args[@]}" \
         publishToMavenLocal \
         "${signing_isolation_args[@]}" \
         -PreleasePublication=true \

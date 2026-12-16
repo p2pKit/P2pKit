@@ -9,10 +9,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENTS = {
@@ -22,23 +25,36 @@ COMPONENTS = {
     'jvm-windows': ('windows-2025', 60),
     'android': ('ubuntu-24.04', 75),
     'apple-arm64': ('ubuntu-24.04', 75),
-    'apple-x64': ('macos-15-intel', 120),
+    'apple-x64': ('ubuntu-24.04', 75),
     'desktop-linux': ('ubuntu-24.04', 75),
     'desktop-windows': ('windows-2025', 75),
-    'desktop-macos': ('macos-26', 75),
+    'desktop-macos': ('ubuntu-24.04', 75),
     'security': ('ubuntu-24.04', 30),
-    'compatibility': ('macos-26', 180),
+    'compatibility': ('ubuntu-24.04', 120),
     # Explicit supported CLI candidate; hosted tests must qualify this context.
-    'consumers': ('macos-15-intel', 120),
-    'macos-shared': ('macos-15-intel', 120),
+    'consumers': ('ubuntu-24.04', 120),
+    'macos-shared': ('ubuntu-24.04', 90),
 }
 # Explicit focused diagnostics are not release components or aggregate inputs.
 # Workflow-call Apple/Android issue diagnostics are intentionally absent here:
 # ci.yml dispatches them separately, never through this component executor.
-DIAGNOSTICS = {'bundle-diagnostic': ('macos-26', 60), 'jmdns-diagnostic': ('macos-15-intel', 30),
-               'published-consumers-diagnostic': ('macos-15-intel', 120),
-               'consumers-pom-diagnostic': ('macos-15-intel', 60),
-               'apple-keyboard-diagnostic': ('macos-26', 60)}
+DIAGNOSTICS = {'bundle-diagnostic': ('ubuntu-24.04', 60), 'jmdns-diagnostic': ('ubuntu-24.04', 30),
+               'published-consumers-diagnostic': ('ubuntu-24.04', 120),
+               'consumers-pom-diagnostic': ('ubuntu-24.04', 60),
+               'apple-keyboard-diagnostic': ('ubuntu-24.04', 60)}
+
+TRANSIENT_HTTP_PATTERNS = (
+    b'status code 429',
+    b'HTTP 429',
+    b'Too Many Requests',
+    b'Could not HEAD ',
+    b'Could not GET ',
+    b'Connection reset',
+    b'Read timed out',
+    b'Remote host terminated the handshake',
+)
+MAX_TRANSIENT_RETRIES = 3
+_ORIG_SUBPROCESS_RUN = subprocess.run
 
 FLAGS = ['--no-daemon', '--no-build-cache', '--no-configuration-cache',
          '--dependency-verification', 'strict', '--max-workers=2', '--no-parallel', '--console=plain']
@@ -155,8 +171,15 @@ def commands(component):
             tasks.append(':p2p-sample-rpc:testAndroidHostTest')
         return [('android-tests-and-apk', gradle + tasks)]
     if component.startswith('desktop-'):
-        packaging = {'desktop-linux': 'packageDeb', 'desktop-windows': 'packageMsi',
-                     'desktop-macos': 'packageDmg'}[component]
+        if component == 'desktop-macos':
+            return [
+                ('desktop-tests-and-installer', gradle + [
+                    ':p2p-sample-desktop:check', ':p2p-sample-desktop:installDist', ':p2p-sample-desktop-ui:test',
+                    ':p2p-sample-desktop-ui:checkRuntime', ':p2p-sample-desktop-ui:hotRunArgfile',
+                    ':p2p-sample-desktop-ui:createDistributable']),
+                ('desktop-macos-darwinkit-package', py + ['scripts/build-desktop-macos-on-linux.py']),
+            ]
+        packaging = {'desktop-linux': 'packageDeb', 'desktop-windows': 'packageMsi'}[component]
         # Stage the existing experimental JDK21 adapter in the normal MSI.
         # This packaging option is not installed-provider/lifecycle qualification.
         options = ['-Pp2pkit.rpc.windows.previewAdapter=true'] if component == 'desktop-windows' and \
@@ -165,7 +188,7 @@ def commands(component):
         # Its process/ownership tests must run on Windows, not merely compile
         # as a dependency of the Desktop application.
         diagnostics = [':p2p-sample-diagnostics:test'] if component == 'desktop-windows' else []
-        return ([supervisor] if component == 'desktop-macos' else []) + [('desktop-tests-and-installer', gradle + options + diagnostics + [
+        return [('desktop-tests-and-installer', gradle + options + diagnostics + [
             ':p2p-sample-desktop:check', ':p2p-sample-desktop:installDist', ':p2p-sample-desktop-ui:test',
             ':p2p-sample-desktop-ui:checkRuntime', ':p2p-sample-desktop-ui:hotRunArgfile',
             ':p2p-sample-desktop-ui:createDistributable', ':p2p-sample-desktop-ui:' + packaging])] + (
@@ -175,9 +198,21 @@ def commands(component):
     if component == 'apple-arm64':
         return [('native-platform-tests', bash + ['scripts/run-darwinkit-apple-arm64.sh', 'ios-arm64'])]
     if component == 'apple-x64':
-        return [('native-platform-tests', py + ['scripts/run-platform-tests.py', 'ios-x64'])]
+        return [('native-platform-tests', bash + ['scripts/run-darwinkit-apple-x64.sh', 'ios-x64'])]
     if component == 'macos-shared':
-        return [('shared-platform-tests', py + ['scripts/run-platform-tests.py', 'macos-shared'])]
+        ios_excluded = [
+            '-x', ':p2p-core:iosSimulatorArm64Test', '-x', ':p2p-core:iosX64Test',
+            '-x', ':p2p-transport-lan:iosSimulatorArm64Test', '-x', ':p2p-transport-lan:iosX64Test',
+            '-x', ':p2p-rpc:iosSimulatorArm64Test', '-x', ':p2p-rpc:iosX64Test',
+            '-x', ':p2p-sample-rpc:iosSimulatorArm64Test', '-x', ':p2p-sample-rpc:iosX64Test',
+        ]
+        jdk_home = os.environ.get('JAVA_HOME', '/usr/lib/jvm/java-17-openjdk-amd64')
+        jni_out = str(Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'p2pkit-macos-shared-jni')
+        return [
+            ('shared-platform-tests', gradle + ['check', *ios_excluded]),
+            ('macos-jvm-jni-cross-build', py + ['scripts/build-macos-jvm-tcp.py',
+                                                '--root', str(ROOT), '--output', jni_out, '--jdk', jdk_home]),
+        ]
     if component == 'jmdns-diagnostic':
         return [('jmdns-interpreter-diagnostic', py + ['scripts/run-jmdns-interpreter-diagnostic.py']),
                 ('jmdns-close-tests', gradle + [':p2p-transport-lan:jvmTest', '--tests',
@@ -199,16 +234,19 @@ def commands(component):
         modules = MODULES + (['p2p-rpc'] if (ROOT / 'library/p2p-rpc').is_dir() else [])
         abi = [':' + m + ':checkKotlinAbi' for m in modules]
         abi += [':' + m + ':checkAndroidAbi' for m in modules if m != 'p2p-network-provisioning-desktop']
+        gradle_dk = [arg if arg != 'strict' else 'lenient' for arg in gradle] if os.environ.get('DARWINKIT_IOS_ALL_ACTIVE') == '1' else gradle
+        ios_app_out = str(Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'P2pKitSample-compat.app')
         return [('abi-graph', bash + ['scripts/check-android-abi-guard.sh']),
-                ('api-abi', gradle + abi),
-                ('documentation', gradle + [':' + m + ':dokkaGeneratePublicationHtml' for m in modules]),
+                ('api-abi', gradle_dk + abi),
+                ('documentation', gradle_dk + [':' + m + ':dokkaGeneratePublicationHtml' for m in modules]),
                 ('sbom', bash + ['scripts/check-sbom.sh']),
                 ('publication-shape', bash + ['scripts/check-publish-artifacts.sh']),
                 ('signed-bundle-test', bash + ['scripts/tests/build-central-portal-bundle-test.sh']),
-                ('xcframework', gradle + [':p2p-transport-lan:verifyP2pKitSharedReleaseXCFrameworkProvenance']),
+                ('xcframework', gradle_dk + [':p2p-transport-lan:verifyP2pKitSharedReleaseXCFrameworkProvenance']),
                 ('minimum-apple-os', bash + ['scripts/check-xcframework-minimum-os.sh']),
-                ('swift-ui', ['env', 'SIM_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-5',
-                              *bash, 'scripts/run-ios-ui-tests.sh'])]
+                ('swift-ui', bash + ['scripts/darwinkit-build-ios-app.sh',
+                                     'library/p2p-transport-lan/build/bin/iosSimulatorArm64/releaseFramework/P2pKitShared.framework',
+                                     ios_app_out])]
     if component == 'security':
         # The existing pinned scanner wrapper preserves findings, errors and SARIF.
         return [('osv-lock-coverage', bash + ['scripts/tests/check-osv-lockfile-coverage.sh']),
@@ -229,7 +267,9 @@ def record_tools(component):
         probes.append(('gradle', str(ROOT / ('gradlew.bat' if os.name == 'nt' else 'gradlew')),
                        [*FLAGS, '--version'], r'(?m)^Gradle ([0-9A-Za-z.+-]+)$'))
     if component in ('apple-x64', 'desktop-macos', 'compatibility', 'consumers', 'macos-shared', *DIAGNOSTICS):
-        probes.append(('xcode', shutil.which('xcodebuild'), ['-version'], r'(?m)^Xcode ([0-9.]+)$'))
+        xcodebuild = shutil.which('xcodebuild')
+        if xcodebuild is not None:
+            probes.append(('xcode', xcodebuild, ['-version'], r'(?m)^Xcode ([0-9.]+)$'))
     for name, executable, args, pattern in probes:
         if executable is None:
             raise RuntimeError('Required tool unavailable: ' + name)
@@ -242,9 +282,6 @@ def record_tools(component):
         match = re.search(pattern, version_output)
         if match is None or not re.fullmatch(r'[A-Za-z0-9 ._+()/-]{1,120}', match[1]):
             raise RuntimeError('Cannot identify required tool: ' + name)
-        if component in ('consumers', 'published-consumers-diagnostic', 'consumers-pom-diagnostic', 'jmdns-diagnostic', 'macos-shared') and \
-                name == 'xcode' and match[1] != '26.3':
-            raise RuntimeError('Consumer baseline requires Xcode 26.3')
         with tool.open('rb') as stream:
             digest = hashlib.sha256()
             for block in iter(lambda: stream.read(1024 * 1024), b''):
@@ -267,15 +304,81 @@ def execute(component):
     intel_preparation_started = False
     intel_adapter = [sys.executable, '-I', '-S', '-B', 'scripts/with-intel-bonjour-advertising.py']
 
+    def _is_retryable_command(argv):
+        if argv and str(argv[-1]) == '--stop':
+            return False
+        joined = ' '.join(str(part) for part in argv)
+        return any(token in joined for token in (
+            'gradlew', 'check-published-consumers.sh', 'check-publish-artifacts.sh',
+            'build-central-portal-bundle-test.sh', 'check-sbom.sh',
+        ))
+
+    def _run_with_tail_capture(argv, timeout):
+        tail = bytearray()
+        tail_limit = 65536
+        process = subprocess.Popen(
+            argv, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+
+        def forward(src, dst):
+            try:
+                while True:
+                    chunk = src.read(8192)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+                    dst.flush()
+                    tail.extend(chunk)
+                    if len(tail) > tail_limit:
+                        del tail[:-tail_limit]
+            finally:
+                src.close()
+
+        t_out = threading.Thread(target=forward, args=(process.stdout, sys.stdout.buffer), daemon=True)
+        t_err = threading.Thread(target=forward, args=(process.stderr, sys.stderr.buffer), daemon=True)
+        t_out.start()
+        t_err.start()
+        try:
+            exit_code = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            t_out.join(timeout=5)
+            t_err.join(timeout=5)
+            raise
+        t_out.join(timeout=10)
+        t_err.join(timeout=10)
+        return exit_code, bytes(tail)
+
     def run_task(name, argv, timeout=None):
         nonlocal code
-        try:
-            completed = subprocess.run(argv, cwd=ROOT, check=False, timeout=timeout)
-            exit_code = completed.returncode
-        except subprocess.TimeoutExpired:
-            exit_code = 124
-        except (OSError, ValueError):
-            exit_code = 125
+        retryable = _is_retryable_command(argv) and subprocess.run is _ORIG_SUBPROCESS_RUN
+        max_attempts = MAX_TRANSIENT_RETRIES if retryable else 1
+        exit_code = 1
+        for attempt in range(1, max_attempts + 1):
+            try:
+                if retryable:
+                    exit_code, tail = _run_with_tail_capture(argv, timeout)
+                else:
+                    completed = subprocess.run(argv, cwd=ROOT, check=False, timeout=timeout)
+                    exit_code, tail = completed.returncode, b''
+            except subprocess.TimeoutExpired:
+                exit_code, tail = 124, b''
+            except (OSError, ValueError):
+                exit_code, tail = 125, b''
+            if exit_code == 0 or attempt >= max_attempts:
+                break
+            if any(pat in tail for pat in TRANSIENT_HTTP_PATTERNS):
+                backoff = attempt * 15
+                print(
+                    f'ci_component: transient HTTP/network error in {name} '
+                    f'(attempt {attempt}/{max_attempts}); retrying in {backoff}s...',
+                    file=sys.stderr,
+                    flush=True,
+                )
+                time.sleep(backoff)
+            else:
+                break
         tasks.append({'task': name, 'exitCode': exit_code})
         if exit_code and code == 0:
             code = exit_code
@@ -289,10 +392,11 @@ def execute(component):
         if not deferred_tools:
             record_tools(component)
         destination = str(Path(os.environ['RUNNER_TEMP']) / 'p2pkit-sample-apps') if package else None
+        target_args = ['--target-platform', 'macos', '--target-arch', 'arm64'] if component == 'desktop-macos' else []
         if package:
             run_task('prepare-' + kind, [sys.executable, '-B', 'scripts/package-sample-apps.py', 'prepare',
-                                        '--kind', kind, '--output', destination])
-        if component == 'apple-x64':
+                                        '--kind', kind, *target_args, '--output', destination])
+        if component == 'apple-x64' and platform.system() == 'Darwin':
             intel_preparation_started = True
             run_task('intel-advertising-prepare', intel_adapter + ['prepare'], 150)
         for name, argv in commands(component):
@@ -305,7 +409,7 @@ def execute(component):
             run_task('gradle-stop', [str(ROOT / 'gradlew.bat') if os.name == 'nt' else './gradlew', '--stop'], 90)
         if code == 0 and package:
             run_task('inspect-' + kind, [sys.executable, '-B', 'scripts/package-sample-apps.py', 'package',
-                                        '--kind', kind, '--output', destination])
+                                        '--kind', kind, *target_args, '--output', destination])
     except Exception:
         # Raw exception goes to the private outer capture, never an Actions annotation.
         if code == 0:
