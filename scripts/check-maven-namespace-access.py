@@ -13,7 +13,7 @@ import sys
 import urllib.error
 import urllib.request
 
-NAMESPACE = "io.github.apdelrahman1911"
+NAMESPACE = "io.github.p2pkit"
 URL = ("https://central.sonatype.com/api/v1/publisher/deployments?namespace="
        + NAMESPACE + "&page=0&size=1")
 LIMIT = 256 * 1024

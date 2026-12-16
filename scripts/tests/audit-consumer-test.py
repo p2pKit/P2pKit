@@ -35,7 +35,16 @@ OWNERSHIP_FIELDS = (
     "P2PKIT_AUDIT_FIXTURE_ANCESTOR",
 )
 NAMESPACE = "https://schema.gradle.org/dependency-verification"
-GROUP = "io.github.apdelrahman1911"
+GROUP = "io.github.p2pkit"
+HISTORICAL_GROUP = "io.github.apdelrahman1911"
+
+
+def latest_published_group(version):
+    if version in ("0.7.0-rc2", "0.7.0-rc3"):
+        return HISTORICAL_GROUP
+    if version.startswith("0.8.0-rc") and version[8:].isdigit() and 1 <= int(version[8:]) <= 15:
+        return HISTORICAL_GROUP
+    return GROUP
 # Non-SNAPSHOT source versions are supported too; Gradle's changing-module skip
 # must not hide the logical-name contract. These remain fake-boundary tests.
 VERSION = "9.11.0"
@@ -1615,9 +1624,13 @@ class ConsumerGateTest(unittest.TestCase):
         )
         if not hasattr(self, "published_boundary_template"):
             self.published_boundary_template = (self.root / "gradlew").read_text()
+        expected_group = latest_published_group(version)
         for path in (self.root / "gradlew", self.tools / "executor with spaces", self.tools / "xcrun",
                      self.tools / "curl", self.tools / "git"):
-            boundary = self.published_boundary_template.replace(VERSION, version)
+            boundary = (self.published_boundary_template
+                        .replace(VERSION, version)
+                        .replace(GROUP, expected_group)
+                        .replace(GROUP.replace(".", "/"), expected_group.replace(".", "/")))
             if version in ("0.8.0-rc2", "0.8.0-rc3", "0.8.0-rc4", "0.8.0-rc5", "0.8.0-rc6"):
                 # Independent fixture identity from all five immutable tag resources.
                 boundary = boundary.replace("3.6.3-p2pkit.410.8", "3.6.3-p2pkit.410.6")
@@ -1649,12 +1662,14 @@ class ConsumerGateTest(unittest.TestCase):
         self.assertEqual(leaves[0]["home"], str(self.work / "gradle-home"))
         downloads = self.calls("curl")
         self.assertEqual(len(downloads), 9)
+        expected_group = latest_published_group(version)
+        expected_group_path = expected_group.replace(".", "/")
         for name in ("p2p-rpc-jvm", "p2p-rpc-android", "p2p-transport-lan-android"):
-            self.assertTrue(any(f"/{name}/{version}/{name}-{version}.pom" in call["argv"][4]
+            self.assertTrue(any(f"/{expected_group_path}/{name}/{version}/{name}-{version}.pom" in call["argv"][4]
                                 for call in downloads), name)
         self.assertEqual((self.work / "consumer" / PACKAGING_REPORT_PATH).read_bytes(), PACKAGING_REPORT_BYTES)
         self.assertEqual((self.work / "consumer" / RPC_REPORT_PATH).read_bytes(), RPC_REPORT_BYTES)
-        self.assertIn(f"{GROUP}:p2p-rpc:{version}",
+        self.assertIn(f"{expected_group}:p2p-rpc:{version}",
                       (self.work / "consumer/kmpConsumer/build.gradle.kts").read_text())
         self.assertEqual(len(self.calls("xcrun")), 1)
         self.assertFalse(self.calls("executor"))
@@ -2019,8 +2034,9 @@ class ConsumerGateTest(unittest.TestCase):
                              "p2p-network-provisioning-android-android", "p2p-network-provisioning-desktop"]
         downloads = self.calls("curl")
         self.assertEqual(len(downloads), 4)
+        expected_group = latest_published_group(version)
         for call, artifact in zip(downloads, expected_metadata):
-            relative = f"{GROUP.replace('.', '/')}/{artifact}/{version}/{artifact}-{version}.pom"
+            relative = f"{expected_group.replace('.', '/')}/{artifact}/{version}/{artifact}-{version}.pom"
             self.assertEqual(call["argv"], ["--fail", "--silent", "--show-error", "--location",
                                             f"https://repository.example.invalid/maven/{relative}",
                                             "--output", str(self.work / "repository" / relative)])

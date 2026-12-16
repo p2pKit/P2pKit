@@ -5,7 +5,7 @@
 // - Show manifest properties: true
 // - Show declarations: true
 
-// Library unique name: <io.github.apdelrahman1911:p2p-rpc>
+// Library unique name: <io.github.p2pkit:p2p-rpc>
 final enum class dev.p2pkit.rpc/RpcAuthorizationOperation : kotlin/Enum<dev.p2pkit.rpc/RpcAuthorizationOperation> { // dev.p2pkit.rpc/RpcAuthorizationOperation|null[0]
     enum entry ApplicationError // dev.p2pkit.rpc/RpcAuthorizationOperation.ApplicationError|null[0]
     enum entry Cancel // dev.p2pkit.rpc/RpcAuthorizationOperation.Cancel|null[0]

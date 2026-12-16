@@ -23,7 +23,8 @@ import tempfile
 import zipfile
 
 
-GROUP = "io.github.apdelrahman1911"
+GROUP = "io.github.p2pkit"
+HISTORICAL_GROUP = "io.github.apdelrahman1911"
 GROUP_PATH = GROUP.replace(".", "/")
 MAX_BUNDLE = 1024 ** 3  # Existing Portal bound: strictly less than 1 GiB.
 MAX_EXPANDED = 2 * MAX_BUNDLE
@@ -74,16 +75,33 @@ def coordinates(version):
 TOOLING_ROOTS = ("p2p-core", "p2p-transport-lan", "p2p-rpc", "p2p-network-provisioning-android")
 
 
+def group_for_version(version):
+    need(type(version) is str and VERSION.fullmatch(version), "Noncanonical or snapshot release version")
+    base, _, pre = version.partition("-")
+    release = tuple(int(part) for part in base.split("."))
+    if release < (0, 8, 0):
+        return HISTORICAL_GROUP
+    if release == (0, 8, 0) and pre:
+        match = re.fullmatch(r"rc([1-9][0-9]?)", pre)
+        if match and int(match[1]) <= 15:
+            return HISTORICAL_GROUP
+        if pre.startswith(("alpha", "beta")):
+            return HISTORICAL_GROUP
+    return GROUP
+
+
 def tooling_roster(version):
     # Historical published originals are immutable; do not add modern sidecars.
     if coordinates(version) is HISTORICAL_COORDINATES:
         return set()
-    return {f"{GROUP_PATH}/{name}/{version}/{name}-{version}-kotlin-tooling-metadata.json"
+    group_path = group_for_version(version).replace(".", "/")
+    return {f"{group_path}/{name}/{version}/{name}-{version}-kotlin-tooling-metadata.json"
             for name in TOOLING_ROOTS}
 
 
 def roster(version):
     selected = coordinates(version)
+    group_path = group_for_version(version).replace(".", "/")
     result = set()
     for coordinate, extension in selected.items():
         suffixes = [extension, "-sources.jar", "-javadoc.jar", ".pom", ".module"]
@@ -91,7 +109,7 @@ def roster(version):
             suffixes.append("-metadata.jar")
             if coordinate.startswith("p2p-transport-lan-"):
                 suffixes.append("-cinterop-p2pkit_nw.klib")
-        result.update(f"{GROUP_PATH}/{coordinate}/{version}/{coordinate}-{version}{suffix}" for suffix in suffixes)
+        result.update(f"{group_path}/{coordinate}/{version}/{coordinate}-{version}{suffix}" for suffix in suffixes)
     result.update(tooling_roster(version))
     need((len(selected), len(result)) == ((21, 121) if selected is COORDINATES else (15, 84)),
          "Maintained complete publication roster changed")
@@ -110,7 +128,7 @@ def inventory_diagnostics(repository, version):
     repository = Path(repository)
     expected = roster(version)
     observed = set()
-    group = repository / GROUP_PATH
+    group = repository / group_for_version(version).replace(".", "/")
     need(group.is_dir() and not group.is_symlink(), "Invalid inventory group")
     entries = 0
     for directory, dirs, files in os.walk(group, followlinks=False):
@@ -409,7 +427,8 @@ def inspect(bundle, manifest, summary, public_key, source_sha, source_tree, vers
             "signedFiles", "sourceSha", "sourceTree", "manifestSha256", "publicKeyFile", "publicKeySha256"}
     need(type(document) is dict and set(document) == keys and type(document["schemaVersion"]) is int and document["schemaVersion"] == 2,
          "Original summary schema differs; missing originals cannot be regenerated")
-    need(document["group"] == GROUP and document["version"] == version and document["sourceSha"] == source_sha and
+    expected_group = group_for_version(version)
+    need(document["group"] == expected_group and document["version"] == version and document["sourceSha"] == source_sha and
          document["sourceTree"] == source_tree, "Original summary source/version differs")
     bundle, manifest, summary, public_key = map(Path, (bundle, manifest, summary, public_key))
     need(bundle.name.endswith(".zip") and document["bundleFile"] == bundle.name and
@@ -484,7 +503,7 @@ def inspect(bundle, manifest, summary, public_key, source_sha, source_tree, vers
                 signers = verify_public_signatures(public_raw, pairs, fingerprint)
     return {"schemaVersion": 1, "scope": "VERIFIED_PUBLIC_SIGNATURES" if verify_signatures else "UNVERIFIED_SYNTHETIC_STRUCTURE",
             "signaturesVerified": verify_signatures, "sourceSha": source_sha, "sourceTree": source_tree,
-            "group": GROUP, "version": version, "bundleFile": bundle.name, "bundleSha256": document["bundleSha256"],
+            "group": expected_group, "version": version, "bundleFile": bundle.name, "bundleSha256": document["bundleSha256"],
             "bundleSizeBytes": document["bundleSizeBytes"], "manifestSha256": sha256(manifest_raw), "summarySha256": sha256(summary_raw),
             "publicKeyFile": public_key.name, "publicKeySha256": sha256(public_raw), "signingKeyFingerprint": fingerprint,
             "signerFingerprints": signers, "coordinates": len(coordinates(version)), "signedFiles": len(base), "memberCount": len(records), "members": records}

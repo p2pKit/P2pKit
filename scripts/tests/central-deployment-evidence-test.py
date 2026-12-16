@@ -17,13 +17,13 @@ SPEC.loader.exec_module(D)
 P = D.P
 SOURCE, TREE = "a" * 40, "b" * 40
 ID = "01234567-89ab-cdef-0123-456789abcdef"
-VERSION = "0.8.0-rc1"
+VERSION = "0.8.0-rc16"
 
 
 class DeploymentEvidenceTests(unittest.TestCase):
     def setUp(self):
         self.context = {"source": SOURCE, "tag": "v" + VERSION, "id": 123, "attempt": 2}
-        self.summary = {"schemaVersion": 2, "group": "io.github.apdelrahman1911", "version": VERSION,
+        self.summary = {"schemaVersion": 2, "group": "io.github.p2pkit", "version": VERSION,
                         "sourceSha": SOURCE, "sourceTree": TREE, "bundleFile": f"p2pkit-{VERSION}-central-bundle.zip",
                         "bundleSizeBytes": 1234, "bundleSha256": "c" * 64, "manifestSha256": "d" * 64,
                         "publicKeySha256": "e" * 64}

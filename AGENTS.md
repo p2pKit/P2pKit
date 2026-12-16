@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-P2pKit is a Kotlin Multiplatform library. Production modules live under `library/`: `p2p-core` contains the public API, protocol, security, sessions, and file transfer; `p2p-transport-lan` provides Bonjour/JmDNS and TCP transport; and the provisioning modules add Android or Desktop network setup. Applications and test harnesses belong in `samples/`. Shared build logic is in `buildSrc/`, repository checks are in `scripts/`, and architecture, testing, and release guidance is in `docs/`. Keep Gradle project and published artifact names stable.
+P2pKit is a Kotlin Multiplatform library. Production modules live under `library/`: `p2p-core` contains the public API, protocol, security, sessions, and file transfer; `p2p-transport-lan` provides Bonjour/JmDNS and TCP transport; `p2p-rpc` provides optional typed organization-LAN RPC; and the provisioning modules add Android or Desktop network setup. Applications and test harnesses belong in `samples/`. Shared build logic is in `buildSrc/`, repository checks are in `scripts/`, and architecture, testing, and release guidance is in `docs/`. Keep Gradle project names, published Maven coordinates (`io.github.p2pkit:*`, migrated from `io.github.apdelrahman1911:*` after `0.8.0-rc15`), artifact IDs, and Kotlin/Android `dev.p2pkit.*` packages stable. Historical release records (`<= 0.8.0-rc15`) remain immutable under `io.github.apdelrahman1911`.
 
 ## Build, Test, and Development Commands
 

@@ -4,9 +4,11 @@ This directory separates current user and maintainer guidance from historical
 remediation records. Start with the repository [README](../README.md).
 
 Current source and latest published versions are listed in the
-[repository README](../README.md); canonical version properties live in
-[`gradle.properties`](../gradle.properties). Publication does not complete
-the remaining runtime and independent validation scopes.
+[repository README](../README.md); canonical version and Maven namespace
+(`io.github.p2pkit`, migrated from `io.github.apdelrahman1911` after
+`0.8.0-rc15`) properties live in [`gradle.properties`](../gradle.properties).
+Publication does not complete the remaining runtime and independent validation
+scopes.
 
 ## Use and design
 

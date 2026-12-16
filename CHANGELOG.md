@@ -3,6 +3,14 @@
 This file records release-facing behavior. Historical internal milestone tags,
 audits, trackers, and implementation evidence remain under `docs/archive/`.
 
+## 0.8.0-rc16 — development release candidate (unreleased)
+
+- Migrate the published Maven Central namespace across all five library modules
+  from `io.github.apdelrahman1911` to `io.github.p2pkit` and update POM
+  organization metadata to `P2pkit` (`https://github.com/p2pKit`), keeping all
+  artifact IDs and `dev.p2pkit.*` Kotlin/Android packages unchanged. Historical
+  releases (`<= 0.8.0-rc15`) remain immutable under `io.github.apdelrahman1911`.
+
 ## 0.8.0-rc15 — development release candidate (2026-12-15)
 
 - Optimize the hot data plane across wire encoding/decoding, SHA-256 hashing,

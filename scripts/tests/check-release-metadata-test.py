@@ -10,7 +10,8 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-GROUP = "io.github.apdelrahman1911"
+GROUP = "io.github.p2pkit"
+HISTORICAL_GROUP = "io.github.apdelrahman1911"
 SNAPSHOT = "9.8.7-SNAPSHOT"
 RELEASE = "9.8.7-rc6"
 PUBLISHED = "9.8.6-rc2"
@@ -218,6 +219,19 @@ class ReleaseMetadataTest(unittest.TestCase):
     def test_wrong_group_source_is_rejected(self):
         self.replace("gradle.properties", f"GROUP={GROUP}", "GROUP=io.github.wrong")
         self.check(False, "owner-verified Central namespace")
+
+    def test_historical_published_version_preserves_legacy_release_record_group(self):
+        self.replace("gradle.properties", f"VERSION_NAME={SNAPSHOT}", "VERSION_NAME=0.8.0-rc16")
+        self.replace("gradle.properties", f"LATEST_PUBLISHED_VERSION={PUBLISHED}", "LATEST_PUBLISHED_VERSION=0.8.0-rc15")
+        self.write("README.md",
+                   f"**Current source version:** `0.8.0-rc16`.\n"
+                   f"**Latest published version:** `0.8.0-rc15`.\n"
+                   f"`{GROUP}:p2p-core:0.8.0-rc16` (migrated from `{HISTORICAL_GROUP}`).\n")
+        self.write("CHANGELOG.md", "## 0.8.0-rc16 — release candidate\n## 0.8.0-rc15 — release candidate\n")
+        self.write("docs/releases/0.8.0-rc15.md", f"`{HISTORICAL_GROUP}:p2p-core:0.8.0-rc15`\n")
+        self.check()
+        self.write("docs/releases/0.8.0-rc15.md", f"`{GROUP}:p2p-core:0.8.0-rc15`\n")
+        self.check(False, "release contract text")
 
     def test_grep_read_error_cannot_pass_a_negative_guard(self):
         # Deterministic rc=2 even when privileged/root tests can read mode-000 files.

@@ -15,11 +15,15 @@ public final class P2pPomMetadata {
             license.getName().set("The Apache License, Version 2.0");
             license.getUrl().set("https://www.apache.org/licenses/LICENSE-2.0.txt");
         }));
+        pom.organization(organization -> {
+            organization.getName().set("P2pkit");
+            organization.getUrl().set("https://github.com/p2pKit");
+        });
         pom.developers(developers -> developers.developer(developer -> {
             developer.getId().set("Apdelrahman1911");
             developer.getName().set("Abdelrahman");
             developer.getEmail().set("apdelrahman1911@users.noreply.github.com");
-            developer.getOrganization().set("p2pKit");
+            developer.getOrganization().set("P2pkit");
             developer.getOrganizationUrl().set("https://github.com/p2pKit");
         }));
         pom.scm(scm -> {

@@ -60,6 +60,12 @@ use_latest_published=0
 if [[ "${1:-}" == "--latest-published" ]]; then
     use_latest_published=1
     VERSION="$LATEST_PUBLISHED"
+    case "$VERSION" in
+        0.7.0-rc2|0.7.0-rc3|0.8.0-rc[1-9]|0.8.0-rc1[0-5])
+            GROUP="io.github.apdelrahman1911"
+            GROUP_PATH="${GROUP//.//}"
+            ;;
+    esac
     shift
 fi
 

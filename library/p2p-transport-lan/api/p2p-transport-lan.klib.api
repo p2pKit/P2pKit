@@ -5,7 +5,7 @@
 // - Show manifest properties: true
 // - Show declarations: true
 
-// Library unique name: <io.github.apdelrahman1911:p2p-transport-lan>
+// Library unique name: <io.github.p2pkit:p2p-transport-lan>
 final enum class dev.p2pkit.transport.lan/LanRole : kotlin/Enum<dev.p2pkit.transport.lan/LanRole> { // dev.p2pkit.transport.lan/LanRole|null[0]
     enum entry DialOnly // dev.p2pkit.transport.lan/LanRole.DialOnly|null[0]
     enum entry Host // dev.p2pkit.transport.lan/LanRole.Host|null[0]

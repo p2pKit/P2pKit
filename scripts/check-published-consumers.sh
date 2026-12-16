@@ -187,8 +187,14 @@ if [[ "${1:-}" == "--latest-published" ]]; then
     # Later reviewed release tags retain that contract with Kotlin 2.4.20.
     # Future versions require an explicit reviewed contract, not a legacy fallback.
     case "$VERSION" in
-        0.7.0-rc2|0.7.0-rc3) CURRENT_SOURCE_CONSUMER=0 ;;
+        0.7.0-rc2|0.7.0-rc3)
+            GROUP="io.github.apdelrahman1911"
+            GROUP_PATH="${GROUP//.//}"
+            CURRENT_SOURCE_CONSUMER=0
+            ;;
         0.8.0-rc2)
+            GROUP="io.github.apdelrahman1911"
+            GROUP_PATH="${GROUP//.//}"
             CURRENT_SOURCE_CONSUMER=1
             # This release's producer metadata is immutable. Compile its
             # isolated consumers with the current catalog toolchain instead.
@@ -197,6 +203,8 @@ if [[ "${1:-}" == "--latest-published" ]]; then
             LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.6"
             ;;
         0.8.0-rc3|0.8.0-rc4|0.8.0-rc5|0.8.0-rc6)
+            GROUP="io.github.apdelrahman1911"
+            GROUP_PATH="${GROUP//.//}"
             CURRENT_SOURCE_CONSUMER=1
             # Verified against each immutable v0.8.0-rc{3,4,5,6} producer catalog.
             # Never infer a future publication's metadata from today's compiler.
@@ -205,6 +213,8 @@ if [[ "${1:-}" == "--latest-published" ]]; then
             LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.6"
             ;;
         0.8.0-rc7)
+            GROUP="io.github.apdelrahman1911"
+            GROUP_PATH="${GROUP//.//}"
             CURRENT_SOURCE_CONSUMER=1
             # Keep this producer contract separate from rc3–6's private JmDNS.
             LAN_METADATA_KOTLIN_VERSION="2.4.20"
@@ -212,6 +222,8 @@ if [[ "${1:-}" == "--latest-published" ]]; then
             LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.7"
             ;;
         0.8.0-rc8)
+            GROUP="io.github.apdelrahman1911"
+            GROUP_PATH="${GROUP//.//}"
             CURRENT_SOURCE_CONSUMER=1
             # Rc8's producer pins do not track future current-source catalog changes.
             LAN_METADATA_KOTLIN_VERSION="2.4.20"
@@ -219,6 +231,8 @@ if [[ "${1:-}" == "--latest-published" ]]; then
             LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.8"
             ;;
         0.8.0-rc10)
+            GROUP="io.github.apdelrahman1911"
+            GROUP_PATH="${GROUP//.//}"
             CURRENT_SOURCE_CONSUMER=1
             # Verified rc10 producer contract; rc9 was never published.
             LAN_METADATA_KOTLIN_VERSION="2.4.20"
@@ -226,6 +240,8 @@ if [[ "${1:-}" == "--latest-published" ]]; then
             LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.8"
             ;;
         0.8.0-rc11)
+            GROUP="io.github.apdelrahman1911"
+            GROUP_PATH="${GROUP//.//}"
             CURRENT_SOURCE_CONSUMER=1
             # Immutable f4685604b726 producer, verified by Maven run 41599454261/1.
             LAN_METADATA_KOTLIN_VERSION="2.4.20"
@@ -233,6 +249,8 @@ if [[ "${1:-}" == "--latest-published" ]]; then
             LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.8"
             ;;
         0.8.0-rc12)
+            GROUP="io.github.apdelrahman1911"
+            GROUP_PATH="${GROUP//.//}"
             CURRENT_SOURCE_CONSUMER=1
             # Immutable 4c25bf28a9c1 producer; Maven run 42364155910/1.
             LAN_METADATA_KOTLIN_VERSION="2.4.20"
@@ -240,6 +258,8 @@ if [[ "${1:-}" == "--latest-published" ]]; then
             LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.8"
             ;;
         0.8.0-rc13)
+            GROUP="io.github.apdelrahman1911"
+            GROUP_PATH="${GROUP//.//}"
             CURRENT_SOURCE_CONSUMER=1
             # Immutable a8f846a55f12 producer; Maven run 44450733359/1.
             LAN_METADATA_KOTLIN_VERSION="2.4.20"
@@ -247,6 +267,8 @@ if [[ "${1:-}" == "--latest-published" ]]; then
             LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.8"
             ;;
         0.8.0-rc15)
+            GROUP="io.github.apdelrahman1911"
+            GROUP_PATH="${GROUP//.//}"
             CURRENT_SOURCE_CONSUMER=1
             # Immutable 830107806988 producer; Maven run 49371226792/2 (rc14 was never published).
             LAN_METADATA_KOTLIN_VERSION="2.4.20"

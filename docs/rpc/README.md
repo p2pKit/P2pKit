@@ -1,6 +1,7 @@
 # Optional organization-LAN RPC
 
-RPC is published under `io.github.apdelrahman1911:p2p-rpc`. Use
+RPC is published under `io.github.p2pkit:p2p-rpc` (migrated from
+`io.github.apdelrahman1911:p2p-rpc` after `0.8.0-rc15`). Use
 [`LATEST_PUBLISHED_VERSION`](../../gradle.properties) consistently for RPC, core
 and LAN; the [release records](../README.md#test-and-release) bind each immutable
 source, hosted qualification and published application set. The example below
@@ -93,11 +94,12 @@ original connection through scoped operations, and await its exact cleanup.
 
 ## Dependency and source-workspace integration
 
-Use the matching published core/LAN/RPC version from Maven Central:
+Use the matching published core/LAN/RPC version from Maven Central (for
+`0.8.0-rc15` and earlier, use `io.github.apdelrahman1911`):
 
 ```kotlin
 commonMain.dependencies {
-    implementation("io.github.apdelrahman1911:p2p-rpc:0.8.0-rc15")
+    implementation("io.github.p2pkit:p2p-rpc:0.8.0-rc16")
 }
 ```
 

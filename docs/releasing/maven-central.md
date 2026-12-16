@@ -1,7 +1,9 @@
 # Maven Central publication
 
-P2pKit publishes under the owner-verified namespace
-`io.github.apdelrahman1911`. The protected workflow is
+P2pKit publishes under the owner-verified namespace `io.github.p2pkit`
+(migrated from `io.github.apdelrahman1911` after `0.8.0-rc15`; historical
+releases `<= 0.8.0-rc15` remain immutable under `io.github.apdelrahman1911`).
+The protected workflow is
 `.github/workflows/publish-maven-central.yml`; it is tag-triggered and uses the
 `maven-central` GitHub Environment for irreversible publication.
 

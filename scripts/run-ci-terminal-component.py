@@ -148,9 +148,11 @@ def release_source_check(released, env):
     # Reuse canonical version parsing; this release-only import is not part of
     # dependency generation. Never run current-main fixtures for an old release.
     import application_release_version
+    import central_bundle_evidence
     version = application_release_version.repository_version(original)['canonicalVersion']
+    expected_group = central_bundle_evidence.group_for_version(version)
     require(not version.endswith('-SNAPSHOT') and
-            dependency.read(original / 'gradle.properties').decode().splitlines().count('GROUP=io.github.apdelrahman1911') == 1,
+            dependency.read(original / 'gradle.properties').decode().splitlines().count('GROUP=' + expected_group) == 1,
             'RELEASE_VERSION')
     if env['GITHUB_JOB'] == 'publish-release':
         require(source['commit'] == env['GITHUB_SHA'] and env['GITHUB_REF'] == 'refs/tags/v' + version, 'RELEASE_VERSION')

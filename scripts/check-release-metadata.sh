@@ -41,8 +41,21 @@ require_file gradle.properties
 VERSION="$(sed -n 's/^VERSION_NAME=//p' "$ROOT/gradle.properties" | tr -d '[:space:]')"
 LATEST_PUBLISHED="$(sed -n 's/^LATEST_PUBLISHED_VERSION=//p' "$ROOT/gradle.properties" | tr -d '[:space:]')"
 GROUP="$(sed -n 's/^GROUP=//p' "$ROOT/gradle.properties" | tr -d '[:space:]')"
-EXPECTED_GROUP="io.github.apdelrahman1911"
+EXPECTED_GROUP="io.github.p2pkit"
+HISTORICAL_GROUP="io.github.apdelrahman1911"
 RELEASE_RECORD="docs/releases/$LATEST_PUBLISHED.md"
+
+group_for_published_version() {
+    case "$1" in
+        0.7.0-rc2|0.7.0-rc3|0.8.0-rc[1-9]|0.8.0-rc1[0-5])
+            printf '%s\n' "$HISTORICAL_GROUP"
+            ;;
+        *)
+            printf '%s\n' "$EXPECTED_GROUP"
+            ;;
+    esac
+}
+PUBLISHED_GROUP="$(group_for_published_version "$LATEST_PUBLISHED")"
 
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]] || {
     echo "FATAL: VERSION_NAME must be SemVer with an optional prerelease/snapshot, got '$VERSION'" >&2
@@ -75,7 +88,12 @@ else
 fi
 require_pattern README.md \
     "^[[:space:]*_]*Latest[[:space:]]+published[[:space:]]+version[[:space:]*_]*:[[:space:]*_\`]*$PUBLISHED_PATTERN$VERSION_END"
-require_text README.md "\`$GROUP:p2p-core:$LATEST_PUBLISHED\`"
+if [[ "$PUBLISHED_GROUP" == "$GROUP" ]]; then
+    require_text README.md "\`$GROUP:p2p-core:$LATEST_PUBLISHED\`"
+else
+    require_text README.md "\`$GROUP:p2p-core:$VERSION\`"
+    require_text README.md "\`$PUBLISHED_GROUP\`"
+fi
 # This maintained document is deliberately high-level, not an independent
 # byte-level protocol oracle. Keep that distinction without freezing typography.
 require_pattern docs/architecture/specification.md \
@@ -86,7 +104,7 @@ require_pattern CHANGELOG.md "^##[[:space:]]+\`?$PUBLISHED_PATTERN$VERSION_END"
 require_pattern docs/guides/migrating-to-0.7.md \
     "^#[[:space:]]+Migrating[[:space:]]+from[[:space:]]+0\\.6\\.x[[:space:]]+to[[:space:]]+\`?0\\.7\\.0-rc3$VERSION_END"
 require_text docs/guides/migrating-to-0.7.md "\`$GROUP\`"
-require_text "$RELEASE_RECORD" "\`$GROUP:p2p-core:$LATEST_PUBLISHED\`"
+require_text "$RELEASE_RECORD" "\`$PUBLISHED_GROUP:p2p-core:$LATEST_PUBLISHED\`"
 require_text docs/releasing/maven-central.md "\`$GROUP\`"
 require_text build.gradle.kts "?: \"$GROUP\""
 
@@ -141,4 +159,4 @@ for current_release_file in \
         "$current_release_file still contains the former Maven group"
 done
 
-echo "RESULT: PASS — source $VERSION and published $GROUP:*:$LATEST_PUBLISHED metadata agree"
+echo "RESULT: PASS — source $GROUP:*:$VERSION and published $PUBLISHED_GROUP:*:$LATEST_PUBLISHED metadata agree"

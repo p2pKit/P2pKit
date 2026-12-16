@@ -1,6 +1,6 @@
 # P2pKit
 
-[![Maven Central](https://img.shields.io/maven-central/v/io.github.apdelrahman1911/p2p-core?label=Maven%20Central)](https://central.sonatype.com/artifact/io.github.apdelrahman1911/p2p-core/0.8.0-rc15)
+[![Maven Central](https://img.shields.io/maven-central/v/io.github.p2pkit/p2p-core?label=Maven%20Central)](https://central.sonatype.com/artifact/io.github.p2pkit/p2p-core)
 [![CI](https://github.com/p2pKit/P2pKit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/p2pKit/P2pKit/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
@@ -8,10 +8,11 @@ P2pKit is a Kotlin Multiplatform library for authenticated peer discovery,
 messaging, and durable file transfer over a reachable local network. It
 supports Android, JVM/Desktop, and iOS through one transport-independent API.
 
-**Current source version:** `0.8.0-rc15` (development release candidate).
+**Current source version:** `0.8.0-rc16` (development release candidate; Maven Central namespace migrated to `io.github.p2pkit`).
 **Latest published version:** `0.8.0-rc15`.
 
-`0.8.0-rc15` is available from Maven Central under `io.github.apdelrahman1911`.
+`0.8.0-rc15` is available from Maven Central under `io.github.apdelrahman1911`;
+releases from `0.8.0-rc16` onward publish under `io.github.p2pkit`.
 It delivers hot data-plane optimizations across wire framing, SHA-256 hashing,
 AEAD crypto, file transfer buffering, and LAN TCP transport, fixes concurrency,
 security, and platform correctness issues, and adds iOS durable file transfer
@@ -91,13 +92,15 @@ Supported consumer languages are Kotlin (Android, JVM/Desktop, and KMP) and
 Swift through the source-built XCFramework. Java is not supported as an
 end-to-end SDK integration; see the [Java interop limitations](docs/compatibility.md#consumer-languages-and-java-interop).
 
+> **Namespace migration:** Releases from `0.8.0-rc16` onward publish under `io.github.p2pkit` (migrated from `io.github.apdelrahman1911`; artifact IDs and Kotlin/Android `dev.p2pkit.*` packages are unchanged). For `0.8.0-rc15` and earlier, use `io.github.apdelrahman1911`.
+
 | Published module | Purpose |
 | --- | --- |
-| `io.github.apdelrahman1911:p2p-core:0.8.0-rc15` | Public API, protocol, security, sessions, and file transfer |
-| `io.github.apdelrahman1911:p2p-transport-lan:0.8.0-rc15` | Multiplatform LAN discovery and TCP transport |
-| `io.github.apdelrahman1911:p2p-rpc:0.8.0-rc15` | Optional typed organization-LAN RPC |
-| `io.github.apdelrahman1911:p2p-network-provisioning-android:0.8.0-rc15` | Optional Android provisioning sidecar |
-| `io.github.apdelrahman1911:p2p-network-provisioning-desktop:0.8.0-rc15` | Optional JVM/Desktop manual-endpoint sidecar |
+| `io.github.p2pkit:p2p-core:0.8.0-rc16` | Public API, protocol, security, sessions, and file transfer |
+| `io.github.p2pkit:p2p-transport-lan:0.8.0-rc16` | Multiplatform LAN discovery and TCP transport |
+| `io.github.p2pkit:p2p-rpc:0.8.0-rc16` | Optional typed organization-LAN RPC |
+| `io.github.p2pkit:p2p-network-provisioning-android:0.8.0-rc16` | Optional Android provisioning sidecar |
+| `io.github.p2pkit:p2p-network-provisioning-desktop:0.8.0-rc16` | Optional JVM/Desktop manual-endpoint sidecar |
 
 ### Kotlin Multiplatform
 
@@ -105,8 +108,8 @@ end-to-end SDK integration; see the [Java interop limitations](docs/compatibilit
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.apdelrahman1911:p2p-core:0.8.0-rc15")
-            implementation("io.github.apdelrahman1911:p2p-transport-lan:0.8.0-rc15")
+            implementation("io.github.p2pkit:p2p-core:0.8.0-rc16")
+            implementation("io.github.p2pkit:p2p-transport-lan:0.8.0-rc16")
         }
     }
 }
@@ -116,9 +119,9 @@ kotlin {
 
 ```kotlin
 dependencies {
-    implementation("io.github.apdelrahman1911:p2p-transport-lan-android:0.8.0-rc15")
+    implementation("io.github.p2pkit:p2p-transport-lan-android:0.8.0-rc16")
     // Optional hotspot/Wi-Fi provisioning:
-    implementation("io.github.apdelrahman1911:p2p-network-provisioning-android-android:0.8.0-rc15")
+    implementation("io.github.p2pkit:p2p-network-provisioning-android-android:0.8.0-rc16")
 }
 ```
 
@@ -126,9 +129,9 @@ dependencies {
 
 ```kotlin
 dependencies {
-    implementation("io.github.apdelrahman1911:p2p-transport-lan-jvm:0.8.0-rc15")
+    implementation("io.github.p2pkit:p2p-transport-lan-jvm:0.8.0-rc16")
     // Optional manual-endpoint provisioning:
-    implementation("io.github.apdelrahman1911:p2p-network-provisioning-desktop:0.8.0-rc15")
+    implementation("io.github.p2pkit:p2p-network-provisioning-desktop:0.8.0-rc16")
 }
 ```
 

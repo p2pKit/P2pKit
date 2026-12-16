@@ -169,6 +169,7 @@ check() {
 
     xmllint --noout "$pom" >/dev/null 2>&1 || invalid="$invalid malformed-pom"
     local pom_group pom_artifact pom_version pom_name pom_description pom_url
+    local pom_org_name pom_org_url
     local pom_license pom_developer pom_developer_email pom_developer_org
     local pom_developer_org_url pom_scm
     pom_group="$(xmllint --xpath "string(/*[local-name()='project']/*[local-name()='groupId'])" "$pom")"
@@ -177,6 +178,8 @@ check() {
     pom_name="$(xmllint --xpath "string(/*[local-name()='project']/*[local-name()='name'])" "$pom")"
     pom_description="$(xmllint --xpath "string(/*[local-name()='project']/*[local-name()='description'])" "$pom")"
     pom_url="$(xmllint --xpath "string(/*[local-name()='project']/*[local-name()='url'])" "$pom")"
+    pom_org_name="$(xmllint --xpath "string(/*[local-name()='project']/*[local-name()='organization']/*[local-name()='name'])" "$pom")"
+    pom_org_url="$(xmllint --xpath "string(/*[local-name()='project']/*[local-name()='organization']/*[local-name()='url'])" "$pom")"
     pom_license="$(xmllint --xpath "string(/*[local-name()='project']/*[local-name()='licenses']/*[local-name()='license']/*[local-name()='name'])" "$pom")"
     pom_developer="$(xmllint --xpath "string(/*[local-name()='project']/*[local-name()='developers']/*[local-name()='developer']/*[local-name()='id'])" "$pom")"
     pom_developer_email="$(xmllint --xpath "string(/*[local-name()='project']/*[local-name()='developers']/*[local-name()='developer']/*[local-name()='email'])" "$pom")"
@@ -189,11 +192,13 @@ check() {
     [[ "$pom_version" == "$VERSION" ]] || invalid="$invalid pom-version"
     [[ -n "$pom_name" && -n "$pom_description" && "$pom_url" == "https://github.com/p2pKit/P2pKit" ]] ||
         invalid="$invalid pom-project-metadata"
+    [[ "$pom_org_name" == "P2pkit" && "$pom_org_url" == "https://github.com/p2pKit" ]] ||
+        invalid="$invalid pom-organization-metadata"
     [[ "$pom_license" == "The Apache License, Version 2.0" ]] || invalid="$invalid pom-license"
     [[ -n "$pom_developer" && "$pom_scm" == "https://github.com/p2pKit/P2pKit" ]] ||
         invalid="$invalid pom-ownership"
     [[ "$pom_developer_email" == "apdelrahman1911@users.noreply.github.com" &&
-       "$pom_developer_org" == "p2pKit" &&
+       "$pom_developer_org" == "P2pkit" &&
        "$pom_developer_org_url" == "https://github.com/p2pKit" ]] ||
         invalid="$invalid pom-developer-metadata"
 

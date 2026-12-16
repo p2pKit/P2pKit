@@ -127,9 +127,11 @@ class RecoveryTests(unittest.TestCase):
                                          self.api.data["/actions/workflows/publish-maven-central.yml"])
 
     def bundle(self):
+        group = R.D.B.group_for_version(VERSION)
+        group_path = group.replace(".", "/")
         files = {}
         for original in B.BASES:
-            name = original.replace(B.VERSION, VERSION)
+            name = original.replace("io/github/p2pkit/", group_path + "/").replace(B.VERSION, VERSION)
             data = (b'{"fixture":"synthetic tooling metadata"}' if name.endswith("-kotlin-tooling-metadata.json")
                     else b"SYNTHETIC NON-ARTIFACT " + name.encode())
             files[name] = data
@@ -139,7 +141,7 @@ class RecoveryTests(unittest.TestCase):
         stem = "p2pkit-" + VERSION + "-central-bundle"
         binary = zipped(files)
         manifest = "".join(hashlib.sha256(raw).hexdigest() + "  " + name + "\n" for name, raw in sorted(files.items())).encode()
-        summary = {"schemaVersion": 2, "group": "io.github.apdelrahman1911", "version": VERSION,
+        summary = {"schemaVersion": 2, "group": group, "version": VERSION,
                    "signingKeyFingerprint": B.FINGERPRINT, "bundleFile": stem + ".zip", "bundleSha256": hashlib.sha256(binary).hexdigest(),
                    "bundleSizeBytes": len(binary), "signedFiles": 121, "sourceSha": SOURCE, "sourceTree": TREE,
                    "manifestSha256": hashlib.sha256(manifest).hexdigest(), "publicKeyFile": stem + ".public.asc",
