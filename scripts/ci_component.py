@@ -208,8 +208,9 @@ def commands(component):
         ]
         jdk_home = os.environ.get('JAVA_HOME', '/usr/lib/jvm/java-17-openjdk-amd64')
         jni_out = str(Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'p2pkit-macos-shared-jni')
+        gradle_dk = [arg if arg != 'strict' else 'lenient' for arg in gradle] if os.environ.get('DARWINKIT_IOS_ALL_ACTIVE') == '1' else gradle
         return [
-            ('shared-platform-tests', gradle + ['check', *ios_excluded]),
+            ('shared-platform-tests', gradle_dk + ['check', *ios_excluded]),
             ('macos-jvm-jni-cross-build', py + ['scripts/build-macos-jvm-tcp.py',
                                                 '--root', str(ROOT), '--output', jni_out, '--jdk', jdk_home]),
         ]

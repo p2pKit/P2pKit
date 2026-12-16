@@ -57,10 +57,15 @@ def main() -> None:
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
-        digest, name = line.split()
+        digest, spec = line.split()
+        if spec.startswith(("http://", "https://")):
+            url = spec
+            name = spec.rsplit("/", 1)[-1]
+        else:
+            name = spec
+            url = f"https://github.com/JetBrains/kotlin/releases/download/v{version}/{name}"
         dest = cache / name
         if not dest.is_file() or prep.sha256_file(dest) != digest:
-            url = f"https://github.com/JetBrains/kotlin/releases/download/v{version}/{name}"
             prep.download_url(url, dest)
             if prep.sha256_file(dest) != digest:
                 sys.exit(f"SHA-256 mismatch for {name}")

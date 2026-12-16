@@ -74,7 +74,7 @@ def main():
         jni_md_inc = args.jdk / 'include/darwin'
         if not jni_md_inc.is_dir():
             jni_md_inc = args.jdk / 'include/linux'
-        command = [clang, '-target', 'arm64-apple-macos14.0', '-isysroot', str(sdk), f'-fuse-ld={ld64_lld}',
+        command = [clang, '-target', 'arm64-apple-macos14.0', '-isysroot', str(sdk), f'--ld-path={ld64_lld}',
                    '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wpedantic',
                    '-O2', '-fvisibility=hidden',
                    '-dynamiclib', '-pthread', '-Wl,-install_name,@rpath/libp2pkit_lan_socket.dylib',

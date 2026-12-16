@@ -9,6 +9,10 @@ class ModularPolicyTests < Minitest::Test
     Dir.mktmpdir('modular-policy-') do |dir|
       FileUtils.mkdir_p(File.join(dir, '.github'))
       FileUtils.cp_r(File.join(ROOT, '.github/workflows'), File.join(dir, '.github/workflows'))
+      FileUtils.mkdir_p(File.join(dir, 'scripts'))
+      %w[ci_component.py ci_qualification.py].each do |script|
+        FileUtils.cp(File.join(ROOT, 'scripts', script), File.join(dir, 'scripts', script))
+      end
       path = File.join(dir, relative)
       old = File.read(path)
       raise 'missing mutation input' unless old.include?(before)

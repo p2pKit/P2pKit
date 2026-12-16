@@ -91,7 +91,7 @@ jobs:
         if: ${{ inputs.component == 'apple-arm64' || inputs.component == 'apple-x64' || inputs.component == 'compatibility' || inputs.component == 'consumers' || inputs.component == 'desktop-macos' || inputs.component == 'macos-shared' || inputs.component == 'bundle-diagnostic' || inputs.component == 'published-consumers-diagnostic' || inputs.component == 'consumers-pom-diagnostic' || inputs.component == 'apple-keyboard-diagnostic' }}
         uses: ios-linux/darwinkit/actions/setup-toolchain@cfa7e602f811fa6ac20380a2e46a3b4559918b57
         with:
-          install_xtool: ${{ (inputs.component == 'apple-arm64' || inputs.component == 'apple-x64' || inputs.component == 'compatibility' || inputs.component == 'consumers' || inputs.component == 'bundle-diagnostic' || inputs.component == 'published-consumers-diagnostic' || inputs.component == 'consumers-pom-diagnostic' || inputs.component == 'apple-keyboard-diagnostic') && 'true' || 'false' }}
+          install_xtool: ${{ (inputs.component == 'apple-arm64' || inputs.component == 'apple-x64' || inputs.component == 'compatibility' || inputs.component == 'consumers' || inputs.component == 'macos-shared' || inputs.component == 'bundle-diagnostic' || inputs.component == 'published-consumers-diagnostic' || inputs.component == 'consumers-pom-diagnostic' || inputs.component == 'apple-keyboard-diagnostic') && 'true' || 'false' }}
           install_x86sim: ${{ inputs.component == 'apple-arm64' && 'true' || 'false' }}
           install_rcodesign: ${{ (inputs.component == 'desktop-macos' || inputs.component == 'macos-shared') && 'true' || 'false' }}
           install_packaging_tools: ${{ inputs.component == 'desktop-macos' && 'true' || 'false' }}
@@ -133,10 +133,10 @@ jobs:
                 bash "$DARWINKIT_SRC_DIR/integrations/kotlin-linux-apple/scripts/build-fast.sh"
               echo "DARWINKIT_PATCHED_UTILS_JAR=$RUNNER_TEMP/darwinkit-patch/patched-utils.jar" >> "$GITHUB_ENV"
               ;;
-            compatibility|consumers|bundle-diagnostic|published-consumers-diagnostic|consumers-pom-diagnostic)
+            compatibility|consumers|macos-shared|bundle-diagnostic|published-consumers-diagnostic|consumers-pom-diagnostic)
               bash scripts/darwinkit-prepare-ios-all.sh "$DARWINKIT_SRC_DIR" "$RUNNER_TEMP/darwinkit-ios-all"
               ;;
-            desktop-macos|macos-shared)
+            desktop-macos)
               bash "$DARWINKIT_SRC_DIR/qualification/scripts/setup/xtool-linker.sh" "$RUNNER_TEMP/darwinkit-linker"
               echo "LD64_LLD=$RUNNER_TEMP/darwinkit-linker/bin/ld64.lld" >> "$GITHUB_ENV"
               ;;

@@ -170,7 +170,11 @@ def main() -> int:
     dist_base = ROOT / "samples/p2p-sample-desktop-ui/build/compose/binaries/main"
     linux_app_dir = dist_base / "app/P2pKit Sample/lib/app"
     if not linux_app_dir.is_dir():
-        raise RuntimeError(f"Expected Gradle Desktop UI JAR directory at {linux_app_dir}")
+        candidates = sorted(dist_base.glob("app/*/lib/app"))
+        if candidates:
+            linux_app_dir = candidates[0]
+    if not linux_app_dir.is_dir():
+        raise RuntimeError(f"Expected Gradle Desktop UI JAR directory under {dist_base}/app/*/lib/app")
 
     # Stage clean macOS app layout outside dist_base/app first, then replace dist_base/app cleanly.
     stage_root = work / "stage"
@@ -198,6 +202,12 @@ def main() -> int:
         symlinks=False,
         ignore=shutil.ignore_patterns("jmods", "demo", "man", "src.zip"),
     )
+    for cur_root, cur_dirs, cur_files in os.walk(runtime_home_dst):
+        cur_p = Path(cur_root)
+        os.chmod(cur_p, cur_p.stat().st_mode | 0o200)
+        for fn in cur_files:
+            fp = cur_p / fn
+            os.chmod(fp, fp.stat().st_mode | 0o200)
 
     # Cross-compile genuine arm64 Mach-O launcher binary on Linux.
     launcher_c = work / "launcher.c"
@@ -210,7 +220,7 @@ def main() -> int:
             "arm64-apple-macos14.0",
             "-isysroot",
             str(macos_sdk),
-            f"-fuse-ld={ld64_lld}",
+            f"--ld-path={ld64_lld}",
             "-O2",
             "-Wall",
             "-Wextra",
