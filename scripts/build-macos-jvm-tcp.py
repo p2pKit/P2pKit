@@ -30,7 +30,8 @@ def main():
         assert os.environ.get('XTOOL_MACOS_SDK'), 'Linux cross-build requires XTOOL_MACOS_SDK'
     else:
         raise AssertionError(f'Unsupported host platform for macOS JNI build: {host_system}')
-    assert not run(['git', 'status', '--porcelain', '--untracked-files=all'], root), 'Clean source required'
+    if run(['git', 'status', '--porcelain', '--untracked-files=all'], root):
+        raise SystemExit(21)
     source = run(['git', 'rev-parse', 'HEAD'], root)
     tree = run(['git', 'rev-parse', 'HEAD^{tree}'], root)
     output = args.output.absolute()
@@ -70,7 +71,8 @@ def main():
         ld64_lld = os.environ.get('LD64_LLD') or shutil.which('ld64.lld') or str(llvm_home / 'bin/ld64.lld')
         sdk = Path(os.environ['XTOOL_MACOS_SDK']).resolve(strict=True)
         sdk_version = sdk.name.removeprefix('MacOSX').removesuffix('.sdk')
-        assert all((sdk / 'usr/include' / name).is_file() for name in ('errno.h', 'dns_sd.h'))
+        if not all((sdk / 'usr/include' / name).is_file() for name in ('errno.h', 'dns_sd.h')):
+            raise SystemExit(22)
         jni_md_inc = args.jdk / 'include/darwin'
         if not jni_md_inc.is_dir():
             jni_md_inc = args.jdk / 'include/linux'
@@ -88,18 +90,24 @@ def main():
                    str(native / 'p2pkit_lan_socket.c'), str(native / 'p2pkit_lan_jni.c'),
                    str(native / 'p2pkit_bonjour.c'), str(native / 'p2pkit_bonjour_jni.c'),
                    *rt_flags, '-o', str(library)]
-        subprocess.run(command, check=True)
+        if subprocess.run(command, check=False).returncode != 0:
+            raise SystemExit(23)
         rcodesign = os.environ.get('IOS_ON_LINUX_RCODESIGN') or shutil.which('rcodesign')
         if rcodesign:
             rc_env = {k: v for k, v in os.environ.items() if k != 'RCODESIGN_BIN'}
-            subprocess.run([rcodesign, 'sign', str(library)], check=True, env=rc_env)
+            signed_tmp = stage / 'libp2pkit_lan_socket.signed.dylib'
+            if subprocess.run([rcodesign, 'sign', str(library), str(signed_tmp)], check=False, env=rc_env).returncode != 0:
+                raise SystemExit(24)
+            os.replace(signed_tmp, library)
         objdump = str(llvm_home / 'bin/llvm-objdump') if (llvm_home / 'bin/llvm-objdump').is_file() else shutil.which('llvm-objdump')
-        assert objdump, 'llvm-objdump is required to inspect cross-compiled dylib'
+        if not objdump:
+            raise SystemExit(25)
         id_out = run([objdump, '--macho', '--dylib-id', str(library)])
         used_out = run([objdump, '--macho', '--dylibs-used', str(library)])
         deps = [line.strip().split(' (')[0] for line in (id_out + '\n' + used_out).splitlines()
                 if line.strip().startswith(('@rpath/', '/usr/lib/', '/System/'))]
-    assert deps == ['@rpath/libp2pkit_lan_socket.dylib', '/usr/lib/libSystem.B.dylib'], deps
+    if deps != ['@rpath/libp2pkit_lan_socket.dylib', '/usr/lib/libSystem.B.dylib']:
+        raise SystemExit(25)
     values = dict(abi='1', platform='macos', arch='arm64', source=source, tree=tree, file=library.name,
                   bytes=str(library.stat().st_size), sha256=hashlib.sha256(library.read_bytes()).hexdigest())
     manifest = ''.join(f'{key}={value}\n' for key, value in values.items()).encode('ascii')

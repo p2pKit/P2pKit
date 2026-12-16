@@ -9,8 +9,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import plistlib
-import re
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -51,26 +51,52 @@ def inspect_framework(fw_dir: Path) -> tuple[str, str, list[str], str]:
     if not binary.is_file():
         sys.exit(f"xcodebuild shim: framework binary missing: {binary}")
 
-    lipo = llvm_tool("llvm-lipo")
-    readobj = llvm_tool("llvm-readobj")
-    archs = subprocess.check_output([lipo, "-archs", str(binary)], text=True).split()
+    cpu_names = {0x0100000C: "arm64", 0x01000007: "x86_64"}
+    data = binary.read_bytes()
+    if len(data) < 8:
+        sys.exit(f"xcodebuild shim: truncated Mach-O binary {binary}")
+    slices = []
+    magic_be = struct.unpack_from(">I", data, 0)[0]
+    if magic_be in (0xCAFEBABE, 0xCAFEBABF):
+        nfat = struct.unpack_from(">I", data, 4)[0]
+        width = 20 if magic_be == 0xCAFEBABE else 32
+        for idx in range(nfat):
+            pos = 8 + idx * width
+            if width == 20:
+                _cpu, _sub, off, size, _align = struct.unpack_from(">IIIII", data, pos)
+            else:
+                _cpu, _sub, off, size, _align, _res = struct.unpack_from(">IIQQII", data, pos)
+            slices.append(data[off:off + size])
+    else:
+        slices.append(data)
+
+    archs: list[str] = []
+    platform_ids: set[int] = set()
+    for raw in slices:
+        if len(raw) < 32:
+            sys.exit(f"xcodebuild shim: truncated Mach-O slice in {binary}")
+        magic, cpu, _sub, _ft, ncmds, sizeofcmds, _flags, _res = struct.unpack_from("<8I", raw, 0)
+        if magic != 0xFEEDFACF or cpu not in cpu_names:
+            sys.exit(f"xcodebuild shim: unsupported Mach-O slice magic={hex(magic)} cpu={hex(cpu)} in {binary}")
+        archs.append(cpu_names[cpu])
+        offset = 32
+        for _ in range(ncmds):
+            cmd, cmdsize = struct.unpack_from("<II", raw, offset)
+            if cmd == 0x32:
+                platform_id = struct.unpack_from("<I", raw, offset + 8)[0]
+                platform_ids.add(platform_id)
+            offset += cmdsize
     if not archs:
         sys.exit(f"xcodebuild shim: unable to detect architectures in {binary}")
 
-    meta = subprocess.check_output([readobj, "--macho-version-min", str(binary)], text=True)
-    platforms = set(re.findall(r"Platform:\s*(\S+)", meta))
-    is_sim = any(p.lower() in ("iossimulator", "7") for p in platforms)
-    is_ios = any(p.lower() in ("ios", "2") for p in platforms)
-    if is_sim:
-        platform = "ios"
+    if 7 in platform_ids:
         variant = "simulator"
         lib_id = f"ios-{'_'.join(sorted(archs))}-simulator"
-    elif is_ios:
-        platform = "ios"
+    elif 2 in platform_ids:
         variant = ""
         lib_id = f"ios-{'_'.join(sorted(archs))}"
     else:
-        sys.exit(f"xcodebuild shim: unsupported Mach-O platform(s) {sorted(platforms)} in {binary}")
+        sys.exit(f"xcodebuild shim: unsupported Mach-O platform ID(s) {sorted(platform_ids)} in {binary}")
 
     return lib_id, exec_name, archs, variant
 

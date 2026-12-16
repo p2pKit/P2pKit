@@ -169,7 +169,7 @@ def main() -> int:
     )
     if jni_res.returncode != 0:
         print(f"build-desktop-macos phase 12 (jni) failed with exit {jni_res.returncode}", file=sys.stderr)
-        return 12
+        return jni_res.returncode if 21 <= jni_res.returncode <= 29 else 12
 
     # 3. Collect Desktop UI runtime JARs from Gradle's Linux distributable image (which already
     #    contains the packaged application JARs & P2pKit Sample.cfg) and replace Linux Skiko

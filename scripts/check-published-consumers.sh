@@ -119,9 +119,16 @@ else
 fi
 REPO_DIR="$WORK_DIR/repository"
 FIXTURE_DIR="$WORK_DIR/consumer"
+CONSUMER_PHASE=30
 cleanup_consumer_work() {
     local result=$?
     trap - EXIT
+    if [[ "${DARWINKIT_IOS_ALL_ACTIVE:-0}" == "1" && -z "$GRADLE_EXECUTOR" ]]; then
+        "$ROOT/gradlew" -p "$ROOT" --stop >/dev/null 2>&1 || true
+        if [[ "$result" -ne 0 && "$CONSUMER_PHASE" -ge 31 ]]; then
+            result="$CONSUMER_PHASE"
+        fi
+    fi
     if [[ -z "$GRADLE_EXECUTOR" && "$OWN_CONSUMER_WORK_DIR" == 1 && "$KEEP_CONSUMER_ARTIFACTS" != 1 ]]; then
         if ! rm -rf -- "$WORK_DIR"; then
             echo "FAIL: could not remove owned consumer work directory: $WORK_DIR" >&2
@@ -377,6 +384,7 @@ else
     if [[ "${DARWINKIT_IOS_ALL_ACTIVE:-0}" == "1" ]]; then
         darwinkit_verify_args+=("--dependency-verification=lenient")
     fi
+    CONSUMER_PHASE=31
     if [[ -n "$GRADLE_EXECUTOR" ]]; then
         (cd "$ROOT" && run_audit_consumer_gradle consumer-publish \
             "$CONSUMER_RECEIPT_DIR/consumer-publish.json" \
@@ -387,6 +395,7 @@ else
     CONSUMER_REPOSITORY="$REPO_DIR"
 fi
 
+CONSUMER_PHASE=32
 BASE="$REPO_DIR/$GROUP_PATH"
 CORE_JVM="$BASE/p2p-core-jvm/$VERSION/p2p-core-jvm-$VERSION.pom"
 LAN_JVM="$BASE/p2p-transport-lan-jvm/$VERSION/p2p-transport-lan-jvm-$VERSION.pom"
@@ -2073,6 +2082,7 @@ EOF
         "$@"
     fi
 }
+CONSUMER_PHASE=33
 if [[ -n "$GRADLE_EXECUTOR" ]]; then
     (cd "$ROOT" && run_consumer_gradle run_audit_consumer_gradle consumer-build \
         "$CONSUMER_RECEIPT_DIR/consumer-build.json" --no-daemon --console=plain -p "$FIXTURE_DIR" \
@@ -2091,6 +2101,7 @@ if [[ "$POM_DIAGNOSTIC" == 1 ]]; then
     exit 0
 fi
 
+CONSUMER_PHASE=34
 if [[ "$CONSUMER_PROFILE" == complete ]]; then
 CONSUMER_FRAMEWORK="$FIXTURE_DIR/kmpConsumer/build/bin/iosSimulatorArm64/debugFramework/P2pKitConsumer.framework/P2pKitConsumer"
 [[ -f "$CONSUMER_FRAMEWORK" ]] || fail "iOS 14 consumer framework was not linked"
@@ -2130,6 +2141,7 @@ PY_MACHO_CONSUMER
 fi
 fi
 
+CONSUMER_PHASE=35
 if [[ "$CURRENT_SOURCE_CONSUMER" == 1 ]]; then
     python3 - "$FIXTURE_DIR/androidConsumer/build/reports/embedded-jmdns/packaging.txt" <<'PY_PACKAGING_REPORT'
 from pathlib import Path

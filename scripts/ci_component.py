@@ -51,13 +51,18 @@ TRANSIENT_HTTP_PATTERNS = (
     b'status code 502',
     b'status code 503',
     b'status code 504',
+    b'Received status code ',
     b'Could not HEAD ',
     b'Could not GET ',
     b'Could not download ',
     b'Failed to download ',
     b'Connection reset',
+    b'Connection timed out',
     b'Read timed out',
     b'Connect timed out',
+    b'SocketException',
+    b'SSLHandshakeException',
+    b'Premature end of Content-Length',
     b'UnknownHostException',
     b'Temporary failure in name resolution',
     b'Remote host terminated the handshake',
@@ -325,7 +330,8 @@ def execute(component):
 
     def _run_with_tail_capture(argv, timeout):
         tail = bytearray()
-        tail_limit = 65536
+        tail_lock = threading.Lock()
+        tail_limit = 262144
         process = subprocess.Popen(
             argv, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )
@@ -338,9 +344,10 @@ def execute(component):
                         break
                     dst.write(chunk)
                     dst.flush()
-                    tail.extend(chunk)
-                    if len(tail) > tail_limit:
-                        del tail[:-tail_limit]
+                    with tail_lock:
+                        tail.extend(chunk)
+                        if len(tail) > tail_limit:
+                            del tail[:-tail_limit]
             finally:
                 src.close()
 

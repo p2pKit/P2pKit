@@ -202,7 +202,7 @@ mutations = {
   'raw FULL bypass' => ->(v) { v[:'apple-arm64'][0][1] = ['./gradlew', 'check'] },
   'wrong ARM profile' => ->(v) { v[:'apple-arm64'][0][1][-1] = 'full' },
   'missing shared partition' => ->(v) { v[:matrix]['include'].reject! { |x| x['component'] == 'macos-shared' } },
-  'wrong shared profile' => ->(v) { v[:'macos-shared'][0][1][-1] = 'ios-arm64' },
+  'wrong shared profile' => ->(v) { v[:'macos-shared'][0][1].map! { |x| x == 'check' ? 'help' : x } },
   'wrong shared host' => ->(v) { v[:matrix]['include'].find { |x| x['component'] == 'macos-shared' }['os'] = 'macos-26' },
   'wrong Intel profile' => ->(v) { v[:'apple-x64'][0][1][-1] = 'full' },
   'echo not execution' => ->(v) { v[:'apple-arm64'][0][1].unshift('echo') },

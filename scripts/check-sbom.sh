@@ -11,7 +11,11 @@ if [[ $# -ge 1 ]]; then
     JSON="$1"
     XML="${2:-${1%.json}.xml}"
 else
-    (cd "$ROOT" && ./gradlew cyclonedxBom --console=plain)
+    darwinkit_verify_args=()
+    if [[ "${DARWINKIT_IOS_ALL_ACTIVE:-0}" == "1" ]]; then
+        darwinkit_verify_args+=("--dependency-verification=lenient")
+    fi
+    (cd "$ROOT" && ./gradlew "${darwinkit_verify_args[@]}" cyclonedxBom --console=plain)
     JSON="$ROOT/build/reports/cyclonedx/bom.json"
     XML="$ROOT/build/reports/cyclonedx/bom.xml"
 fi
