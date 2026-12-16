@@ -141,12 +141,14 @@ jobs:
             desktop-macos)
               bash "$DARWINKIT_SRC_DIR/qualification/scripts/setup/xtool-linker.sh" "$RUNNER_TEMP/darwinkit-linker"
               echo "LD64_LLD=$RUNNER_TEMP/darwinkit-linker/bin/ld64.lld" >> "$GITHUB_ENV"
+              macos_sdk_ver="$(python3 -c 'import json, pathlib, plistlib, sys; s=pathlib.Path(sys.argv[1]).resolve(); print(json.loads((s/"SDKSettings.json").read_text()).get("Version","") if (s/"SDKSettings.json").is_file() else (plistlib.loads((s/"SDKSettings.plist").read_bytes()).get("Version","") if (s/"SDKSettings.plist").is_file() else "14.0"))' "$macos_sdk")"
               printf '#include <errno.h>\n#include <dns_sd.h>\nint p2pkit_probe(void){return 0;}\n' > "$RUNNER_TEMP/probe.c"
               /usr/lib/llvm-20/bin/clang -target arm64-apple-macos14.0 -isysroot "$macos_sdk" \
-                --ld-path="$RUNNER_TEMP/darwinkit-linker/bin/ld64.lld" \
                 -resource-dir /mnt/darwinkit/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/clang \
-                -dynamiclib -nodefaultlibs -lSystem "$RUNNER_TEMP/probe.c" -o "$RUNNER_TEMP/probe.dylib"
-              rm -f "$RUNNER_TEMP/probe.c" "$RUNNER_TEMP/probe.dylib"
+                -fPIC -c "$RUNNER_TEMP/probe.c" -o "$RUNNER_TEMP/probe.o"
+              "$RUNNER_TEMP/darwinkit-linker/bin/ld64.lld" -dylib -arch arm64 -platform_version macos 14.0 "${macos_sdk_ver:-14.0}" \
+                -syslibroot "$macos_sdk" "$RUNNER_TEMP/probe.o" -lSystem -o "$RUNNER_TEMP/probe.dylib"
+              rm -f "$RUNNER_TEMP/probe.c" "$RUNNER_TEMP/probe.o" "$RUNNER_TEMP/probe.dylib"
               ;;
           esac
       - name: Extract applesim and boot x86sim iOS Simulator on ubuntu-24.04

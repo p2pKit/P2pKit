@@ -65,12 +65,19 @@ def main():
         dependencies = run(['/usr/bin/otool', '-L', str(library)])
         deps = [line.strip().split(' (')[0] for line in dependencies.splitlines()[1:]]
     else:
+        import plistlib as _plistlib
         llvm_home = Path(os.environ.get('LLVM_HOME', '/usr/lib/llvm-20'))
         clang = str(llvm_home / 'bin/clang') if (llvm_home / 'bin/clang').is_file() else (shutil.which('clang-20') or shutil.which('clang'))
         assert clang, 'clang is required for Linux macOS JNI cross-build'
         ld64_lld = os.environ.get('LD64_LLD') or shutil.which('ld64.lld') or str(llvm_home / 'bin/ld64.lld')
         sdk = Path(os.environ['XTOOL_MACOS_SDK']).resolve(strict=True)
-        sdk_version = sdk.name.removeprefix('MacOSX').removesuffix('.sdk')
+        sdk_version = ''
+        if (sdk / 'SDKSettings.json').is_file():
+            sdk_version = str(json.loads((sdk / 'SDKSettings.json').read_text(encoding='utf-8')).get('Version', '')).strip()
+        elif (sdk / 'SDKSettings.plist').is_file():
+            sdk_version = str(_plistlib.loads((sdk / 'SDKSettings.plist').read_bytes()).get('Version', '')).strip()
+        if not sdk_version:
+            sdk_version = sdk.name.removeprefix('MacOSX').removesuffix('.sdk') or '14.0'
         if not all((sdk / 'usr/include' / name).is_file() for name in ('errno.h', 'dns_sd.h')):
             raise SystemExit(22)
         jni_md_inc = args.jdk / 'include/darwin'
@@ -78,20 +85,32 @@ def main():
             jni_md_inc = args.jdk / 'include/linux'
         xcode_app = Path(os.environ.get('XCODE_APP', '/mnt/darwinkit/Xcode.app'))
         swift_clang_res = xcode_app / 'Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/clang'
-        rt_flags = ['-nodefaultlibs', '-lSystem']
-        if (swift_clang_res / 'include/float.h').is_file():
-            rt_flags = ['-resource-dir', str(swift_clang_res), *rt_flags]
-        command = [clang, '-target', 'arm64-apple-macos14.0', '-isysroot', str(sdk), f'--ld-path={ld64_lld}',
-                   '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wpedantic',
-                   '-O2', '-fvisibility=hidden',
-                   '-dynamiclib', '-Wl,-install_name,@rpath/libp2pkit_lan_socket.dylib',
-                   '-I' + str(args.jdk / 'include'), '-I' + str(jni_md_inc),
-                   '-DP2P_LAN_BUILD_SOURCE="' + source + '"', '-DP2P_LAN_BUILD_TREE="' + tree + '"',
-                   str(native / 'p2pkit_lan_socket.c'), str(native / 'p2pkit_lan_jni.c'),
-                   str(native / 'p2pkit_bonjour.c'), str(native / 'p2pkit_bonjour_jni.c'),
-                   *rt_flags, '-o', str(library)]
+        res_flags = ['-resource-dir', str(swift_clang_res)] if (swift_clang_res / 'include/float.h').is_file() else []
+        sources = [
+            native / 'p2pkit_lan_socket.c',
+            native / 'p2pkit_lan_jni.c',
+            native / 'p2pkit_bonjour.c',
+            native / 'p2pkit_bonjour_jni.c',
+        ]
+        objs = []
+        for src in sources:
+            obj = stage / (src.stem + '.o')
+            compile_cmd = [clang, '-target', 'arm64-apple-macos14.0', '-isysroot', str(sdk),
+                           *res_flags, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wpedantic',
+                           '-O2', '-fPIC', '-fvisibility=hidden',
+                           '-I' + str(args.jdk / 'include'), '-I' + str(jni_md_inc),
+                           '-DP2P_LAN_BUILD_SOURCE="' + source + '"', '-DP2P_LAN_BUILD_TREE="' + tree + '"',
+                           '-c', str(src), '-o', str(obj)]
+            if subprocess.run(compile_cmd, check=False).returncode != 0:
+                raise SystemExit(23)
+            objs.append(obj)
+        command = [ld64_lld, '-dylib', '-arch', 'arm64', '-platform_version', 'macos', '14.0', sdk_version,
+                   '-syslibroot', str(sdk), '-install_name', '@rpath/libp2pkit_lan_socket.dylib',
+                   *[str(o) for o in objs], '-lSystem', '-o', str(library)]
         if subprocess.run(command, check=False).returncode != 0:
             raise SystemExit(23)
+        for obj in objs:
+            obj.unlink()
         rcodesign = os.environ.get('IOS_ON_LINUX_RCODESIGN') or shutil.which('rcodesign')
         if rcodesign:
             rc_env = {k: v for k, v in os.environ.items() if k != 'RCODESIGN_BIN'}

@@ -103,5 +103,13 @@ gradle.beforeProject { p ->
                 throw new GradleException("KGP resolved an unpatched HostManager for ${tName} in ${p.path}")
             }
         }
+        p.tasks.configureEach { task ->
+            def clsName = task.class.name
+            if (clsName.contains('XCFrameworkTask')) {
+                task.setOnlyIf { true }
+            } else if (clsName.contains('FatFrameworkTask')) {
+                task.setOnlyIf { task.frameworks.size() > 1 }
+            }
+        }
     }
 }

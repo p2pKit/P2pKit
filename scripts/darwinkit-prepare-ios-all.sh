@@ -117,9 +117,20 @@ export IOS_MIN="$ios_min"
 
 python3 -B "$repo_root/scripts/darwinkit_prepare_multi_kn.py"
 
-# Provide xcodebuild shim for `xcodebuild -version` and `xcodebuild -create-xcframework`
+# Provide xcodebuild, lipo, install_name_tool, and PlistBuddy shims so KGP's
+# FatFrameworkTask and XCFrameworkTask execute natively on ubuntu-24.04.
 cp "$repo_root/scripts/darwinkit-xcodebuild-shim.py" "$work/bin/xcodebuild"
 chmod 755 "$work/bin/xcodebuild"
+ln -sf "$llvm_home/bin/llvm-lipo" "$work/bin/lipo"
+if [[ -x "$llvm_home/bin/llvm-install-name-tool" ]]; then
+  ln -sf "$llvm_home/bin/llvm-install-name-tool" "$work/bin/install_name_tool"
+fi
+if command -v sudo >/dev/null 2>&1; then
+  sudo ln -sf "$work/bin/xcodebuild" /usr/bin/xcodebuild
+  sudo ln -sf "$llvm_home/bin/llvm-lipo" /usr/bin/lipo
+  sudo install -d -m 755 /usr/libexec
+  sudo install -m 755 "$repo_root/scripts/darwinkit-plistbuddy-shim.py" /usr/libexec/PlistBuddy
+fi
 
 # Wire init script and Kotlin/Native properties into GRADLE_USER_HOME so every
 # Gradle invocation (including isolated consumers and bundle scripts) inherits them.

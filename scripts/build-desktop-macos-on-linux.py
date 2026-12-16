@@ -220,33 +220,63 @@ def main() -> int:
 
     # Cross-compile genuine arm64 Mach-O launcher binary on Linux.
     launcher_c = work / "launcher.c"
+    launcher_o = work / "launcher.o"
     launcher_c.write_text(LAUNCHER_C, encoding="utf-8")
     launcher_bin = macos_dir / "P2pKit Sample"
     swift_clang_res = xcode_app / "Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/clang"
-    rt_flags = ["-nodefaultlibs", "-lSystem"]
-    if (swift_clang_res / "include/float.h").is_file():
-        rt_flags = ["-resource-dir", str(swift_clang_res), *rt_flags]
-    launcher_res = subprocess.run(
+    res_flags = ["-resource-dir", str(swift_clang_res)] if (swift_clang_res / "include/float.h").is_file() else []
+    sdk_resolved = macos_sdk.resolve(strict=True)
+    macos_sdk_ver = ""
+    if (sdk_resolved / "SDKSettings.json").is_file():
+        import json as _json
+        macos_sdk_ver = str(_json.loads((sdk_resolved / "SDKSettings.json").read_text(encoding="utf-8")).get("Version", "")).strip()
+    elif (sdk_resolved / "SDKSettings.plist").is_file():
+        macos_sdk_ver = str(plistlib.loads((sdk_resolved / "SDKSettings.plist").read_bytes()).get("Version", "")).strip()
+    if not macos_sdk_ver:
+        macos_sdk_ver = sdk_resolved.name.removeprefix("MacOSX").removesuffix(".sdk") or "14.0"
+    compile_res = subprocess.run(
         [
             clang,
             "-target",
             "arm64-apple-macos14.0",
             "-isysroot",
-            str(macos_sdk),
-            f"--ld-path={ld64_lld}",
+            str(sdk_resolved),
+            *res_flags,
             "-O2",
             "-Wall",
             "-Wextra",
             "-Werror",
+            "-c",
             str(launcher_c),
-            *rt_flags,
+            "-o",
+            str(launcher_o),
+        ],
+        check=False,
+    )
+    if compile_res.returncode != 0:
+        print(f"build-desktop-macos phase 14 (launcher compile) failed with exit {compile_res.returncode}", file=sys.stderr)
+        return 14
+    launcher_res = subprocess.run(
+        [
+            ld64_lld,
+            "-execute",
+            "-arch",
+            "arm64",
+            "-platform_version",
+            "macos",
+            "14.0",
+            macos_sdk_ver,
+            "-syslibroot",
+            str(sdk_resolved),
+            str(launcher_o),
+            "-lSystem",
             "-o",
             str(launcher_bin),
         ],
         check=False,
     )
     if launcher_res.returncode != 0:
-        print(f"build-desktop-macos phase 14 (launcher) failed with exit {launcher_res.returncode}", file=sys.stderr)
+        print(f"build-desktop-macos phase 14 (launcher link) failed with exit {launcher_res.returncode}", file=sys.stderr)
         return 14
     os.chmod(launcher_bin, 0o755)
 

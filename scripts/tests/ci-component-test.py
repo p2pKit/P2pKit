@@ -704,7 +704,7 @@ class SetupBaselineTests(unittest.TestCase):
                            existing=False, broken_jdk=False):
         source = (ROOT / 'scripts/setup-ci-component.sh').read_text()
         begin = source.index('# Windows Gradle must use the two setup-java installations')
-        end = source.index('# Shared-check, consumer/writer', begin)
+        end = source.index('# All Apple/macOS components now run on ubuntu-24.04', begin)
         with tempfile.TemporaryDirectory(prefix='ci JDK paths ') as temporary:
             root = Path(temporary).resolve()
             home = root / 'gradle home'
