@@ -40,7 +40,7 @@ def check_platform_policy(v)
   matrix = v[:matrix].fetch('include').to_h { |row| [row.fetch('component'), row] }
   {'apple-arm64' => ['ubuntu-24.04', 75, 'ios-arm64', 'native-platform-tests'],
    'apple-x64' => ['ubuntu-24.04', 75, 'ios-x64', 'native-platform-tests'],
-   'macos-shared' => ['ubuntu-24.04', 90, 'macos-shared', 'shared-platform-tests']}.each do |name, (os, minutes, profile, task)|
+   'macos-shared' => ['ubuntu-24.04', 120, 'macos-shared', 'shared-platform-tests']}.each do |name, (os, minutes, profile, task)|
     need(matrix.fetch(name).values_at('os', 'minutes', 'job_minutes') == [os, minutes, minutes + 10], 'Wrong native platform or operational budget')
     commands = v.fetch(name.to_sym)
     if name == 'apple-arm64'

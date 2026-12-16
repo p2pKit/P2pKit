@@ -2071,6 +2071,8 @@ run_consumer_gradle() {
             if [[ -n "${DARWINKIT_KN_HOME:-}" ]]; then
                 cat > "$WORK_DIR/gradle-home/gradle.properties" <<EOF
 kotlin.native.home=$DARWINKIT_KN_HOME
+kotlin.native.cacheKind=none
+kotlin.native.binary.enableDebugTransparentStepping=false
 kotlin.native.disableCompilerDaemon=true
 kotlin.native.jvmArgs=-Xmx4g
 kotlin.disableSwiftPMImport=true

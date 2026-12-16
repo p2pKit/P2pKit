@@ -33,7 +33,7 @@ COMPONENTS = {
     'compatibility': ('ubuntu-24.04', 120),
     # Explicit supported CLI candidate; hosted tests must qualify this context.
     'consumers': ('ubuntu-24.04', 120),
-    'macos-shared': ('ubuntu-24.04', 90),
+    'macos-shared': ('ubuntu-24.04', 120),
 }
 # Explicit focused diagnostics are not release components or aggregate inputs.
 # Workflow-call Apple/Android issue diagnostics are intentionally absent here:
@@ -325,7 +325,7 @@ def execute(component):
         joined = ' '.join(str(part) for part in argv)
         return any(token in joined for token in (
             'gradlew', 'check-published-consumers.sh', 'check-publish-artifacts.sh',
-            'build-central-portal-bundle-test.sh', 'check-sbom.sh',
+            'build-central-portal-bundle-test.sh', 'check-sbom.sh', 'check-lock-write-policy-test.sh',
         ))
 
     def _run_with_tail_capture(argv, timeout):
@@ -386,7 +386,7 @@ def execute(component):
             if exit_code == 0 or attempt >= max_attempts:
                 break
             if any(pat in tail for pat in TRANSIENT_HTTP_PATTERNS):
-                backoff = 10 * (2 ** (attempt - 1))
+                backoff = 15 * (2 ** (attempt - 1))
                 print(
                     f'ci_component: transient HTTP/network error in {name} '
                     f'(attempt {attempt}/{max_attempts}); retrying in {backoff}s...',

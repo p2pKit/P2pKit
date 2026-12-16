@@ -222,12 +222,10 @@ def main() -> int:
     launcher_c = work / "launcher.c"
     launcher_c.write_text(LAUNCHER_C, encoding="utf-8")
     launcher_bin = macos_dir / "P2pKit Sample"
-    clang_res_dirs = sorted(
-        (xcode_app / "Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang").glob("*")
-    )
+    swift_clang_res = xcode_app / "Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/clang"
     rt_flags = ["-nodefaultlibs", "-lSystem"]
-    if clang_res_dirs and (clang_res_dirs[-1] / "lib/darwin/libclang_rt.osx.a").is_file():
-        rt_flags.append(str(clang_res_dirs[-1] / "lib/darwin/libclang_rt.osx.a"))
+    if (swift_clang_res / "include/float.h").is_file():
+        rt_flags = ["-resource-dir", str(swift_clang_res), *rt_flags]
     launcher_res = subprocess.run(
         [
             clang,

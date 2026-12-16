@@ -63,7 +63,7 @@ class ComponentTests(unittest.TestCase):
                     ('apple-x64', 'ubuntu-24.04', 75), ('desktop-linux', 'ubuntu-24.04', 75),
                     ('desktop-windows', 'windows-2025', 75), ('desktop-macos', 'ubuntu-24.04', 75),
                     ('security', 'ubuntu-24.04', 30), ('compatibility', 'ubuntu-24.04', 120),
-                    ('consumers', 'ubuntu-24.04', 120), ('macos-shared', 'ubuntu-24.04', 90)]
+                    ('consumers', 'ubuntu-24.04', 120), ('macos-shared', 'ubuntu-24.04', 120)]
         self.assertEqual(C.matrix('all'), {'include': [dict(component=name, os=host,
                          minutes=minutes, job_minutes=minutes + 10) for name, host, minutes in expected]})
 
@@ -301,7 +301,7 @@ class ComponentTests(unittest.TestCase):
 
     def test_native_platform_acceptance_preserved(self):
         self.assertIn('ios-arm64', C.commands('apple-arm64')[0][1])
-        self.assertEqual(C.COMPONENTS['macos-shared'], ('ubuntu-24.04', 90))
+        self.assertEqual(C.COMPONENTS['macos-shared'], ('ubuntu-24.04', 120))
         self.assertEqual(C.commands('macos-shared')[0][0], 'shared-platform-tests')
         self.assertEqual(C.commands('macos-shared')[1][0], 'macos-jvm-jni-cross-build')
         self.assertIn('ios-x64', C.commands('apple-x64')[0][1])

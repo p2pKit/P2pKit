@@ -6,28 +6,37 @@ if (!xtoolWork || !xtoolTarget) {
     return
 }
 
+def kotlinVer = System.getenv('KOTLIN_VERSION') ?: '2.4.20'
 def mavenOverlay = new File(xtoolWork, 'maven')
 def addOverlay = { repos ->
-    if (mavenOverlay.isDirectory() && !repos.findByName('xtoolPatchedNativeUtils')) {
-        repos.maven {
-            name = 'xtoolPatchedNativeUtils'
-            url = mavenOverlay.toURI()
-            metadataSources {
-                mavenPom()
-                artifact()
-            }
-            content {
-                includeModule('org.jetbrains.kotlin', 'kotlin-native-utils')
-                includeModule('org.jetbrains.kotlin', 'kotlin-compiler-embeddable')
+    if (mavenOverlay.isDirectory()) {
+        def existing = repos.findByName('xtoolPatchedNativeUtils')
+        if (existing == null) {
+            existing = repos.maven {
+                name = 'xtoolPatchedNativeUtils'
+                url = mavenOverlay.toURI()
+                metadataSources {
+                    mavenPom()
+                    ignoreGradleMetadataRedirection()
+                }
+                content {
+                    ['kotlin-native-utils', 'kotlin-compiler-embeddable'].each {
+                        includeVersion('org.jetbrains.kotlin', it, kotlinVer)
+                    }
+                }
             }
         }
-        // Keep the patched overlay first so KGP resolves patched HostManager/AppleConfigurablesImpl.
-        def added = repos.findByName('xtoolPatchedNativeUtils')
-        if (added != null && repos.indexOf(added) > 0) {
-            repos.remove(added)
-            repos.addFirst(added)
+        if (existing != null && repos.indexOf(existing) > 0) {
+            repos.remove(existing)
+            repos.addFirst(existing)
         }
     }
+}
+
+beforeSettings { s ->
+    addOverlay(s.pluginManagement.repositories)
+    addOverlay(s.buildscript.repositories)
+    addOverlay(s.dependencyResolutionManagement.repositories)
 }
 
 gradle.settingsEvaluated { s ->

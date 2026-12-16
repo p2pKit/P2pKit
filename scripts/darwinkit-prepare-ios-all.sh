@@ -127,12 +127,16 @@ mkdir -p "$gradle_home/init.d"
 cp "$repo_root/scripts/darwinkit-ios-all.init.gradle" "$gradle_home/init.d/darwinkit-ios-all.gradle"
 cat > "$gradle_home/darwinkit-ios-all.properties" <<EOF
 kotlin.native.home=$work/kn
+kotlin.native.cacheKind=none
+kotlin.native.binary.enableDebugTransparentStepping=false
 kotlin.native.disableCompilerDaemon=true
 kotlin.native.jvmArgs=-Xmx4g
 kotlin.disableSwiftPMImport=true
 EOF
 touch "$gradle_home/gradle.properties"
 grep -Fv 'kotlin.native.home=' "$gradle_home/gradle.properties" \
+  | grep -Fv 'kotlin.native.cacheKind=' \
+  | grep -Fv 'kotlin.native.binary.enableDebugTransparentStepping=' \
   | grep -Fv 'kotlin.native.disableCompilerDaemon=' \
   | grep -Fv 'kotlin.native.jvmArgs=' \
   | grep -Fv 'kotlin.disableSwiftPMImport=' \
@@ -150,6 +154,8 @@ if [[ -n "${GITHUB_ENV:-}" ]]; then
     echo "DARWINKIT_PATCHED_UTILS_JAR=$work/patched-utils.jar"
     echo "DARWINKIT_KN_HOME=$work/kn"
     echo "DARWINKIT_INIT_GRADLE=$gradle_home/init.d/darwinkit-ios-all.gradle"
+    echo "KOTLIN_VERSION=$kotlin_version"
+    echo "CLANG_RESOURCE_DIR=$work/tc/apple-iphonesim/lib/swift/clang"
     echo "XTOOL_WORK=$work"
     echo "XTOOL_KONAN_TARGET=ios_all"
     echo "XTOOL_IOS_DEVICE_SDK=$device_sdk"

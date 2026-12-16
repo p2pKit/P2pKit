@@ -77,10 +77,10 @@ def main():
         if not jni_md_inc.is_dir():
             jni_md_inc = args.jdk / 'include/linux'
         xcode_app = Path(os.environ.get('XCODE_APP', '/mnt/darwinkit/Xcode.app'))
-        clang_res_dirs = sorted((xcode_app / 'Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang').glob('*'))
+        swift_clang_res = xcode_app / 'Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/clang'
         rt_flags = ['-nodefaultlibs', '-lSystem']
-        if clang_res_dirs and (clang_res_dirs[-1] / 'lib/darwin/libclang_rt.osx.a').is_file():
-            rt_flags.append(str(clang_res_dirs[-1] / 'lib/darwin/libclang_rt.osx.a'))
+        if (swift_clang_res / 'include/float.h').is_file():
+            rt_flags = ['-resource-dir', str(swift_clang_res), *rt_flags]
         command = [clang, '-target', 'arm64-apple-macos14.0', '-isysroot', str(sdk), f'--ld-path={ld64_lld}',
                    '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wpedantic',
                    '-O2', '-fvisibility=hidden',
