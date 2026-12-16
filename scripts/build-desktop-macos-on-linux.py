@@ -20,9 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # Pinned Adoptium Temurin 21 macOS aarch64 JDK archive (SHA-256 verified before extraction).
 TEMURIN_MACOS_ARM64_URL = (
     "https://github.com/adoptium/temurin21-binaries/releases/download/"
-    "jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz"
+    "jdk-21.0.9%2B10/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.9_10.tar.gz"
 )
-TEMURIN_MACOS_ARM64_SHA256 = "48067f2b7c958ed104a9d8a5749be7d25220b0a356b4d2d1bcfaab3e16ad0b14"
+TEMURIN_MACOS_ARM64_SHA256 = "55a40abeb0e174fdc70f769b34b50b70c3967e0b12a643e6a3e23f9a582aac16"
 
 LAUNCHER_C = r"""
 #include <limits.h>

@@ -118,13 +118,27 @@ def main():
             if subprocess.run([rcodesign, 'sign', str(library), str(signed_tmp)], check=False, env=rc_env).returncode != 0:
                 raise SystemExit(24)
             os.replace(signed_tmp, library)
-        objdump = str(llvm_home / 'bin/llvm-objdump') if (llvm_home / 'bin/llvm-objdump').is_file() else shutil.which('llvm-objdump')
-        if not objdump:
+        import struct as _struct
+        raw_macho = library.read_bytes()
+        if len(raw_macho) < 32:
             raise SystemExit(25)
-        id_out = run([objdump, '--macho', '--dylib-id', str(library)])
-        used_out = run([objdump, '--macho', '--dylibs-used', str(library)])
-        deps = [line.strip().split(' (')[0] for line in (id_out + '\n' + used_out).splitlines()
-                if line.strip().startswith(('@rpath/', '/usr/lib/', '/System/'))]
+        magic, _cpu, _sub, _ft, ncmds, _sc, _fl, _res = _struct.unpack_from('<8I', raw_macho, 0)
+        if magic != 0xFEEDFACF:
+            raise SystemExit(25)
+        dylib_id = []
+        dylib_loads = []
+        off = 32
+        for _ in range(ncmds):
+            cmd, cmdsize = _struct.unpack_from('<II', raw_macho, off)
+            if cmd in (0x0C, 0x0D):  # LC_LOAD_DYLIB, LC_ID_DYLIB
+                name_off = _struct.unpack_from('<I', raw_macho, off + 8)[0]
+                end_pos = raw_macho.find(b'\x00', off + name_off, off + cmdsize)
+                if end_pos < 0:
+                    end_pos = off + cmdsize
+                name_str = raw_macho[off + name_off:end_pos].decode('utf-8')
+                (dylib_id if cmd == 0x0D else dylib_loads).append(name_str)
+            off += cmdsize
+        deps = dylib_id + dylib_loads
     if deps != ['@rpath/libp2pkit_lan_socket.dylib', '/usr/lib/libSystem.B.dylib']:
         raise SystemExit(25)
     values = dict(abi='1', platform='macos', arch='arm64', source=source, tree=tree, file=library.name,

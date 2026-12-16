@@ -1157,7 +1157,7 @@ class ReleaseTest(unittest.TestCase):
     def test_maven_samples_cannot_substitute_an_intel_mac_for_the_required_arm64_dmg(self):
         self.maven_fixture()
         job = next(x for x in self.modular.jobs if x["name"] == "desktop-macos / Execute component")
-        self.modular.manifests["desktop-macos"]["host"]["arch"] = "x86_64"
+        self.modular.manifests["desktop-macos"]["host"].update(platform="Darwin", arch="x86_64")
         with self.assertRaises(ValueError):
             R.QUAL.manifest_identity(self.modular.manifests["desktop-macos"], SOURCE, "desktop-macos",
                 self.modular.run, job, self.api.data["/actions/artifacts/5009"])

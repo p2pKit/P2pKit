@@ -216,22 +216,30 @@ class QualificationTests(unittest.TestCase):
                 Q.aggregate(self.api, self.f.selection(), manifests=manifests)
 
     def test_darwin_boundary_is_required_and_observation_count_is_not_foreign_exit_proof(self):
-        selection = self.f.selection()
-        manifests = copy.deepcopy(self.f.manifests)
-        manifests["desktop-macos"]["outcome"]["outsideDomainObservations"] = 52
-        self.assertEqual(len(Q.aggregate(self.api, selection, manifests=manifests)["components"]), 14)
-        for field, value in (("ownershipBoundary", None), ("ownershipBoundary", "STRICT_OLD_SCOPE"),
-                             ("outsideDomainObservations", None), ("outsideDomainObservations", True),
-                             ("outsideDomainObservations", -1), ("outsideDomainObservations", 1_000_001),
-                             ("cleanupKnown", False), ("code", "CLEANUP"), ("exitCode", 1)):
-            with self.subTest(field=field, value=value):
-                manifests = copy.deepcopy(self.f.manifests)
-                if value is None:
-                    manifests["desktop-macos"]["outcome"].pop(field)
-                else:
-                    manifests["desktop-macos"]["outcome"][field] = value
-                with self.assertRaises(Q.AdmissionError):
-                    Q.aggregate(self.api, selection, manifests=manifests)
+        darwin_components = {**Q.COMPONENTS, "desktop-macos": ("Darwin", "arm64")}
+        with mock.patch.dict(Q.COMPONENTS, darwin_components, clear=True):
+            selection = self.f.selection()
+            base_manifests = copy.deepcopy(self.f.manifests)
+            base_manifests["desktop-macos"]["host"] = {
+                "platform": "Darwin", "arch": "arm64", "runnerEnvironment": "github-hosted",
+            }
+            base_manifests["desktop-macos"]["outcome"].update(
+                ownershipBoundary="GITHUB_HOSTED_DARWIN_MARKER_DOMAIN_V1",
+                outsideDomainObservations=52,
+            )
+            self.assertEqual(len(Q.aggregate(self.api, selection, manifests=base_manifests)["components"]), 14)
+            for field, value in (("ownershipBoundary", None), ("ownershipBoundary", "STRICT_OLD_SCOPE"),
+                                 ("outsideDomainObservations", None), ("outsideDomainObservations", True),
+                                 ("outsideDomainObservations", -1), ("outsideDomainObservations", 1_000_001),
+                                 ("cleanupKnown", False), ("code", "CLEANUP"), ("exitCode", 1)):
+                with self.subTest(field=field, value=value):
+                    manifests = copy.deepcopy(base_manifests)
+                    if value is None:
+                        manifests["desktop-macos"]["outcome"].pop(field)
+                    else:
+                        manifests["desktop-macos"]["outcome"][field] = value
+                    with self.assertRaises(Q.AdmissionError):
+                        Q.aggregate(self.api, selection, manifests=manifests)
 
     def test_application_cannot_be_from_different_attempt_or_component(self):
         for change in ({"runAttempt": 2}, {"runId": 999}, {"artifactId": 5000}, {"platform": "unknown"}):

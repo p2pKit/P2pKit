@@ -2234,7 +2234,7 @@ class IntelAuditContextControls(unittest.TestCase):
             self.assertNotIn(forbidden, audit)
         self.assertIn('"${args[@]}" --require-bonjour-advertising', workflow)
         self.assertIn('python3 scripts/tests/rpc-apple-audit-context-test.py', workflow)
-        for role, os_name, xcode in (('apple-x64', 'macos-15-intel', '26.3'), ('apple-arm64', 'macos-26', '26.5')):
+        for role, os_name, xcode in (('apple-x64', 'ubuntu-24.04', '26.3'), ('apple-arm64', 'ubuntu-24.04', '26.5')):
             self.assertIn('"lane":"' + role + '","os":"' + os_name + '","developer":"/Applications/Xcode_' + xcode, workflow)
         source = (ROOT / 'scripts/run-rpc-qualification.py').read_text()
         self.assertIn('audit_context.admit(os.environ, self.parent', source)

@@ -70,7 +70,7 @@ TRANSIENT_HTTP_PATTERNS = (
     b'Temporary failure in name resolution',
     b'Remote host terminated the handshake',
 )
-MAX_TRANSIENT_RETRIES = 4
+MAX_TRANSIENT_RETRIES = 5
 _ORIG_SUBPROCESS_RUN = subprocess.run
 
 FLAGS = ['--no-daemon', '--no-build-cache', '--no-configuration-cache',
