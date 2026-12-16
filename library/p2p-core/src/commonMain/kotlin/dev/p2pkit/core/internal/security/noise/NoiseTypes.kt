@@ -37,6 +37,33 @@ internal interface NoiseAeadCipher {
         return SecureRecordFrame.encode(ciphertext)
     }
 
+    /**
+     * Encrypt directly into caller-provided [output] starting at [outputOffset] as a 2-byte
+     * big-endian length-prefixed secure record frame `[lenHi, lenLo, ciphertext..., tag(16)]`.
+     * Returns the total number of bytes written (`2 + plaintextLength + 16`).
+     */
+    fun encryptIntoLengthPrefixedFrame(
+        nonce: ByteArray,
+        associatedData: ByteArray,
+        plaintext: ByteArray,
+        plaintextOffset: Int,
+        plaintextLength: Int,
+        output: ByteArray,
+        outputOffset: Int,
+    ): Int {
+        val ciphertext = encrypt(nonce, associatedData, plaintext, plaintextOffset, plaintextLength)
+        val ciphertextLength = ciphertext.size
+        SecureRecordFrame.validateCiphertextLength(ciphertextLength)
+        val frameLength = SECURE_RECORD_HEADER_SIZE_BYTES + ciphertextLength
+        require(outputOffset >= 0 && outputOffset <= output.size - frameLength) {
+            "Insufficient output buffer capacity for secure record frame"
+        }
+        output[outputOffset] = (ciphertextLength ushr 8).toByte()
+        output[outputOffset + 1] = ciphertextLength.toByte()
+        ciphertext.copyInto(output, destinationOffset = outputOffset + SECURE_RECORD_HEADER_SIZE_BYTES)
+        return frameLength
+    }
+
     fun decrypt(
         nonce: ByteArray,
         associatedData: ByteArray,

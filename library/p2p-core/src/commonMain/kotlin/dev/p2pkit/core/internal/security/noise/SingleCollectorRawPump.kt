@@ -28,6 +28,12 @@ import kotlinx.coroutines.withTimeout
 
 private const val RAW_PUMP_CHANNEL_CAPACITY: Int = 4
 private const val RAW_PUMP_SEGMENT_BYTES: Int = 16_384
+private const val RAW_PUMP_POOL_CAPACITY: Int = RAW_PUMP_CHANNEL_CAPACITY + 2
+
+private class PooledSegment(
+    val bytes: ByteArray,
+    val size: Int,
+)
 
 /**
  * Sole collector of a [RawConnection]'s single-use read flow. Handshake and
@@ -50,11 +56,12 @@ internal class SingleCollectorRawPump(
 
     private val ownerJob = SupervisorJob(parentScope.coroutineContext[Job])
     private val ownerScope = CoroutineScope(parentScope.coroutineContext + ownerJob)
-    private val chunks = Channel<ByteArray>(capacity = RAW_PUMP_CHANNEL_CAPACITY)
+    private val chunks = Channel<PooledSegment>(capacity = RAW_PUMP_CHANNEL_CAPACITY)
+    private val segmentPool = Channel<ByteArray>(capacity = RAW_PUMP_POOL_CAPACITY)
     private val readMutex = Mutex()
     private val rawCloseMutex = Mutex()
     private val rawCloseScope = CoroutineScope(SupervisorJob() + blockingCleanupDispatcher())
-    private var currentChunk: ByteArray? = null
+    private var currentChunk: PooledSegment? = null
     private var currentOffset: Int = 0
     @kotlin.concurrent.Volatile
     private var closed: Boolean = false
@@ -68,8 +75,10 @@ internal class SingleCollectorRawPump(
                 var offset = 0
                 while (offset < bytes.size) {
                     val end = minOf(offset + RAW_PUMP_SEGMENT_BYTES, bytes.size)
-                    val segment = bytes.copyOfRange(offset, end)
-                    chunks.send(segment)
+                    val len = end - offset
+                    val buffer = segmentPool.tryReceive().getOrNull() ?: ByteArray(RAW_PUMP_SEGMENT_BYTES)
+                    bytes.copyInto(buffer, destinationOffset = 0, startIndex = offset, endIndex = end)
+                    chunks.send(PooledSegment(buffer, len))
                     offset = end
                 }
             }
@@ -111,47 +120,86 @@ internal class SingleCollectorRawPump(
         }
         if (byteCount == 0) return true
         return readMutex.withLock {
-            var resultOffset = 0
-            try {
-                while (resultOffset < byteCount) {
-                    var chunk = currentChunk
-                    if (chunk == null) {
-                        val received = chunks.receiveCatching()
-                        chunk = received.getOrNull()
-                        if (chunk == null) {
-                            val failure = received.exceptionOrNull()
-                            if (failure != null) throw failure
-                            if (resultOffset == 0) {
-                                return@withLock false
-                            }
-                            throw NoiseTransportEofException(
-                                "Raw connection ended after $resultOffset of $byteCount required bytes",
-                            )
-                        }
-                        currentChunk = chunk
-                        currentOffset = 0
-                    }
+            readExactlyIntoLocked(destination, offset, byteCount)
+        }
+    }
 
-                    val copyCount = minOf(byteCount - resultOffset, chunk.size - currentOffset)
-                    chunk.copyInto(
-                        destination = destination,
-                        destinationOffset = offset + resultOffset,
-                        startIndex = currentOffset,
-                        endIndex = currentOffset + copyCount,
-                    )
-                    resultOffset += copyCount
-                    currentOffset += copyCount
-                    if (currentOffset == chunk.size) {
-                        currentChunk = null
-                        currentOffset = 0
+    /**
+     * Read one 2-byte big-endian length-prefixed secure record directly into [ciphertextDestination]
+     * under a single [readMutex] acquisition. Returns the validated ciphertext length, or `-1` on
+     * clean EOF before the header begins.
+     */
+    suspend fun readRecordFrameInto(
+        headerScratch: ByteArray,
+        ciphertextDestination: ByteArray,
+        onLengthValidated: ((Int) -> Unit)? = null,
+    ): Int = readMutex.withLock {
+        if (!readExactlyIntoLocked(headerScratch, 0, SECURE_RECORD_HEADER_SIZE_BYTES)) {
+            return@withLock -1
+        }
+        val ciphertextLength = readU16BigEndian(headerScratch[0], headerScratch[1])
+        SecureRecordFrame.validateCiphertextLength(ciphertextLength)
+        require(ciphertextLength <= ciphertextDestination.size) {
+            "Destination buffer too small for $ciphertextLength-byte ciphertext"
+        }
+        onLengthValidated?.invoke(ciphertextLength)
+        if (!readExactlyIntoLocked(ciphertextDestination, 0, ciphertextLength)) {
+            throw NoiseTransportEofException(
+                "Raw connection ended before $ciphertextLength bytes were available"
+            )
+        }
+        ciphertextLength
+    }
+
+    private suspend fun readExactlyIntoLocked(
+        destination: ByteArray,
+        offset: Int,
+        byteCount: Int,
+    ): Boolean {
+        var resultOffset = 0
+        try {
+            while (resultOffset < byteCount) {
+                var chunk = currentChunk
+                if (chunk == null) {
+                    val received = chunks.receiveCatching()
+                    chunk = received.getOrNull()
+                    if (chunk == null) {
+                        val failure = received.exceptionOrNull()
+                        if (failure != null) throw failure
+                        if (resultOffset == 0) {
+                            return false
+                        }
+                        throw NoiseTransportEofException(
+                            "Raw connection ended after $resultOffset of $byteCount required bytes",
+                        )
                     }
-                }
-                true
-            } finally {
-                if (closed) {
-                    currentChunk = null
+                    currentChunk = chunk
                     currentOffset = 0
                 }
+
+                val copyCount = minOf(byteCount - resultOffset, chunk.size - currentOffset)
+                chunk.bytes.copyInto(
+                    destination = destination,
+                    destinationOffset = offset + resultOffset,
+                    startIndex = currentOffset,
+                    endIndex = currentOffset + copyCount,
+                )
+                resultOffset += copyCount
+                currentOffset += copyCount
+                if (currentOffset == chunk.size) {
+                    val finished = chunk
+                    currentChunk = null
+                    currentOffset = 0
+                    if (!closed) {
+                        segmentPool.trySend(finished.bytes)
+                    }
+                }
+            }
+            return true
+        } finally {
+            if (closed) {
+                currentChunk = null
+                currentOffset = 0
             }
         }
     }
@@ -176,6 +224,10 @@ internal class SingleCollectorRawPump(
             }
             closed = true
             chunks.cancel()
+            segmentPool.close()
+            while (segmentPool.tryReceive().getOrNull() != null) {
+                // Drain pooled references on teardown.
+            }
             if (readMutex.tryLock()) {
                 try {
                     currentChunk = null

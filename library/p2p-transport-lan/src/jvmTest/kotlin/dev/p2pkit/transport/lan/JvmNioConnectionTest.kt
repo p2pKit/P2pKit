@@ -167,4 +167,56 @@ class JvmNioConnectionTest {
             }
         } }
     }
+
+    @Test fun nioAcceptIoMultiplexesOverSixtyFourConcurrentListenersWithoutStarvingIoPool() = runBlocking {
+        val listenerCount = 72
+        val channels = List(listenerCount) {
+            ServerSocketChannel.open().apply {
+                bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
+            }
+        }
+        val acceptIos = mutableListOf<SuspendingAcceptIo>()
+        val jobs = mutableListOf<kotlinx.coroutines.Job>()
+        val accepted = mutableListOf<Socket>()
+        try {
+            val ports = channels.map { (it.localAddress as InetSocketAddress).port }
+            val ready = List(listenerCount) { CompletableDeferred<Socket>() }
+            for (i in 0 until listenerCount) {
+                val io = NioAcceptIo.open(channels[i])
+                acceptIos += io
+                jobs += launch(SocketIoWorkers.read) {
+                    try {
+                        val s = io.accept()
+                        synchronized(accepted) { accepted += s }
+                        ready[i].complete(s)
+                    } catch (e: Throwable) {
+                        ready[i].completeExceptionally(e)
+                    }
+                }
+            }
+            // Verify Dispatchers.IO remains immediately responsive while 72 listeners are parked.
+            val ioResponsive = withTimeout(5_000) {
+                withContext(Dispatchers.IO) { "ok" }
+            }
+            assertEquals("ok", ioResponsive)
+
+            // Connect to first, middle, and last listeners and verify each accepts cleanly.
+            for (idx in listOf(0, 35, listenerCount - 1)) {
+                Socket().use { client ->
+                    client.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), ports[idx]), 5_000)
+                    val serverSide = withTimeout(5_000) { ready[idx].await() }
+                    assertTrue(serverSide.isConnected)
+                }
+            }
+        } finally {
+            jobs.forEach { it.cancel() }
+            acceptIos.forEach { runCatching { it.close() } }
+            channels.forEach { runCatching { it.close() } }
+            accepted.forEach { runCatching { it.close() } }
+            jobs.forEach { runCatching { it.join() } }
+        }
+        // After the last listener closes, the shared accept readiness thread must exit cleanly.
+        val acceptThreads = Thread.getAllStackTraces().keys.filter { it.name == "p2pkit-nio-accept" }
+        assertTrue(acceptThreads.isEmpty(), "Expected p2pkit-nio-accept thread to retire after last close")
+    }
 }

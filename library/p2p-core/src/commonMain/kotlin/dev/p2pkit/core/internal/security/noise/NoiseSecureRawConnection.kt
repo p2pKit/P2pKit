@@ -2,10 +2,12 @@ package dev.p2pkit.core.internal.security.noise
 
 import dev.p2pkit.core.ConnectionState
 import dev.p2pkit.core.P2pError
+import dev.p2pkit.core.PayloadLease
 import dev.p2pkit.core.internal.security.ReconnectTransportRetirement
 import dev.p2pkit.core.internal.security.SecureTerminalFailureSource
 import dev.p2pkit.core.reserveOrThrow
 import dev.p2pkit.core.transport.RawConnection
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -42,31 +44,68 @@ internal class NoiseSecureRawConnection(
     private val writeMutex = Mutex()
     private val receiveMutex = Mutex()
     private val readClaimMutex = Mutex()
+    @Volatile
     private var closed: Boolean = false
+    @Volatile
     private var retiringTransport: Boolean = false
     private var readClaimed: Boolean = false
 
     override suspend fun write(bytes: ByteArray) {
+        writeWindow(bytes, 0, bytes.size)
+    }
+
+    /**
+     * Encrypt and transmit [bytes] in `[offset, offset + length)`, coalescing up to
+     * [MAX_WRITE_BATCH_RECORDS] 16 KiB Noise records into a single downstream `pump.write(...)`
+     * call. Preserves identical 2-byte length-prefixed Noise record framing on the wire.
+     */
+    internal suspend fun writeWindow(bytes: ByteArray, offset: Int, length: Int) {
+        require(offset >= 0 && length >= 0 && offset <= bytes.size - length) {
+            "Invalid secure write window"
+        }
         try {
             writeMutex.withLock {
-                lifecycleMutex.withLock {
-                    check(!closed) { "Secure connection is closed" }
-                    check(!retiringTransport) { "Secure connection transport is retired" }
-                }
-                if (bytes.isEmpty()) {
-                    writeRecord(bytes, 0, 0)
+                ensureWritable()
+                if (length == 0) {
+                    writeRecord(bytes, offset, 0)
                 } else {
-                    var offset = 0
-                    while (offset < bytes.size) {
-                        val end = minOf(offset + SECURE_RECORD_MAX_PLAINTEXT_BYTES, bytes.size)
-                        val sliceLen = end - offset
-                        val recordLease = pump.payloadBudget?.reserveOrThrow(4L * sliceLen + 128)
-                        try {
-                            writeRecord(bytes, offset, sliceLen)
-                        } finally {
-                            recordLease?.release()
+                    var cursor = offset
+                    val endOffset = offset + length
+                    while (cursor < endOffset) {
+                        val remaining = endOffset - cursor
+                        if (remaining <= SECURE_RECORD_MAX_PLAINTEXT_BYTES) {
+                            val recordLease = pump.payloadBudget?.reserveOrThrow(4L * remaining + 128)
+                            try {
+                                writeRecord(bytes, cursor, remaining)
+                            } finally {
+                                recordLease?.release()
+                            }
+                            cursor = endOffset
+                        } else {
+                            // Coalesce up to MAX_WRITE_BATCH_RECORDS records (e.g. an entire 64 KiB
+                            // FILE_DATA frame = 5 records) into one wire ByteArray and one syscall.
+                            val desiredPlaintext = minOf(remaining, MAX_WRITE_BATCH_PLAINTEXT_BYTES)
+                            val budget = pump.payloadBudget
+                            val (batchPlaintext, batchLease) = if (budget == null) {
+                                desiredPlaintext to null
+                            } else {
+                                val batchCost = 2L * desiredPlaintext + 256
+                                val batchReservation = budget.tryReserve(batchCost)
+                                if (batchReservation != null) {
+                                    desiredPlaintext to batchReservation
+                                } else {
+                                    // Tight PayloadBudget fallback: preserve single-record granularity.
+                                    val singleLen = SECURE_RECORD_MAX_PLAINTEXT_BYTES
+                                    singleLen to budget.reserveOrThrow(4L * singleLen + 128)
+                                }
+                            }
+                            try {
+                                writeCoalescedRecords(bytes, cursor, batchPlaintext)
+                            } finally {
+                                batchLease?.release()
+                            }
+                            cursor += batchPlaintext
                         }
-                        offset = end
                     }
                 }
             }
@@ -80,26 +119,34 @@ internal class NoiseSecureRawConnection(
             check(!readClaimed) { "Secure connection read flow is single-collector" }
             readClaimed = true
         }
+        val header = ByteArray(SECURE_RECORD_HEADER_SIZE_BYTES)
+        val ciphertextBuffer = ByteArray(SECURE_RECORD_MAX_CIPHERTEXT_BYTES)
         try {
-            val header = ByteArray(SECURE_RECORD_HEADER_SIZE_BYTES)
             while (true) {
-                if (!pump.readExactlyIntoOrNull(header)) break
-                val ciphertextLength = try {
-                    readU16BigEndian(header[0], header[1])
-                        .also(SecureRecordFrame::validateCiphertextLength)
-                } catch (cause: NoiseProtocolException) {
-                    publishProtocolFailure(cause)
-                    throw cause
-                }
-                val recordLease = pump.payloadBudget?.reserveOrThrow(2L * ciphertextLength + 128)
+                var recordLease: PayloadLease? = null
                 var plaintext: ByteArray? = null
                 var delivered = false
                 try {
-                    val encrypted = pump.readExactly(ciphertextLength)
+                    val ciphertextLength = try {
+                        pump.readRecordFrameInto(header, ciphertextBuffer) { length ->
+                            recordLease = pump.payloadBudget?.reserveOrThrow(2L * length + 128)
+                        }
+                    } catch (cause: NoiseTransportEofException) {
+                        throw cause
+                    } catch (cause: NoiseProtocolException) {
+                        publishProtocolFailure(cause)
+                        throw cause
+                    }
+                    if (ciphertextLength < 0) break
                     plaintext = try {
                         receiveMutex.withLock {
-                            ensureOpen()
-                            receiveCipher.decryptWithAd(EMPTY_ASSOCIATED_DATA, encrypted)
+                            ensureOpenFast()
+                            receiveCipher.decryptWithAd(
+                                EMPTY_ASSOCIATED_DATA,
+                                ciphertextBuffer,
+                                0,
+                                ciphertextLength,
+                            )
                         }
                     } catch (cause: NoiseAuthenticationException) {
                         publishAuthenticationFailure(cause)
@@ -133,6 +180,9 @@ internal class NoiseSecureRawConnection(
             close()
         } catch (cause: Throwable) {
             closeAfterFailure(cause)
+        } finally {
+            header.wipe()
+            ciphertextBuffer.wipe()
         }
     }
 
@@ -152,14 +202,43 @@ internal class NoiseSecureRawConnection(
         pump.write(frame)
     }
 
-    private companion object {
-        val EMPTY_ASSOCIATED_DATA: ByteArray = ByteArray(0)
+    private suspend fun writeCoalescedRecords(plaintext: ByteArray, offset: Int, length: Int) {
+        val recordCount = (length + SECURE_RECORD_MAX_PLAINTEXT_BYTES - 1) / SECURE_RECORD_MAX_PLAINTEXT_BYTES
+        val totalWireBytes = length + recordCount * (SECURE_RECORD_HEADER_SIZE_BYTES + NOISE_AEAD_TAG_SIZE_BYTES)
+        val batch = ByteArray(totalWireBytes)
+        var inCursor = offset
+        val inEnd = offset + length
+        var outCursor = 0
+        while (inCursor < inEnd) {
+            val sliceLen = minOf(SECURE_RECORD_MAX_PLAINTEXT_BYTES, inEnd - inCursor)
+            outCursor += sendCipher.encryptIntoLengthPrefixedFrame(
+                associatedData = EMPTY_ASSOCIATED_DATA,
+                plaintext = plaintext,
+                plaintextOffset = inCursor,
+                plaintextLength = sliceLen,
+                output = batch,
+                outputOffset = outCursor,
+            )
+            inCursor += sliceLen
+        }
+        check(outCursor == totalWireBytes) { "Coalesced Noise batch length mismatch" }
+        pump.write(batch)
     }
 
-    private suspend fun ensureOpen() {
-        lifecycleMutex.withLock {
-            check(!closed) { "Secure connection is closed" }
-        }
+    private fun ensureWritable() {
+        check(!closed) { "Secure connection is closed" }
+        check(!retiringTransport) { "Secure connection transport is retired" }
+    }
+
+    private fun ensureOpenFast() {
+        check(!closed) { "Secure connection is closed" }
+    }
+
+    private companion object {
+        val EMPTY_ASSOCIATED_DATA: ByteArray = ByteArray(0)
+        const val MAX_WRITE_BATCH_RECORDS: Int = 5
+        const val MAX_WRITE_BATCH_PLAINTEXT_BYTES: Int =
+            MAX_WRITE_BATCH_RECORDS * SECURE_RECORD_MAX_PLAINTEXT_BYTES
     }
 
     private suspend fun closeAfterFailure(

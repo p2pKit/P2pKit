@@ -86,7 +86,7 @@ internal fun prepareJvmFileSource(
     }
 }
 
-private const val JVM_FILE_BUFFER_BYTES: Int = 64 * 1024
+private const val JVM_FILE_BUFFER_BYTES: Int = 256 * 1024
 
 /**
  * Direct-stream SHA-256 into the platform hardware hasher with a single 64 KiB
@@ -123,19 +123,31 @@ private fun hashFileInputStream(
     return PreparedSourceHash(total, hasher.finish())
 }
 
-/** Reads 64 KiB at a time from [FileInputStream] instead of kotlinx.io's 8 KiB default segments. */
+/**
+ * Reads directly from [FileInputStream] into caller-supplied byte arrays via [ByteArrayRawSource],
+ * avoiding kotlinx.io 8 KiB segment splitting and intermediate scratch copies on the hot path.
+ */
 private class BufferedFileInputRawSource(
     private val stream: FileInputStream
-) : RawSource {
-    private val scratch = ByteArray(JVM_FILE_BUFFER_BYTES)
+) : ByteArrayRawSource {
+    private var scratch: ByteArray? = null
+
+    override fun readInto(destination: ByteArray, offset: Int, maxBytes: Int): Int {
+        require(maxBytes >= 0 && offset >= 0 && offset <= destination.size - maxBytes) {
+            "Invalid destination range"
+        }
+        if (maxBytes == 0) return 0
+        return stream.read(destination, offset, maxBytes)
+    }
 
     override fun readAtMostTo(sink: Buffer, byteCount: Long): Long {
         require(byteCount >= 0L) { "byteCount ($byteCount) < 0" }
         if (byteCount == 0L) return 0L
-        val toRead = minOf(byteCount, scratch.size.toLong()).toInt()
-        val read = stream.read(scratch, 0, toRead)
+        val buf = scratch ?: ByteArray(64 * 1024).also { scratch = it }
+        val toRead = minOf(byteCount, buf.size.toLong()).toInt()
+        val read = stream.read(buf, 0, toRead)
         if (read == -1) return -1L
-        sink.write(scratch, 0, read)
+        sink.write(buf, 0, read)
         return read.toLong()
     }
 

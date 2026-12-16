@@ -19,7 +19,7 @@ import dev.p2pkit.core.protocol.SecureFileCommit
 import dev.p2pkit.core.protocol.SecureFileFinish
 import dev.p2pkit.core.protocol.SecureFileOffer
 import dev.p2pkit.core.protocol.SecureFileResult
-import dev.p2pkit.core.protocol.streamFileData
+import dev.p2pkit.core.protocol.streamFileDataDirect
 import dev.p2pkit.core.protocol.validateWireText
 import dev.p2pkit.core.transfer.FileTransferConfig
 import dev.p2pkit.core.transfer.FileTransferDestination
@@ -1477,17 +1477,24 @@ internal class FileTransferDispatcher(
             if (expectedDigest != null) openPreparedSourceWithinDeadline(handle)
             if (!armOutgoingIdleDeadline(entry)) return
             if (handle.sizeBytes > 0L) handle.setState(FileTransferState.Sending(0f))
-            streamFileData(
-                transferId = handle.transferId,
+            streamFileDataDirect(
                 rawSource = handle.sourceOrThrow(),
                 sizeBytes = handle.sizeBytes,
                 chunkSizeBytes = config.chunkSizeBytes,
                 requireExactSize = expectedDigest != null
-            ).collect { frame ->
-                hasher?.update(frame.payload)
+            ) { framedBuffer, payloadOffset, payloadLength, chunkIndex, totalChunks, isLast ->
+                hasher?.update(framedBuffer, payloadOffset, payloadLength)
                 try {
                     withEpochWrite(entry.writeEpoch) { connection ->
-                        protocol.sendFileDataFrame(connection, frame)
+                        protocol.sendEncodedFileDataFrame(
+                            connection = connection,
+                            transferId = handle.transferId,
+                            chunkIndex = chunkIndex,
+                            totalChunks = totalChunks,
+                            isLast = isLast,
+                            framedBuffer = framedBuffer,
+                            payloadLength = payloadLength
+                        )
                     }
                 } catch (e: CancellationException) {
                     // A protocol callback can throw CancellationException
@@ -1501,7 +1508,7 @@ internal class FileTransferDispatcher(
                     connectionWriteFailure = true
                     throw e
                 }
-                if (!handle.recordBytesSent(frame.payload.size)) {
+                if (!handle.recordBytesSent(payloadLength)) {
                     throw CancellationException("Transfer ${handle.transferId} terminalized while writing")
                 }
                 rearmOutgoingIdleDeadline(entry)

@@ -592,20 +592,30 @@ internal class RpcClientEngine(
             SessionFailureKind.Protocol -> throw failure(call, RpcFailureKind.Protocol)
             else -> Unit
         }
-        val terminalStates = setOf(ConnectionState.Closed, ConnectionState.Failed, ConnectionState.Closing)
-        if (current.transportState.value in terminalStates) {
+        if (current.transportState.value in TERMINAL_TRANSPORT_STATES) {
             throw failure(call, RpcFailureKind.UnknownOutcome)
         }
-        val result = withTimeout((deadline - clock.now()).coerceAtLeast(1)) {
-            combine(owner.ready, owner.active, current.transportState) { ready, active, transport ->
-                if (!active || transport in terminalStates) {
-                    throw failure(call, RpcFailureKind.NotConnected)
-                }
-                ready?.takeIf {
-                    transport == ConnectionState.Connected && it.generation == current.generation.value.generation
-                }
-            }.first { it != null }
-        }!!
+        val currentReady = owner.ready.value
+        val result = if (
+            currentReady != null &&
+            owner.active.value &&
+            current.transportState.value == ConnectionState.Connected &&
+            currentReady.generation == current.generation.value.generation
+        ) {
+            currentReady
+        } else {
+            withTimeout((deadline - clock.now()).coerceAtLeast(1)) {
+                combine(owner.ready, owner.active, current.transportState) { ready, active, transport ->
+                    if (!active || transport in TERMINAL_TRANSPORT_STATES) {
+                        throw failure(call, RpcFailureKind.NotConnected)
+                    }
+                    ready?.takeIf {
+                        transport == ConnectionState.Connected &&
+                            it.generation == current.generation.value.generation
+                    }
+                }.first { it != null }
+            }!!
+        }
         if (result.incarnation != initial.incarnation) throw failure(call, RpcFailureKind.HostRestarted)
         if (result.admission != PeerAdmission.Trusted) throw failure(call, RpcFailureKind.Unauthorized)
         return result
@@ -671,5 +681,13 @@ internal class RpcClientEngine(
             owner?.monitor?.cancel()
             owner?.link?.close()
         }
+    }
+
+    private companion object {
+        val TERMINAL_TRANSPORT_STATES: Set<ConnectionState> = setOf(
+            ConnectionState.Closed,
+            ConnectionState.Failed,
+            ConnectionState.Closing,
+        )
     }
 }

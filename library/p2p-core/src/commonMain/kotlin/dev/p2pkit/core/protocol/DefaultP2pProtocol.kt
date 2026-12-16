@@ -4,6 +4,7 @@ import dev.p2pkit.core.P2pError
 import dev.p2pkit.core.P2pLogger
 import dev.p2pkit.core.P2pMessage
 import dev.p2pkit.core.P2pSessionProfile
+import dev.p2pkit.core.internal.security.noise.NoiseSecureRawConnection
 import dev.p2pkit.core.reserveOrThrow
 import dev.p2pkit.core.transport.RawConnection
 import kotlinx.coroutines.CancellationException
@@ -150,6 +151,40 @@ internal class DefaultP2pProtocol(
             "sendFileDataFrame expects FILE_DATA, got ${frame.type}"
         }
         writeFrame(connection, frame)
+    }
+
+    override suspend fun sendEncodedFileDataFrame(
+        connection: RawConnection,
+        transferId: MessageId,
+        chunkIndex: Int,
+        totalChunks: Int,
+        isLast: Boolean,
+        framedBuffer: ByteArray,
+        payloadLength: Int,
+    ) {
+        val flags = if (isLast) FrameFlags.LAST_CHUNK.toByte() else 0
+        FrameCodec.writeHeader(
+            out = framedBuffer,
+            version = version,
+            type = PacketType.FILE_DATA,
+            flags = flags,
+            messageId = transferId,
+            chunkIndex = chunkIndex,
+            totalChunks = totalChunks,
+            payloadLen = payloadLength,
+        )
+        FrameTrace.emit {
+            "TX type=FILE_DATA len=${payloadLength}B chunk=$chunkIndex/$totalChunks " +
+                "id=$transferId" + (if (isLast) " LAST" else "")
+        }
+        val totalLength = ProtocolConstants.HEADER_SIZE + payloadLength
+        if (connection is NoiseSecureRawConnection) {
+            connection.writeWindow(framedBuffer, 0, totalLength)
+        } else {
+            // Non-Noise RawConnection implementations (including test doubles) may retain the passed
+            // ByteArray reference after write() returns; copy to keep framedBuffer reusable.
+            connection.write(framedBuffer.copyOfRange(0, totalLength))
+        }
     }
 
     override suspend fun sendFileDone(connection: RawConnection, transferId: MessageId) {

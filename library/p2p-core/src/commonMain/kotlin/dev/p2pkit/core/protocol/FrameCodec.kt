@@ -30,34 +30,64 @@ internal object FrameCodec {
      */
     fun encode(frame: Frame): ByteArray {
         val payloadLen = frame.payload.size
+        val out = ByteArray(ProtocolConstants.HEADER_SIZE + payloadLen)
+        writeHeader(
+            out = out,
+            version = frame.version,
+            type = frame.type,
+            flags = frame.flags,
+            messageId = frame.messageId,
+            chunkIndex = frame.chunkIndex,
+            totalChunks = frame.totalChunks,
+            payloadLen = payloadLen
+        )
+        frame.payload.copyInto(out, destinationOffset = ProtocolConstants.HEADER_SIZE)
+        return out
+    }
+
+    /**
+     * Validate frame metadata and write the 36-byte protocol header directly into [out]
+     * starting at offset 0. Callers may pre-populate the payload at `HEADER_SIZE` to avoid
+     * allocating and copying a separate encoded frame array.
+     */
+    internal fun writeHeader(
+        out: ByteArray,
+        version: Byte,
+        type: PacketType,
+        flags: Byte,
+        messageId: MessageId,
+        chunkIndex: Int,
+        totalChunks: Int,
+        payloadLen: Int
+    ) {
         require(payloadLen <= ProtocolConstants.MAX_FRAME_PAYLOAD_BYTES) {
-            "${frame.type} payload length $payloadLen exceeds universal maximum " +
+            "$type payload length $payloadLen exceeds universal maximum " +
                 "${ProtocolConstants.MAX_FRAME_PAYLOAD_BYTES}"
         }
         val violation = FrameValidation.violation(
-            type = frame.type,
-            flags = frame.flags,
+            type = type,
+            flags = flags,
             reserved = 0,
-            chunkIndex = frame.chunkIndex,
-            totalChunks = frame.totalChunks,
+            chunkIndex = chunkIndex,
+            totalChunks = totalChunks,
             payloadLength = payloadLen
         )
         require(violation == null) { violation ?: "invalid frame" }
-        val out = ByteArray(ProtocolConstants.HEADER_SIZE + payloadLen)
+        require(out.size >= ProtocolConstants.HEADER_SIZE + payloadLen) {
+            "Output buffer too small for frame (${out.size} < ${ProtocolConstants.HEADER_SIZE + payloadLen})"
+        }
         out[0] = ProtocolConstants.MAGIC_0
         out[1] = ProtocolConstants.MAGIC_1
         out[2] = ProtocolConstants.MAGIC_2
         out[3] = ProtocolConstants.MAGIC_3
-        out[4] = frame.version
-        out[5] = frame.type.code
-        out[6] = frame.flags
+        out[4] = version
+        out[5] = type.code
+        out[6] = flags
         out[7] = 0 // reserved
-        frame.messageId.bytes.copyInto(out, destinationOffset = 8)
-        writeIntBE(out, 24, frame.chunkIndex)
-        writeIntBE(out, 28, frame.totalChunks)
+        messageId.bytes.copyInto(out, destinationOffset = 8)
+        writeIntBE(out, 24, chunkIndex)
+        writeIntBE(out, 28, totalChunks)
         writeIntBE(out, 32, payloadLen)
-        frame.payload.copyInto(out, destinationOffset = ProtocolConstants.HEADER_SIZE)
-        return out
     }
 
     /**

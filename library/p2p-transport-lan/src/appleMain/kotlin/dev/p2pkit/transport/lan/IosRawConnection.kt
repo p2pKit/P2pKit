@@ -10,6 +10,7 @@ import dev.p2pkit.transport.lan.interop.p2pkit_nw_connection_send_default
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.autoreleasepool
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.reinterpret
@@ -293,43 +294,45 @@ internal class IosRawConnection private constructor(
             // dispatched; we only log the completion on error (a noisy
             // "completion OK" per packet would drown out the lines that
             // matter when something goes wrong).
-            IosLanDebug.log("conn", "write(${bytes.size}): nw_connection_send")
+            IosLanDebug.logLazy("conn") { "write(${bytes.size}): nw_connection_send" }
             // V0.6-WRITE-TIMEOUT (AUDIT-2026-06): bound the wait for the
             // send-completion handler — parity with the JVM/Android 30 s
             // write watchdog. withTimeoutOrNull consumes only this owned
             // deadline; an outer caller timeout/cancellation propagates.
             val completed = withTimeoutOrNull(WRITE_TIMEOUT_MILLIS) {
                 suspendCancellableCoroutine<Unit> { cont ->
-                    bytes.usePinned { pinned ->
-                        p2pkit_nw_connection_send_default(
-                            connection = connection,
-                            buffer = pinned.addressOf(0),
-                            size = bytes.size.convert(),
-                            is_complete = false,
-                            completion = sendCompletion@ { error ->
-                                if (error != null) {
-                                    IosLanDebug.log(
-                                        "conn",
-                                        "write(${bytes.size}): completion ERROR — flipping state to Closed"
-                                    )
-                                    // Flip state to Closed AND latch closed=true
-                                    // before resuming with the exception. Without
-                                    // this the session-level keep-alive only learns
-                                    // the connection is dead one ping interval
-                                    // later. Symptom: messages silently stop being
-                                    // delivered while session.state stays Connected.
-                                    closed = true
-                                    _state.value = ConnectionState.Closed
-                                    cancelOnce("write error")
-                                    cont.resumeWithException(
-                                        NetworkException("nw_connection_send failed")
-                                    )
-                                } else {
-                                    cont.resume(Unit)
+                    autoreleasepool {
+                        bytes.usePinned { pinned ->
+                            p2pkit_nw_connection_send_default(
+                                connection = connection,
+                                buffer = pinned.addressOf(0),
+                                size = bytes.size.convert(),
+                                is_complete = false,
+                                completion = sendCompletion@ { error ->
+                                    if (error != null) {
+                                        IosLanDebug.log(
+                                            "conn",
+                                            "write(${bytes.size}): completion ERROR — flipping state to Closed"
+                                        )
+                                        // Flip state to Closed AND latch closed=true
+                                        // before resuming with the exception. Without
+                                        // this the session-level keep-alive only learns
+                                        // the connection is dead one ping interval
+                                        // later. Symptom: messages silently stop being
+                                        // delivered while session.state stays Connected.
+                                        closed = true
+                                        _state.value = ConnectionState.Closed
+                                        cancelOnce("write error")
+                                        cont.resumeWithException(
+                                            NetworkException("nw_connection_send failed")
+                                        )
+                                    } else {
+                                        cont.resume(Unit)
+                                    }
+                                    return@sendCompletion
                                 }
-                                return@sendCompletion
-                            }
-                        )
+                            )
+                        }
                     }
                 }
                 true
@@ -364,45 +367,50 @@ internal class IosRawConnection private constructor(
                     // Network.framework's outstanding receive operation.
                     cancelNow("read collector cancelled")
                 }
-                p2pkit_nw_connection_receive_default(
-                    connection = connection,
-                    min_incomplete_length = 1u,
-                    max_length = RECEIVE_MAX_LENGTH,
-                    completion = receiveCompletion@ { buffer, size, isComplete, error ->
-                        val out: ByteArray? = if (buffer != null && size.toInt() > 0) {
-                            buffer.reinterpret<uint8_tVar>().readBytes(size.toInt())
-                        } else {
-                            null
-                        }
-                        if (error != null) {
-                            IosLanDebug.log("conn", "read: completion ERROR — closing")
-                            closed = true
-                            _state.value = ConnectionState.Closed
-                            cancelOnce("read error")
-                            cont.resume(null)
-                        } else if (isComplete && (out == null || out.isEmpty())) {
-                            IosLanDebug.log("conn", "read: EOF (isComplete + empty) — closing")
-                            closed = true
-                            _state.value = ConnectionState.Closed
-                            cancelOnce("read EOF")
-                            cont.resume(null)
-                        } else {
-                            // Successful chunk — intentionally silent. With
-                            // a chatty session every receive would spam the
-                            // log; we only surface anomalies (error, EOF, or
-                            // a half-close via isComplete on a non-empty
-                            // chunk, logged below).
-                            cont.resume(out ?: ByteArray(0))
-                            if (isComplete) {
-                                IosLanDebug.log("conn", "read: half-close (isComplete on non-empty chunk) — closing")
+                autoreleasepool {
+                    p2pkit_nw_connection_receive_default(
+                        connection = connection,
+                        min_incomplete_length = 1u,
+                        max_length = RECEIVE_MAX_LENGTH,
+                        completion = receiveCompletion@ { buffer, size, isComplete, error ->
+                            val out: ByteArray? = if (buffer != null && size.toInt() > 0) {
+                                buffer.reinterpret<uint8_tVar>().readBytes(size.toInt())
+                            } else {
+                                null
+                            }
+                            if (error != null) {
+                                IosLanDebug.log("conn", "read: completion ERROR — closing")
                                 closed = true
                                 _state.value = ConnectionState.Closed
-                                cancelOnce("read half-close")
+                                cancelOnce("read error")
+                                cont.resume(null)
+                            } else if (isComplete && (out == null || out.isEmpty())) {
+                                IosLanDebug.log("conn", "read: EOF (isComplete + empty) — closing")
+                                closed = true
+                                _state.value = ConnectionState.Closed
+                                cancelOnce("read EOF")
+                                cont.resume(null)
+                            } else {
+                                // Successful chunk — intentionally silent. With
+                                // a chatty session every receive would spam the
+                                // log; we only surface anomalies (error, EOF, or
+                                // a half-close via isComplete on a non-empty
+                                // chunk, logged below).
+                                cont.resume(out ?: ByteArray(0))
+                                if (isComplete) {
+                                    IosLanDebug.log(
+                                        "conn",
+                                        "read: half-close (isComplete on non-empty chunk) — closing"
+                                    )
+                                    closed = true
+                                    _state.value = ConnectionState.Closed
+                                    cancelOnce("read half-close")
+                                }
                             }
+                            return@receiveCompletion
                         }
-                        return@receiveCompletion
-                    }
-                )
+                    )
+                }
             }
             if (chunk == null) break
             if (chunk.isNotEmpty()) {
@@ -459,7 +467,7 @@ internal class IosRawConnection private constructor(
          * platform implementation detail; framing happens above the byte
          * stream, so the sizes need not match.
          */
-        private val RECEIVE_MAX_LENGTH: UInt = 64u * 1024u
+        private val RECEIVE_MAX_LENGTH: UInt = 72u * 1024u
 
         /** Bounded wait for a wedged Connecting state on write entry. */
         const val WRITE_READY_TIMEOUT_MILLIS: Long = 10_000

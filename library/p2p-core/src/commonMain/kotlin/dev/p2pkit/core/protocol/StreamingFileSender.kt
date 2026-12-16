@@ -1,6 +1,9 @@
 package dev.p2pkit.core.protocol
 
+import dev.p2pkit.core.transfer.ByteArrayRawSource
 import dev.p2pkit.core.transfer.PreparedSourceChangedException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.io.EOFException
@@ -54,6 +57,7 @@ internal fun streamFileData(
     var sent = 0L
     var index = 0
     while (sent < sizeBytes) {
+        currentCoroutineContext().ensureActive()
         val want = minOf(chunkSizeBytes.toLong(), sizeBytes - sent).toInt()
         val payload = try {
             source.readByteArray(want)
@@ -77,6 +81,136 @@ internal fun streamFileData(
                 payload = payload
             )
         )
+        sent += want
+        index++
+    }
+    if (requireExactSize && !source.exhausted()) {
+        throw PreparedSourceLengthChangedException(
+            "Prepared source contains bytes beyond its declared $sizeBytes-byte snapshot"
+        )
+    }
+}
+
+/**
+ * Zero-allocation streaming `FILE_DATA` producer: reads each chunk directly into a single
+ * reusable `framedBuffer` at offset [ProtocolConstants.HEADER_SIZE] and invokes [onChunk].
+ * Preserves the exact `sizeBytes`, `chunkSizeBytes`, and `requireExactSize` contracts of
+ * [streamFileData].
+ */
+internal suspend inline fun streamFileDataDirect(
+    rawSource: RawSource,
+    sizeBytes: Long,
+    chunkSizeBytes: Int,
+    requireExactSize: Boolean = false,
+    onChunk: (
+        framedBuffer: ByteArray,
+        payloadOffset: Int,
+        payloadLength: Int,
+        chunkIndex: Int,
+        totalChunks: Int,
+        isLast: Boolean
+    ) -> Unit,
+) {
+    require(sizeBytes >= 0) { "sizeBytes must be non-negative, got $sizeBytes" }
+    require(chunkSizeBytes > 0) { "chunkSizeBytes must be positive, got $chunkSizeBytes" }
+    if (sizeBytes == 0L && !requireExactSize) return
+
+    if (rawSource is ByteArrayRawSource) {
+        if (sizeBytes == 0L) {
+            val probe = ByteArray(1)
+            if (rawSource.readInto(probe, 0, 1) > 0) {
+                throw PreparedSourceLengthChangedException(
+                    "Prepared source contains bytes beyond its declared empty snapshot"
+                )
+            }
+            return
+        }
+        val totalLong = 1L + (sizeBytes - 1L) / chunkSizeBytes.toLong()
+        require(totalLong <= Int.MAX_VALUE.toLong()) {
+            "Transfer requires $totalLong chunks; the wire format supports at most ${Int.MAX_VALUE}"
+        }
+        val total = totalLong.toInt()
+        val firstChunkSize = minOf(chunkSizeBytes.toLong(), sizeBytes).toInt()
+        val framedBuffer = ByteArray(ProtocolConstants.HEADER_SIZE + firstChunkSize)
+        var sent = 0L
+        var index = 0
+        while (sent < sizeBytes) {
+            currentCoroutineContext().ensureActive()
+            val want = minOf(chunkSizeBytes.toLong(), sizeBytes - sent).toInt()
+            var filled = 0
+            while (filled < want) {
+                val read = rawSource.readInto(
+                    framedBuffer,
+                    ProtocolConstants.HEADER_SIZE + filled,
+                    want - filled,
+                )
+                if (read < 0) {
+                    if (requireExactSize) {
+                        throw PreparedSourceLengthChangedException(
+                            "Prepared source ended before its declared $sizeBytes-byte snapshot"
+                        )
+                    }
+                    throw EOFException("Source ended before $sizeBytes bytes were read")
+                }
+                check(read > 0) { "ByteArrayRawSource returned 0 bytes for a positive read request" }
+                filled += read
+            }
+            val isLast = index == total - 1
+            onChunk(framedBuffer, ProtocolConstants.HEADER_SIZE, want, index, total, isLast)
+            sent += want
+            index++
+        }
+        if (requireExactSize) {
+            val probe = ByteArray(1)
+            if (rawSource.readInto(probe, 0, 1) > 0) {
+                throw PreparedSourceLengthChangedException(
+                    "Prepared source contains bytes beyond its declared $sizeBytes-byte snapshot"
+                )
+            }
+        }
+        return
+    }
+
+    val source = rawSource.buffered()
+    if (sizeBytes == 0L) {
+        if (!source.exhausted()) {
+            throw PreparedSourceLengthChangedException(
+                "Prepared source contains bytes beyond its declared empty snapshot"
+            )
+        }
+        return
+    }
+    val totalLong = 1L + (sizeBytes - 1L) / chunkSizeBytes.toLong()
+    require(totalLong <= Int.MAX_VALUE.toLong()) {
+        "Transfer requires $totalLong chunks; the wire format supports at most ${Int.MAX_VALUE}"
+    }
+    val total = totalLong.toInt()
+    val firstChunkSize = minOf(chunkSizeBytes.toLong(), sizeBytes).toInt()
+    val framedBuffer = ByteArray(ProtocolConstants.HEADER_SIZE + firstChunkSize)
+    var sent = 0L
+    var index = 0
+    while (sent < sizeBytes) {
+        currentCoroutineContext().ensureActive()
+        val want = minOf(chunkSizeBytes.toLong(), sizeBytes - sent).toInt()
+        var filled = 0
+        while (filled < want) {
+            val read = source.readAtMostTo(
+                framedBuffer,
+                startIndex = ProtocolConstants.HEADER_SIZE + filled,
+                endIndex = ProtocolConstants.HEADER_SIZE + want,
+            )
+            if (read < 0) {
+                if (requireExactSize) {
+                    throw PreparedSourceLengthChangedException(
+                        "Prepared source ended before its declared $sizeBytes-byte snapshot"
+                    )
+                }
+                throw EOFException("Source ended before $sizeBytes bytes were read")
+            }
+            filled += read
+        }
+        val isLast = index == total - 1
+        onChunk(framedBuffer, ProtocolConstants.HEADER_SIZE, want, index, total, isLast)
         sent += want
         index++
     }

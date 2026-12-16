@@ -66,6 +66,14 @@ class RpcThroughputAndScalingStressTest {
     private val app = AppId("rpc.stress.qualification")
     private val lan = OrganizationLan(listOf("10.0.0.0/24"), "rpcstress", TEST_ADDRESS)
     private val echoProc = RpcProcedure("stress.echo", 1, String.serializer(), String.serializer(), String.serializer())
+    private val idempotentEchoProc = RpcProcedure(
+        "stress.echo.idem",
+        1,
+        String.serializer(),
+        String.serializer(),
+        String.serializer(),
+        retrySafety = RpcRetrySafety.Idempotent,
+    )
 
     private fun stressEnabled(): Boolean =
         System.getProperty("p2pkit.stress.enabled")?.equals("true", ignoreCase = true) == true ||
@@ -137,6 +145,68 @@ class RpcThroughputAndScalingStressTest {
                         fmt.format(
                             totalCalls,
                             overflow.kind.name,
+                            totalCalls / totalSec,
+                            totalSec,
+                            percentile(latencies, 50.0),
+                            percentile(latencies, 95.0),
+                            percentile(latencies, 99.0),
+                            gcDelta.first,
+                            gcDelta.second,
+                            usedHeapMiB(),
+                            rssMiB(),
+                        )
+                    )
+                } finally {
+                    runCatching { client.close() }
+                    runCatching { host.close() }
+                }
+            }
+
+            // 1b. Single-client sustained Idempotent RPC burst beyond recordsPerClient=1024 (2,500 calls)
+            //     verifying the 17.07 req/s single-client ceiling is lifted for Idempotent procedures.
+            run {
+                val hostStore = StressTrustStore(app, RpcTrustPurpose.HostClients)
+                val hostPeer = TcpPeer(LanRole.Host, hub)
+                val clientPeer = TcpPeer(LanRole.DialOnly, hub)
+                val host = RpcHost.create(hostPeer.platform, this) {
+                    appId = app
+                    lan = this@RpcThroughputAndScalingStressTest.lan
+                    trustStore = hostStore
+                    advertise = false
+                    limits = RpcLimits.host256()
+                    register(idempotentEchoProc, authorize = { true }) { _, req -> RpcReply.Success(req) }
+                }
+                host.start()
+                val target = RpcSelectedHost(host.fingerprint, host.endpoint())
+                val client = RpcClient.create(clientPeer.platform, this) {
+                    appId = app
+                    lan = this@RpcThroughputAndScalingStressTest.lan
+                    transportReconnect = false
+                    trustStore = StressTrustStore(app, RpcTrustPurpose.SelectedHosts, setOf(target.fingerprint))
+                }
+                try {
+                    hostStore.commit(setOf(client.fingerprint))
+                    host.reloadTrustFromStore()
+                    withTimeout(20_000) { client.connect(target) }
+
+                    val totalCalls = 2_500
+                    val latencies = DoubleArray(totalCalls)
+                    val gcBefore = gcSnapshot()
+                    val tStart = System.nanoTime()
+                    for (i in 0 until totalCalls) {
+                        val t0 = System.nanoTime()
+                        val reply = withTimeout(10_000) { client.call(idempotentEchoProc, "idem-$i") }
+                        latencies[i] = (System.nanoTime() - t0) / 1e6
+                        assertEquals(RpcReply.Success("idem-$i"), reply)
+                    }
+                    val totalSec = (System.nanoTime() - tStart) / 1e9
+                    val gcDelta = gcSnapshot() - gcBefore
+                    latencies.sort()
+                    val fmt = "RPC_SINGLE_IDEMPOTENT_SUSTAINED calls=%d req_per_s=%.1f elapsed_s=%.3f " +
+                        "p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f gc_count=%d gc_ms=%d heap_mib=%.1f rss_mib=%.1f"
+                    emitLine(
+                        fmt.format(
+                            totalCalls,
                             totalCalls / totalSec,
                             totalSec,
                             percentile(latencies, 50.0),

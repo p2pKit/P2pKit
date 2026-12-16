@@ -104,7 +104,7 @@ internal fun prepareIosFileSource(filePath: String): PreparedFileSource {
     }
 }
 
-private const val IOS_FILE_BUFFER_BYTES: Int = 64 * 1024
+private const val IOS_FILE_BUFFER_BYTES: Int = 256 * 1024
 
 private fun statRegularFileSize(filePath: String): Long = memScoped {
     val info = alloc<stat>()
@@ -184,19 +184,32 @@ private fun readFromFd(
 
 private class PosixFdRawSource(
     private var fd: Int
-) : RawSource {
-    private val scratch = ByteArray(IOS_FILE_BUFFER_BYTES)
+) : ByteArrayRawSource {
+    private var scratch: ByteArray? = null
+
+    override fun readInto(destination: ByteArray, offset: Int, maxBytes: Int): Int {
+        require(maxBytes >= 0 && offset >= 0 && offset <= destination.size - maxBytes) {
+            "Invalid destination range"
+        }
+        check(fd >= 0) { "Source is closed" }
+        if (maxBytes == 0) return 0
+        val readCount = destination.usePinned { pinned ->
+            readFromFd(fd, pinned.addressOf(offset), maxBytes)
+        }
+        return if (readCount == 0) -1 else readCount
+    }
 
     override fun readAtMostTo(sink: Buffer, byteCount: Long): Long {
         require(byteCount >= 0L) { "byteCount ($byteCount) < 0" }
         check(fd >= 0) { "Source is closed" }
         if (byteCount == 0L) return 0L
-        val toRead = minOf(byteCount, scratch.size.toLong()).toInt()
-        val readCount = scratch.usePinned { pinned ->
+        val buf = scratch ?: ByteArray(64 * 1024).also { scratch = it }
+        val toRead = minOf(byteCount, buf.size.toLong()).toInt()
+        val readCount = buf.usePinned { pinned ->
             readFromFd(fd, pinned.addressOf(0), toRead)
         }
         if (readCount == 0) return -1L
-        sink.write(scratch, 0, readCount)
+        sink.write(buf, 0, readCount)
         return readCount.toLong()
     }
 

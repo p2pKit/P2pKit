@@ -85,6 +85,7 @@ internal class RpcHostEngine(
         var observationId: Long? = null
         var completedAt: Long = 0
         var result: WireMessage? = null
+        var receiptAcknowledged: Boolean = false
     }
 
     private val requestRecorder = RpcHostRequestRecorder(requestHistoryCapacity, budget, incarnation)
@@ -95,6 +96,10 @@ internal class RpcHostEngine(
     private val activePerPeer = mutableMapOf<PeerFingerprint, Int>()
     private val pending = ArrayDeque<Record>()
     private val completed = LinkedHashMap<Key, Record>()
+    private val completedIdempotent = LinkedHashMap<Key, Record>()
+    private val completedIdempotentPerPeer = mutableMapOf<PeerFingerprint, LinkedHashSet<Record>>()
+    private val receiptedIdempotent = LinkedHashMap<Key, Record>()
+    private val receiptedIdempotentPerPeer = mutableMapOf<PeerFingerprint, LinkedHashSet<Record>>()
     private val cachedBodies = LinkedHashMap<Key, Record>()
     private var cachedBytes = 0L
     private var running = 0
@@ -364,9 +369,19 @@ internal class RpcHostEngine(
                     val admit: () -> Boolean = admit@{
                         if (clock.now() >= firstDeadline) { deadlineExpired = true; return@admit false }
                         if (closed || !trusted(pin) || (activePerPeer[pin] ?: 0) >= limits.callsPerClient ||
-                            records.size >= limits.totalRecords ||
-                            (recordsPerPeer[pin] ?: 0) >= limits.recordsPerClient ||
                             (running >= limits.runningCalls && pending.size >= limits.queuedCalls)
+                        ) { rejected = true; return@admit false }
+                        // Under capacity pressure, reclaim already-completed Idempotent entries
+                        // (preferring client-receipted ones) while strictly preserving every
+                        // NonIdempotent tombstone for the full 60s replay-protection window.
+                        if ((recordsPerPeer[pin] ?: 0) >= limits.recordsPerClient) {
+                            evictOneCompletedIdempotentLocked(pin)
+                        }
+                        if (records.size >= limits.totalRecords) {
+                            evictOneCompletedIdempotentLocked(null)
+                        }
+                        if (records.size >= limits.totalRecords ||
+                            (recordsPerPeer[pin] ?: 0) >= limits.recordsPerClient
                         ) { rejected = true; return@admit false }
                         val resultBytes = RpcBodyCodec.encodingAllowance(procedure.resultLimit)
                         val decodeBytes = 4L * body.size + 32_768
@@ -453,7 +468,7 @@ internal class RpcHostEngine(
                 return@withLock
             }
             when (message.kind) {
-                WireKind.Receipt -> if (record.stage == Stage.Complete) dropResultBody(record)
+                WireKind.Receipt -> if (record.stage == Stage.Complete) markReceiptedLocked(record)
                 WireKind.Cancel -> if (record.stage != Stage.Complete) {
                     record.cancelRequested.value = true
                     cancel = record
@@ -501,7 +516,7 @@ internal class RpcHostEngine(
                 if (records[record.key] !== record) {
                     if (message.kind == WireKind.Status) response = failure(message, WireFailure.UnknownOutcome)
                 } else when (message.kind) {
-                    WireKind.Receipt -> if (record.stage == Stage.Complete) dropResultBody(record)
+                    WireKind.Receipt -> if (record.stage == Stage.Complete) markReceiptedLocked(record)
                     WireKind.Cancel -> if (record.stage != Stage.Complete) {
                         record.cancelRequested.value = true
                         cancel = true
@@ -648,6 +663,10 @@ internal class RpcHostEngine(
                 if (!closed) {
                     record.result = terminal.retained()
                     completed[record.key] = record
+                    if (record.procedure.retrySafety == RpcRetrySafety.Idempotent) {
+                        completedIdempotent[record.key] = record
+                        completedIdempotentPerPeer.getOrPut(record.key.peer) { LinkedHashSet() }.add(record)
+                    }
                     if (terminal.body != null) {
                         cachedBodies[record.key] = record
                         cachedBytes += terminal.body.size
@@ -792,14 +811,49 @@ internal class RpcHostEngine(
         while (completed.isNotEmpty()) {
             val record = completed.values.first()
             if (clock.now() - record.completedAt < 60_000) break
-            dropResultBody(record)
-            record.result?.release()
-            record.result = null
-            completed.remove(record.key)
-            records.remove(record.key)
-            record.authorizationAllowance?.release()
-            recordsPerPeer.computeCount(record.key.peer, -1)
+            removeCompletedRecordLocked(record)
         }
+    }
+
+    private fun markReceiptedLocked(record: Record) {
+        dropResultBody(record)
+        if (record.procedure.retrySafety == RpcRetrySafety.Idempotent && !record.receiptAcknowledged) {
+            record.receiptAcknowledged = true
+            receiptedIdempotent[record.key] = record
+            receiptedIdempotentPerPeer.getOrPut(record.key.peer) { LinkedHashSet() }.add(record)
+        }
+    }
+
+    private fun evictOneCompletedIdempotentLocked(peer: PeerFingerprint?): Boolean {
+        val candidate = if (peer != null) {
+            receiptedIdempotentPerPeer[peer]?.firstOrNull()
+                ?: completedIdempotentPerPeer[peer]?.firstOrNull()
+        } else {
+            receiptedIdempotent.values.firstOrNull()
+                ?: completedIdempotent.values.firstOrNull()
+        } ?: return false
+        removeCompletedRecordLocked(candidate)
+        return true
+    }
+
+    private fun removeCompletedRecordLocked(record: Record) {
+        dropResultBody(record)
+        record.result?.release()
+        record.result = null
+        completed.remove(record.key)
+        completedIdempotent.remove(record.key)
+        receiptedIdempotent.remove(record.key)
+        completedIdempotentPerPeer[record.key.peer]?.let { peerSet ->
+            peerSet.remove(record)
+            if (peerSet.isEmpty()) completedIdempotentPerPeer.remove(record.key.peer)
+        }
+        receiptedIdempotentPerPeer[record.key.peer]?.let { peerSet ->
+            peerSet.remove(record)
+            if (peerSet.isEmpty()) receiptedIdempotentPerPeer.remove(record.key.peer)
+        }
+        records.remove(record.key)
+        record.authorizationAllowance?.release()
+        recordsPerPeer.computeCount(record.key.peer, -1)
     }
 
     private fun trimCache() {
@@ -934,6 +988,10 @@ internal class RpcHostEngine(
                 recordsPerPeer.computeCount(it.key.peer, -1)
             }
             completed.clear()
+            completedIdempotent.clear()
+            completedIdempotentPerPeer.clear()
+            receiptedIdempotent.clear()
+            receiptedIdempotentPerPeer.clear()
             cachedBodies.clear()
             cachedBytes = 0
             // Active records retain their leases until their actual jobs terminate.
