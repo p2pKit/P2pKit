@@ -77,7 +77,7 @@ def main():
         command = [clang, '-target', 'arm64-apple-macos14.0', '-isysroot', str(sdk), f'--ld-path={ld64_lld}',
                    '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wpedantic',
                    '-O2', '-fvisibility=hidden',
-                   '-dynamiclib', '-pthread', '-Wl,-install_name,@rpath/libp2pkit_lan_socket.dylib',
+                   '-dynamiclib', '-Wl,-install_name,@rpath/libp2pkit_lan_socket.dylib',
                    '-I' + str(args.jdk / 'include'), '-I' + str(jni_md_inc),
                    '-DP2P_LAN_BUILD_SOURCE="' + source + '"', '-DP2P_LAN_BUILD_TREE="' + tree + '"',
                    str(native / 'p2pkit_lan_socket.c'), str(native / 'p2pkit_lan_jni.c'),
@@ -89,8 +89,9 @@ def main():
             subprocess.run([rcodesign, 'sign', str(library)], check=True, env=rc_env)
         objdump = str(llvm_home / 'bin/llvm-objdump') if (llvm_home / 'bin/llvm-objdump').is_file() else shutil.which('llvm-objdump')
         assert objdump, 'llvm-objdump is required to inspect cross-compiled dylib'
-        dependencies = run([objdump, '--macho', '--dylib-id', '--dylibs-used', str(library)])
-        deps = [line.strip().split(' (')[0] for line in dependencies.splitlines()
+        id_out = run([objdump, '--macho', '--dylib-id', str(library)])
+        used_out = run([objdump, '--macho', '--dylibs-used', str(library)])
+        deps = [line.strip().split(' (')[0] for line in (id_out + '\n' + used_out).splitlines()
                 if line.strip().startswith(('@rpath/', '/usr/lib/', '/System/'))]
     assert deps == ['@rpath/libp2pkit_lan_socket.dylib', '/usr/lib/libSystem.B.dylib'], deps
     values = dict(abi='1', platform='macos', arch='arm64', source=source, tree=tree, file=library.name,

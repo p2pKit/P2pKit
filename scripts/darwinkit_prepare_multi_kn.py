@@ -20,13 +20,6 @@ def load_module(name: str, path: Path):
     return mod
 
 
-def sdk_version_from_path(sdk: Path) -> str:
-    match = re.search(r"([0-9]+\.[0-9]+)\.sdk$", sdk.name)
-    if not match:
-        raise RuntimeError(f"Cannot extract SDK version from {sdk.name}")
-    return match.group(1)
-
-
 def main() -> None:
     darwinkit_src = Path(os.environ["DARWINKIT_SRC_DIR"]).resolve(strict=True)
     base = darwinkit_src / "integrations/kotlin-linux-apple"
@@ -109,8 +102,14 @@ def main() -> None:
         check=True,
     )
 
-    device_ver = sdk_version_from_path(device_sdk)
-    sim_ver = sdk_version_from_path(sim_sdk)
+    device_ver = subprocess.check_output(
+        [sys.executable, str(base / "scripts/sdk.py"), str(device_sdk), "ios_arm64"],
+        text=True,
+    ).strip()
+    sim_ver = subprocess.check_output(
+        [sys.executable, str(base / "scripts/sdk.py"), str(sim_sdk), "ios_simulator_arm64"],
+        text=True,
+    ).strip()
     props_file = kn_dir / "konan/konan.properties"
     addition = (
         "\n# darwinkit linux_x64 multi-target iOS cross-compilation properties\n"

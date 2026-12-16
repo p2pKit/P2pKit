@@ -5,8 +5,8 @@ module ConsumerGradlePolicy
 
     CALLS = [
         '(cd "$ROOT" && run_audit_consumer_gradle consumer-publish "$CONSUMER_RECEIPT_DIR/consumer-publish.json" ' \
-            '--no-daemon --console=plain "${publish_tasks[@]}" -Dmaven.repo.local="$REPO_DIR")',
-        '(cd "$ROOT" && ./gradlew --no-daemon --console=plain "${publish_tasks[@]}" -Dmaven.repo.local="$REPO_DIR")',
+            '--no-daemon --console=plain "${darwinkit_verify_args[@]}" "${publish_tasks[@]}" -Dmaven.repo.local="$REPO_DIR")',
+        '(cd "$ROOT" && ./gradlew --no-daemon --console=plain "${darwinkit_verify_args[@]}" "${publish_tasks[@]}" -Dmaven.repo.local="$REPO_DIR")',
         '(cd "$ROOT" && run_consumer_gradle run_audit_consumer_gradle consumer-build ' \
             '"$CONSUMER_RECEIPT_DIR/consumer-build.json" --no-daemon --console=plain -p "$FIXTURE_DIR" ' \
             '-PconsumerRepo="$CONSUMER_REPOSITORY" ${REMOTE_REPOSITORY_URL:+--refresh-dependencies} "${consumer_tasks[@]}")',

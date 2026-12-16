@@ -218,7 +218,7 @@ class IntelReadOnlyControls(unittest.TestCase):
         self.assertIn("github.event_name != 'workflow_dispatch' || inputs.diagnostics-only != true", normal)
         self.assertIn('uses: ./.github/workflows/ci-component.yml', normal)
         self.assertIn('component: apple-x64', normal)
-        self.assertIn('runner: macos-15-intel', normal)
+        self.assertIn('runner: ubuntu-24.04', normal)
         self.assertIn('minutes: 120', normal)
         self.assertIn('job_minutes: 130', normal)
         self.assertNotIn('run-platform-tests.py', normal)

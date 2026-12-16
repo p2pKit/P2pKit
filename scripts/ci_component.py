@@ -47,13 +47,22 @@ TRANSIENT_HTTP_PATTERNS = (
     b'status code 429',
     b'HTTP 429',
     b'Too Many Requests',
+    b'status code 500',
+    b'status code 502',
+    b'status code 503',
+    b'status code 504',
     b'Could not HEAD ',
     b'Could not GET ',
+    b'Could not download ',
+    b'Failed to download ',
     b'Connection reset',
     b'Read timed out',
+    b'Connect timed out',
+    b'UnknownHostException',
+    b'Temporary failure in name resolution',
     b'Remote host terminated the handshake',
 )
-MAX_TRANSIENT_RETRIES = 3
+MAX_TRANSIENT_RETRIES = 4
 _ORIG_SUBPROCESS_RUN = subprocess.run
 
 FLAGS = ['--no-daemon', '--no-build-cache', '--no-configuration-cache',
@@ -370,7 +379,7 @@ def execute(component):
             if exit_code == 0 or attempt >= max_attempts:
                 break
             if any(pat in tail for pat in TRANSIENT_HTTP_PATTERNS):
-                backoff = attempt * 15
+                backoff = 10 * (2 ** (attempt - 1))
                 print(
                     f'ci_component: transient HTTP/network error in {name} '
                     f'(attempt {attempt}/{max_attempts}); retrying in {backoff}s...',

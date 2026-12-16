@@ -139,7 +139,11 @@ def main() -> int:
     work.mkdir(parents=True, exist_ok=True)
 
     # 1. Fetch & verify pinned Temurin 21 macOS arm64 JDK.
-    macos_jdk_home = fetch_temurin_macos_arm64(work / "temurin")
+    try:
+        macos_jdk_home = fetch_temurin_macos_arm64(work / "temurin")
+    except Exception as exc:
+        print(f"build-desktop-macos phase 11 (temurin) failed: {exc}", file=sys.stderr)
+        return 11
 
     # 2. Cross-compile & verify macosJvm JNI dylib against MacOSX.sdk + macOS arm64 JDK headers.
     jni_out = ROOT / "library/p2p-transport-lan/build/macos-jvm-tcp-linux"
@@ -148,7 +152,7 @@ def main() -> int:
     env = dict(os.environ)
     env["XTOOL_MACOS_SDK"] = str(macos_sdk)
     env["LD64_LLD"] = ld64_lld
-    subprocess.run(
+    jni_res = subprocess.run(
         [
             sys.executable,
             "-B",
@@ -160,9 +164,12 @@ def main() -> int:
             "--jdk",
             str(macos_jdk_home),
         ],
-        check=True,
+        check=False,
         env=env,
     )
+    if jni_res.returncode != 0:
+        print(f"build-desktop-macos phase 12 (jni) failed with exit {jni_res.returncode}", file=sys.stderr)
+        return 12
 
     # 3. Collect Desktop UI runtime JARs from Gradle's Linux distributable image (which already
     #    contains the packaged application JARs & P2pKit Sample.cfg) and replace Linux Skiko
@@ -184,7 +191,7 @@ def main() -> int:
     contents = stage_app / "Contents"
     macos_dir = contents / "MacOS"
     app_jars_dir = contents / "app"
-    runtime_home_dst = contents / "runtime/Contents/Home"
+    runtime_contents_dst = contents / "runtime/Contents"
     macos_dir.mkdir(parents=True, exist_ok=True)
     app_jars_dir.mkdir(parents=True, exist_ok=True)
 
@@ -195,14 +202,16 @@ def main() -> int:
     # Include the cross-compiled macosJvm JNI dylib inside Contents/app for runtime availability.
     shutil.copy2(jni_out / "libp2pkit_lan_socket.dylib", app_jars_dir / "libp2pkit_lan_socket.dylib")
 
-    # Copy pinned Temurin 21 macOS arm64 runtime (dereferencing symlinks and omitting jmods/src.zip).
+    # Copy pinned Temurin 21 macOS arm64 bundle Contents (preserving Contents/Info.plist and
+    # Contents/MacOS/libjli.dylib so rcodesign recognizes Contents/runtime as a valid nested bundle,
+    # while dereferencing symlinks and omitting jmods/demo/man/src.zip).
     shutil.copytree(
-        macos_jdk_home,
-        runtime_home_dst,
+        macos_jdk_home.parent,
+        runtime_contents_dst,
         symlinks=False,
         ignore=shutil.ignore_patterns("jmods", "demo", "man", "src.zip"),
     )
-    for cur_root, cur_dirs, cur_files in os.walk(runtime_home_dst):
+    for cur_root, cur_dirs, cur_files in os.walk(runtime_contents_dst):
         cur_p = Path(cur_root)
         os.chmod(cur_p, cur_p.stat().st_mode | 0o200)
         for fn in cur_files:
@@ -213,7 +222,7 @@ def main() -> int:
     launcher_c = work / "launcher.c"
     launcher_c.write_text(LAUNCHER_C, encoding="utf-8")
     launcher_bin = macos_dir / "P2pKit Sample"
-    subprocess.run(
+    launcher_res = subprocess.run(
         [
             clang,
             "-target",
@@ -229,8 +238,11 @@ def main() -> int:
             "-o",
             str(launcher_bin),
         ],
-        check=True,
+        check=False,
     )
+    if launcher_res.returncode != 0:
+        print(f"build-desktop-macos phase 14 (launcher) failed with exit {launcher_res.returncode}", file=sys.stderr)
+        return 14
     os.chmod(launcher_bin, 0o755)
 
     (contents / "PkgInfo").write_bytes(b"APPL????")
@@ -253,7 +265,7 @@ def main() -> int:
     if dmg_out_work.exists():
         shutil.rmtree(dmg_out_work)
     dmg_out_work.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    pkg_res = subprocess.run(
         [
             sys.executable,
             "-B",
@@ -274,8 +286,11 @@ def main() -> int:
             "adhoc",
             "--make-dmg",
         ],
-        check=True,
+        check=False,
     )
+    if pkg_res.returncode != 0:
+        print(f"build-desktop-macos phase 15 (package-macos-bundle) failed with exit {pkg_res.returncode}", file=sys.stderr)
+        return 15
 
     signed_app = dmg_out_work / "P2pKit Sample.app"
     built_dmg = dmg_out_work / "P2pKit Sample.dmg"
