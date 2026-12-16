@@ -264,8 +264,13 @@ class EvidenceTests(unittest.TestCase):
 
     def test_historical_four_library_originals_remain_exact_and_cannot_gain_rpc(self):
         historical_version = "0.7.0-rc3"
-        historical = {name.replace(VERSION, historical_version): data for name, data in self.files.items()
-                      if "/p2p-rpc" not in name and "-kotlin-tooling-metadata.json" not in name}
+        historical_group = "io.github.apdelrahman1911"
+        historical_path = historical_group.replace(".", "/") + "/"
+        historical = {
+            name.replace("io/github/p2pkit/", historical_path).replace(VERSION, historical_version): data
+            for name, data in self.files.items()
+            if "/p2p-rpc" not in name and "-kotlin-tooling-metadata.json" not in name
+        }
         original_count = sum(not name.endswith((".asc", ".md5", ".sha1", ".sha256", ".sha512"))
                              for name in historical)
         self.assertEqual((84, 504), (original_count, len(historical)))
@@ -274,16 +279,20 @@ class EvidenceTests(unittest.TestCase):
         for version in ("0.8.0-alpha1", "0.8.0-rc1", "0.8.0", "1.0.0"):
             self.assertEqual(121, len(E.roster(version)))
         self.write(historical)
-        self.replace_summary(version=historical_version, signedFiles=84)
+        self.replace_summary(group=historical_group, version=historical_version, signedFiles=84)
         receipt = E.inspect(self.bundle, self.manifest, self.summary, self.public, SOURCE, TREE,
                             historical_version, verify_signatures=False)
         self.assertEqual((15, 84, 504), (receipt["coordinates"], receipt["signedFiles"], receipt["memberCount"]))
+        self.assertEqual(historical_group, receipt["group"])
         with self.assertRaises(ValueError):
             self.inspect(verify_signatures=False)  # Changing only the requested version is not rebinding originals.
-        rpc = {name.replace(VERSION, historical_version): data for name, data in self.files.items()
-               if "/p2p-rpc" in name}
+        rpc = {
+            name.replace("io/github/p2pkit/", historical_path).replace(VERSION, historical_version): data
+            for name, data in self.files.items()
+            if "/p2p-rpc" in name
+        }
         self.write({**historical, **rpc})
-        self.replace_summary(version=historical_version, signedFiles=84)
+        self.replace_summary(group=historical_group, version=historical_version, signedFiles=84)
         with self.assertRaises(ValueError):
             E.inspect(self.bundle, self.manifest, self.summary, self.public, SOURCE, TREE,
                       historical_version, verify_signatures=False)
