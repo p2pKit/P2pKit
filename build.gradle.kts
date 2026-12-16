@@ -166,7 +166,7 @@ fun isVersionBelow(requestedVersion: String?, minimumVersion: String): Boolean {
 
 // Establish Maven coordinates for every module from the single source of truth
 // in gradle.properties (GROUP / VERSION_NAME), producing artifacts at
-// io.github.apdelrahman1911:<module>:<version>.
+// io.github.p2pkit:<module>:<version>.
 // `maven-publish` applies to the four existing libraries and the optional RPC
 // source module (:p2p-core, :p2p-transport-lan, :p2p-rpc,
 // :p2p-network-provisioning-android, :p2p-network-provisioning-desktop).
@@ -179,7 +179,7 @@ val canonicalReleaseVersion = ApplicationReleaseVersion.fromProperties(
 ).name
 
 allprojects {
-    group = (findProperty("GROUP") as String?) ?: "io.github.apdelrahman1911"
+    group = (findProperty("GROUP") as String?) ?: "io.github.p2pkit"
     check(findProperty("VERSION_NAME") == canonicalReleaseVersion) { "VERSION_NAME override in $path" }
     version = canonicalReleaseVersion
 

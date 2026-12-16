@@ -1569,7 +1569,7 @@ class TerminalReleaseTests(unittest.TestCase):
         TerminalDiagnosticTests.setUpClass()
         cls.T = TerminalDiagnosticTests.T
 
-    def fixture(self, root, recovery=False, version='0.8.0-rc2'):
+    def fixture(self, root, recovery=False, version='0.8.0-rc16'):
         T = self.T
         workspace = root / 'workspace'; workspace.mkdir()
         original = workspace / 'original' if recovery else workspace
@@ -1579,7 +1579,8 @@ class TerminalReleaseTests(unittest.TestCase):
             return subprocess.check_output(['git', '-C', str(original), *argv], stderr=subprocess.PIPE).decode().strip()
         git('init', '--quiet'); (original / 'scripts').mkdir()
         (original / 'scripts/check-published-consumers.sh').write_text('#!/bin/bash\nexit 0\n')
-        (original / 'gradle.properties').write_text('GROUP=io.github.apdelrahman1911\nVERSION_NAME=' + version + '\n')
+        group = 'io.github.apdelrahman1911' if version == '0.8.0-rc2' else 'io.github.p2pkit'
+        (original / 'gradle.properties').write_text('GROUP=' + group + '\nVERSION_NAME=' + version + '\n')
         git('add', '.'); git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
                             '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'synthetic original')
         source = dict(commit=git('rev-parse', 'HEAD'), tree=git('rev-parse', 'HEAD^{tree}'))

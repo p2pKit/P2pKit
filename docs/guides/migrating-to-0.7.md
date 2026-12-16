@@ -22,8 +22,9 @@ downgrade to each other.
 
 ## 1. Pin a new artifact version
 
-Update every P2pKit module together to `0.7.0-rc3` under the exact Maven group
-`io.github.apdelrahman1911`. Do not rely on a global
+Update every P2pKit module together to `0.7.0-rc3` under the historical Maven
+group `io.github.apdelrahman1911` (releases from `0.8.0-rc16` onward publish
+under `io.github.p2pkit`). Do not rely on a global
 `mavenLocal()` repository that may contain a different build under the same
 coordinate. For source validation, publish to an isolated directory and opt
 the consumer into that exact path:

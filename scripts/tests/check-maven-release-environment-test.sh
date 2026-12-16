@@ -8,7 +8,7 @@ PASSWORD="synthetic-password"
 KEY="synthetic-base64-key"
 KEY_PASSWORD="synthetic-key-password"
 FINGERPRINT="0123456789ABCDEF0123456789ABCDEF01234567"
-NAMESPACE="io.github.apdelrahman1911"
+NAMESPACE="io.github.p2pkit"
 umask 077
 work="$(mktemp -d "${TMPDIR:-/tmp}/p2pkit-release-environment-test.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
@@ -70,7 +70,7 @@ done
 run_case fingerprint-malformed 1 MAVEN_SIGNING_KEY_FINGERPRINT bad
 run_case fingerprint-unset 1 MAVEN_SIGNING_KEY_FINGERPRINT
 run_case fingerprint-64 0 MAVEN_SIGNING_KEY_FINGERPRINT "${FINGERPRINT}0123456789ABCDEF01234567"
-run_case namespace-wrong 1 MAVEN_CENTRAL_NAMESPACE io.github.p2pkit
+run_case namespace-wrong 1 MAVEN_CENTRAL_NAMESPACE io.github.apdelrahman1911
 run_case namespace-unset 1 MAVEN_CENTRAL_NAMESPACE
 
 echo "RESULT: PASS — $checks release environment controls; no calendar expiry or credential leaks"

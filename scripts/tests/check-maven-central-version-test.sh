@@ -132,4 +132,19 @@ for artifact in p2p-rpc p2p-rpc-jvm p2p-rpc-android \
         "$WORK_DIR/state/maven-requests"
 done
 
+# Historical releases (<= 0.8.0-rc15) retain their immutable io.github.apdelrahman1911 group.
+printf '%s\n' \
+    "GROUP=$GROUP" \
+    'VERSION_NAME=0.8.0-rc16' \
+    'LATEST_PUBLISHED_VERSION=0.8.0-rc15' \
+    > "$RELEASE_ROOT/gradle.properties"
+legacy_rc15="$WORK_DIR/legacy-rc15/io/github/apdelrahman1911/p2p-core/0.8.0-rc15"
+mkdir -p "$legacy_rc15"
+printf 'fixture' >"$legacy_rc15/p2p-core-0.8.0-rc15.pom"
+(cd "$WORK_DIR/legacy-rc15" && zip -qr "$WORK_DIR/legacy-rc15.zip" .)
+: >"$WORK_DIR/state/maven-requests"
+PATH="$WORK_DIR/bin:$PATH" FAKE_CENTRAL_STATE_DIR="$WORK_DIR/state" FAKE_MAVEN_CODE=200 \
+    FAKE_MAVEN_REQUIRED_PATH="/maven2/io/github/apdelrahman1911/p2p-core/0.8.0-rc15/" \
+    "$SCRIPT" --latest-published published "$WORK_DIR/legacy-rc15.zip" >/dev/null
+
 echo "RESULT: PASS — 21 coordinate collisions, 24 RPC failures, exact probe inventory, historical/current bundles and version guards"

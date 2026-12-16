@@ -23,6 +23,9 @@ SPEC = importlib.util.spec_from_file_location("frozen_applications", ROOT / "scr
 F = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(F)
 P = F.P
+BUNDLE_SPEC = importlib.util.spec_from_file_location("central_bundle", ROOT / "scripts/central_bundle_evidence.py")
+B = importlib.util.module_from_spec(BUNDLE_SPEC)
+BUNDLE_SPEC.loader.exec_module(B)
 FILES = ("bundle.sha256", "commit-sha.txt", "deployment-id.txt", "portal-events.jsonl", "status.json")
 SCOPE = "ORIGINAL_CENTRAL_PUBLISHED_DEPLOYMENT"
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
@@ -117,7 +120,7 @@ def receipt(context, tree, summary_raw, originals):
     P.number(context["attempt"])
     P.need(summary.get("schemaVersion") == 2 and summary.get("sourceSha") == source and
            summary.get("sourceTree") == tree and summary.get("version") == version and
-           summary.get("group") == "io.github.apdelrahman1911" and
+           summary.get("group") == B.group_for_version(version) and
            summary.get("bundleFile") == f"p2pkit-{version}-central-bundle.zip" and
            type(summary.get("bundleSizeBytes")) is int and 0 < summary["bundleSizeBytes"] < P.ARCHIVE_LIMIT and
            all(re.fullmatch(r"[0-9a-f]{64}", summary.get(key, "")) for key in

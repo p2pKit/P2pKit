@@ -169,7 +169,7 @@ class NamespaceTests(unittest.TestCase):
     def test_old_internal_verified_and_other_array_contracts_are_refused(self):
         for data in ([{"name": C.NAMESPACE, "state": "VERIFIED"}],
                      [{"name": C.NAMESPACE, "state": "VERIFYING"}],
-                     [{"name": "io.github.p2pkit", "state": "VERIFIED"}], [], {}):
+                     [{"name": "io.github.apdelrahman1911", "state": "VERIFIED"}], [], {}):
             self.assertEqual(self.invoke(Response(data))[0], 1)
 
     def test_strict_pagination(self):
@@ -188,7 +188,7 @@ class NamespaceTests(unittest.TestCase):
                 self.assertFalse(self.report.exists())
 
     def test_deployment_namespace_required_and_exact(self):
-        for row in (None, [], {}, {"namespace": None}, {"namespace": "io.github.p2pkit"},
+        for row in (None, [], {}, {"namespace": None}, {"namespace": "io.github.apdelrahman1911"},
                     {"namespace": C.NAMESPACE + ".suffix"}, {"namespace": C.NAMESPACE.upper()}):
             with self.subTest(row=row):
                 self.assertEqual(self.invoke(Response(page([row])))[0], 1)
@@ -204,7 +204,7 @@ class NamespaceTests(unittest.TestCase):
             for value in (None, "", "a\nb", "a b", "é", "x" * 4097):
                 cases.append({key: value})
         cases.extend([{"MAVEN_CENTRAL_USERNAME": "a:b"}, {"MAVEN_CENTRAL_NAMESPACE": None},
-                      {"MAVEN_CENTRAL_NAMESPACE": "io.github.p2pkit"}])
+                      {"MAVEN_CENTRAL_NAMESPACE": "io.github.apdelrahman1911"}])
         for env in cases:
             with self.subTest(keys=list(env)):
                 self.stale()

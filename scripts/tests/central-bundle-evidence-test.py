@@ -45,10 +45,10 @@ for coordinate, extension in [*PORTABLE.items(), *[(module + "-" + target, ".kli
         suffixes += ["-metadata.jar"]
         if coordinate.startswith("p2p-transport-lan-"):
             suffixes += ["-cinterop-p2pkit_nw.klib"]
-    BASES.update(f"io/github/apdelrahman1911/{coordinate}/{VERSION}/{coordinate}-{VERSION}{suffix}" for suffix in suffixes)
+    BASES.update(f"io/github/p2pkit/{coordinate}/{VERSION}/{coordinate}-{VERSION}{suffix}" for suffix in suffixes)
 
 # Independent explicit list; dependency-consumer allowlist stays at 117.
-TOOLING = {f"io/github/apdelrahman1911/{name}/{VERSION}/{name}-{VERSION}-kotlin-tooling-metadata.json"
+TOOLING = {f"io/github/p2pkit/{name}/{VERSION}/{name}-{VERSION}-kotlin-tooling-metadata.json"
            for name in ("p2p-core", "p2p-transport-lan", "p2p-rpc", "p2p-network-provisioning-android")}
 BASES.update(TOOLING)
 
@@ -194,7 +194,7 @@ class EvidenceTests(unittest.TestCase):
             binary = mutate_zip(binary)
         self.bundle.write_bytes(binary)
         self.manifest.write_text("".join(hashlib.sha256(data).hexdigest() + "  " + name + "\n" for name, data in sorted(files.items())))
-        document = {"schemaVersion": 2, "group": "io.github.apdelrahman1911", "version": VERSION,
+        document = {"schemaVersion": 2, "group": "io.github.p2pkit", "version": VERSION,
                     "signingKeyFingerprint": FINGERPRINT, "bundleFile": self.bundle.name,
                     "bundleSha256": hashlib.sha256(binary).hexdigest(), "bundleSizeBytes": len(binary), "signedFiles": 121,
                     "sourceSha": SOURCE, "sourceTree": TREE, "manifestSha256": hashlib.sha256(self.manifest.read_bytes()).hexdigest(),
@@ -340,7 +340,7 @@ class EvidenceTests(unittest.TestCase):
 
     def test_original_source_version_hash_names_and_summary_schema_fail_closed(self):
         changes = [{"schemaVersion": 1}, {"schemaVersion": True}, {"sourceSha": TREE}, {"sourceTree": SOURCE},
-                   {"version": "0.8.1"}, {"group": "io.github.p2pkit"}, {"bundleFile": "another.zip"},
+                   {"version": "0.8.1"}, {"group": "io.github.apdelrahman1911"}, {"bundleFile": "another.zip"},
                    {"bundleSha256": "0" * 64}, {"bundleSizeBytes": True}, {"bundleSizeBytes": 1},
                    {"signedFiles": 45}, {"signedFiles": True}, {"manifestSha256": "0" * 64},
                    {"publicKeyFile": "different.asc"}, {"publicKeySha256": "0" * 64},
@@ -372,7 +372,7 @@ class EvidenceTests(unittest.TestCase):
             self.inspect(verify_signatures="false")
 
     def test_every_signature_checksum_and_native_roster_member_is_required(self):
-        base = "io/github/apdelrahman1911/p2p-transport-lan-iosx64/0.8.0/p2p-transport-lan-iosx64-0.8.0-cinterop-p2pkit_nw.klib"
+        base = "io/github/p2pkit/p2p-transport-lan-iosx64/0.8.0/p2p-transport-lan-iosx64-0.8.0-cinterop-p2pkit_nw.klib"
         for suffix in ("", ".asc", ".md5", ".sha1", ".sha256", ".sha512"):
             files = dict(self.files)
             del files[base + suffix]
@@ -408,7 +408,7 @@ class EvidenceTests(unittest.TestCase):
 
     def test_zip_duplicates_traversal_unknown_and_linked_members_reject(self):
         original = sorted(self.files.items())
-        for name in (original[0][0], "../outside", "/absolute", "io/github/apdelrahman1911/unreviewed/extra"):
+        for name in (original[0][0], "../outside", "/absolute", "io/github/p2pkit/unreviewed/extra"):
             self.write(entries=original + [(name, b"unexpected")])
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.inspect(verify_signatures=False)
@@ -444,7 +444,7 @@ class EvidenceTests(unittest.TestCase):
                 self.inspect(verify_signatures=False)
 
     def test_safe_directory_entries_are_optional_but_cannot_contain_payloads(self):
-        directory = zipfile.ZipInfo("io/github/apdelrahman1911/")
+        directory = zipfile.ZipInfo("io/github/p2pkit/")
         directory.external_attr = (stat.S_IFDIR | 0o700) << 16
         self.write(entries=[(directory, b"")] + sorted(self.files.items()))
         self.assertEqual(726, self.inspect(verify_signatures=False)["memberCount"])

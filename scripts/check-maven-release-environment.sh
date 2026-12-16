@@ -5,7 +5,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 GROUP="$(sed -n 's/^GROUP=//p' "$ROOT/gradle.properties" | tr -d '[:space:]')"
-EXPECTED_NAMESPACE="io.github.apdelrahman1911"
+EXPECTED_NAMESPACE="io.github.p2pkit"
 
 fail() {
     echo "FATAL: $*" >&2
