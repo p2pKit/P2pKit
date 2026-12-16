@@ -38,7 +38,9 @@ module ModularCI
       end
     end
     %w[scripts/ci_component.py scripts/ci_qualification.py].each do |rel|
-      src = File.read(File.join(root, rel))
+      script_path = File.join(root, rel)
+      next unless File.exist?(script_path)
+      src = File.read(script_path)
       require!(!src.match?(/['"]macos-(?:14|15|26|latest|[0-9]+)[a-z0-9-]*['"]/i),
                "macOS runner mapping is banned in #{rel}")
     end

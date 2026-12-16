@@ -2094,21 +2094,39 @@ fi
 if [[ "$CONSUMER_PROFILE" == complete ]]; then
 CONSUMER_FRAMEWORK="$FIXTURE_DIR/kmpConsumer/build/bin/iosSimulatorArm64/debugFramework/P2pKitConsumer.framework/P2pKitConsumer"
 [[ -f "$CONSUMER_FRAMEWORK" ]] || fail "iOS 14 consumer framework was not linked"
-if [[ "$(uname -s)" == "Darwin" ]]; then
+if command -v xcrun >/dev/null 2>&1; then
     CONSUMER_BUILD_INFO="$(xcrun vtool -show-build "$CONSUMER_FRAMEWORK")"
     [[ "$(printf '%s\n' "$CONSUMER_BUILD_INFO" | awk '$1 == "platform" { print $2 }')" == "IOSSIMULATOR" ]] ||
         fail "isolated iOS consumer framework is not an iOS Simulator binary"
     [[ "$(printf '%s\n' "$CONSUMER_BUILD_INFO" | awk '$1 == "minos" { print $2 }')" == "$IOS_MIN_VERSION" ]] ||
         fail "isolated iOS consumer framework does not preserve the $IOS_MIN_VERSION deployment floor"
 else
-    LLVM_READOBJ="${LLVM_HOME:-/usr/lib/llvm-20}/bin/llvm-readobj"
-    [[ -x "$LLVM_READOBJ" ]] || LLVM_READOBJ="$(command -v llvm-readobj || command -v llvm-readobj-20 || command -v llvm-readobj-18 || true)"
-    [[ -n "$LLVM_READOBJ" ]] || fail "llvm-readobj is required to inspect the iOS consumer framework on Linux"
-    CONSUMER_BUILD_INFO="$("$LLVM_READOBJ" --macho-version-min "$CONSUMER_FRAMEWORK")"
-    [[ "$(printf '%s\n' "$CONSUMER_BUILD_INFO" | awk '$1 == "Platform:" { print tolower($2) }')" == "iossimulator" ]] ||
-        fail "isolated iOS consumer framework is not an iOS Simulator binary"
-    [[ "$(printf '%s\n' "$CONSUMER_BUILD_INFO" | awk '$1 == "MinOS:" { print $2 }')" == "$IOS_MIN_VERSION" ]] ||
-        fail "isolated iOS consumer framework does not preserve the $IOS_MIN_VERSION deployment floor"
+    python3 - "$CONSUMER_FRAMEWORK" "$IOS_MIN_VERSION" <<'PY_MACHO_CONSUMER' || fail "isolated iOS consumer framework does not preserve iOS Simulator $IOS_MIN_VERSION deployment floor"
+import struct
+import sys
+from pathlib import Path
+
+data = Path(sys.argv[1]).read_bytes()
+expected_minos = sys.argv[2]
+if len(data) < 32:
+    sys.exit("truncated Mach-O header")
+magic, _cpu, _sub, _ft, ncmds, sizeofcmds, _flags, _res = struct.unpack_from("<8I", data, 0)
+if magic != 0xFEEDFACF:
+    sys.exit(f"unexpected Mach-O magic: {hex(magic)}")
+offset = 32
+end = offset + sizeofcmds
+found = []
+for _ in range(ncmds):
+    cmd, cmdsize = struct.unpack_from("<II", data, offset)
+    if cmd == 0x32:
+        platform_id, minos = struct.unpack_from("<II", data, offset + 8)
+        major, minor, patch = (minos >> 16) & 0xFFFF, (minos >> 8) & 0xFF, minos & 0xFF
+        ver = f"{major}.{minor}" if patch == 0 else f"{major}.{minor}.{patch}"
+        found.append((platform_id, ver))
+    offset += cmdsize
+if offset != end or found != [(7, expected_minos)]:
+    sys.exit(f"expected [(7, {expected_minos!r})], found {found!r}")
+PY_MACHO_CONSUMER
 fi
 fi
 

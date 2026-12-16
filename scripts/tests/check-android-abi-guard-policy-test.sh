@@ -24,7 +24,7 @@ reset_fixture() {
     cp "$ROOT/build.gradle.kts" "$FIXTURE/build.gradle.kts"
     cp "$ROOT/.github/workflows/"*.yml "$FIXTURE/.github/workflows/"
     cp "$ROOT/scripts/run-release-gate.sh" "$FIXTURE/scripts/run-release-gate.sh"
-    for policy_input in check-modular-ci-policy.rb ci_component.py; do
+    for policy_input in check-modular-ci-policy.rb ci_component.py ci_qualification.py; do
         cp "$ROOT/scripts/$policy_input" "$FIXTURE/scripts/$policy_input"
     done
     cp "$ROOT/scripts/tests/check-kotlin-toolchain-policy-test.sh" \

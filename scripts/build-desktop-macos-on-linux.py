@@ -222,6 +222,12 @@ def main() -> int:
     launcher_c = work / "launcher.c"
     launcher_c.write_text(LAUNCHER_C, encoding="utf-8")
     launcher_bin = macos_dir / "P2pKit Sample"
+    clang_res_dirs = sorted(
+        (xcode_app / "Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang").glob("*")
+    )
+    rt_flags = ["-nodefaultlibs", "-lSystem"]
+    if clang_res_dirs and (clang_res_dirs[-1] / "lib/darwin/libclang_rt.osx.a").is_file():
+        rt_flags.append(str(clang_res_dirs[-1] / "lib/darwin/libclang_rt.osx.a"))
     launcher_res = subprocess.run(
         [
             clang,
@@ -235,6 +241,7 @@ def main() -> int:
             "-Wextra",
             "-Werror",
             str(launcher_c),
+            *rt_flags,
             "-o",
             str(launcher_bin),
         ],

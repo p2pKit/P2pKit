@@ -74,6 +74,11 @@ def main():
         jni_md_inc = args.jdk / 'include/darwin'
         if not jni_md_inc.is_dir():
             jni_md_inc = args.jdk / 'include/linux'
+        xcode_app = Path(os.environ.get('XCODE_APP', '/mnt/darwinkit/Xcode.app'))
+        clang_res_dirs = sorted((xcode_app / 'Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang').glob('*'))
+        rt_flags = ['-nodefaultlibs', '-lSystem']
+        if clang_res_dirs and (clang_res_dirs[-1] / 'lib/darwin/libclang_rt.osx.a').is_file():
+            rt_flags.append(str(clang_res_dirs[-1] / 'lib/darwin/libclang_rt.osx.a'))
         command = [clang, '-target', 'arm64-apple-macos14.0', '-isysroot', str(sdk), f'--ld-path={ld64_lld}',
                    '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wpedantic',
                    '-O2', '-fvisibility=hidden',
@@ -81,7 +86,8 @@ def main():
                    '-I' + str(args.jdk / 'include'), '-I' + str(jni_md_inc),
                    '-DP2P_LAN_BUILD_SOURCE="' + source + '"', '-DP2P_LAN_BUILD_TREE="' + tree + '"',
                    str(native / 'p2pkit_lan_socket.c'), str(native / 'p2pkit_lan_jni.c'),
-                   str(native / 'p2pkit_bonjour.c'), str(native / 'p2pkit_bonjour_jni.c'), '-o', str(library)]
+                   str(native / 'p2pkit_bonjour.c'), str(native / 'p2pkit_bonjour_jni.c'),
+                   *rt_flags, '-o', str(library)]
         subprocess.run(command, check=True)
         rcodesign = os.environ.get('IOS_ON_LINUX_RCODESIGN') or shutil.which('rcodesign')
         if rcodesign:
