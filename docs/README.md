@@ -34,6 +34,7 @@ scopes.
 - [Validation evidence schema](validation/evidence-schema.md)
 - [Release checklist](releasing/checklist.md)
 - [Maven Central procedure](releasing/maven-central.md)
+- [`0.8.0-rc16` release evidence](releases/0.8.0-rc16.md)
 - [`0.8.0-rc15` release evidence](releases/0.8.0-rc15.md)
 - [`0.8.0-rc13` release evidence](releases/0.8.0-rc13.md)
 - [`0.8.0-rc12` release evidence](releases/0.8.0-rc12.md)

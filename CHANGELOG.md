@@ -3,7 +3,7 @@
 This file records release-facing behavior. Historical internal milestone tags,
 audits, trackers, and implementation evidence remain under `docs/archive/`.
 
-## 0.8.0-rc16 — development release candidate (unreleased)
+## 0.8.0-rc16 — development release candidate (2026-12-17)
 
 - Migrate the published Maven Central namespace across all five library modules
   from `io.github.apdelrahman1911` to `io.github.p2pkit` and update POM
@@ -30,7 +30,15 @@ audits, trackers, and implementation evidence remain under `docs/archive/`.
   [PR #570](https://github.com/p2pKit/P2pKit/pull/570),
   [PR #580](https://github.com/p2pKit/P2pKit/pull/580),
   [PR #581](https://github.com/p2pKit/P2pKit/pull/581),
-  [PR #583](https://github.com/p2pKit/P2pKit/pull/583)
+  [PR #583](https://github.com/p2pKit/P2pKit/pull/583),
+  [PR #585](https://github.com/p2pKit/P2pKit/pull/585)
+
+Published on Maven Central under `io.github.p2pkit` from immutable tag
+`v0.8.0-rc16` (source `6c2f5ffa1a5e5e4b4d9d7fd310419564df4af910`, deployment
+`8116bd3e-6fca-4182-9fbb-63e4614ada1a`, publisher `50059030158/1`) with all
+242 published payload and `.asc` signature files across 21 coordinates verified
+byte for byte against the retained signed bundle (`17121221420`). See the
+[release record](docs/releases/0.8.0-rc16.md).
 
 ## 0.8.0-rc15 — development release candidate (2026-12-15)
 
