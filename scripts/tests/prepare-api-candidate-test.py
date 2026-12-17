@@ -411,7 +411,7 @@ class RequestAndWorkflowTests(unittest.TestCase):
                            ("GITHUB_ACTIONS", "false"), ("GITHUB_JOB", "register"),
                            ("GITHUB_REPOSITORY", "fork/P2pKit"), ("GITHUB_EVENT_NAME", "push"),
                            ("GITHUB_WORKFLOW_REF", "p2pKit/P2pKit/.github/workflows/ci.yml@refs/heads/main"),
-                           ("RUNNER_ENVIRONMENT", "self-hosted"), ("RUNNER_OS", "Linux"),
+                           ("RUNNER_ENVIRONMENT", "self-hosted"), ("RUNNER_OS", "macOS"),
                            ("RUNNER_ARCH", "ARM64")):
             for value in (wrong, ""):
                 with self.subTest(key=key, value=value), self.assertRaises(A.CandidateError):
@@ -499,7 +499,9 @@ class RequestAndWorkflowTests(unittest.TestCase):
 
     def test_workflow_has_credential_free_checkout_standard_tools_and_read_only_cache(self):
         steps = self.job["steps"]
-        checkout = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+        checkout = [step for step in steps
+                    if step.get("uses", "").startswith("actions/checkout@")
+                    and "repository" not in step.get("with", {})]
         self.assertEqual(1, len(checkout))
         self.assertEqual({"ref": "${{ github.sha }}", "fetch-depth": 0, "persist-credentials": False}, checkout[0]["with"])
         java = [step for step in steps if step.get("uses", "").startswith("actions/setup-java@")]

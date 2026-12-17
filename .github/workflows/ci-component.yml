@@ -62,6 +62,39 @@ jobs:
         env:
           COMPONENT: ${{ inputs.component }}
         run: bash scripts/setup-ci-component.sh "$COMPONENT"
+      - name: Configure Maven Central read-through mirror for Linux Gradle lanes
+        if: ${{ runner.os == 'Linux' && inputs.component != 'source' && inputs.component != 'security' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GRADLE_USER_HOME/init.d"
+          cat > "$GRADLE_USER_HOME/init.d/ci-maven-central-mirror.gradle" <<'GRADLE'
+          // Prepend Google's Maven Central mirror before mavenCentral() on Linux CI
+          // to avoid shared-runner HTTP 429 rate limits. Strict SHA-256 verification
+          // metadata and dependency lockfiles still verify every artifact byte-for-byte.
+          def prependCentralMirror = { repos ->
+              def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+              if (repos.any { it.hasProperty('url') && it.url?.toString()?.startsWith('https://repo.maven.apache.org/maven2') }) {
+                  if (!repos.any { it.hasProperty('url') && it.url?.toString()?.startsWith(mirrorUrl) }) {
+                      def m = repos.maven {
+                          name = 'GoogleMavenCentralMirror'
+                          url = uri(mirrorUrl)
+                      }
+                      repos.remove(m)
+                      repos.addFirst(m)
+                  }
+              }
+          }
+          beforeSettings { s ->
+              prependCentralMirror(s.pluginManagement.repositories)
+              prependCentralMirror(s.buildscript.repositories)
+              prependCentralMirror(s.dependencyResolutionManagement.repositories)
+          }
+          gradle.settingsEvaluated { s ->
+              prependCentralMirror(s.pluginManagement.repositories)
+              prependCentralMirror(s.buildscript.repositories)
+              prependCentralMirror(s.dependencyResolutionManagement.repositories)
+          }
+          GRADLE
       - name: Check out pinned DarwinKit v1.1.5 scripts for Linux Apple qualification
         if: ${{ inputs.component == 'apple-arm64' || inputs.component == 'apple-x64' || inputs.component == 'compatibility' || inputs.component == 'consumers' || inputs.component == 'desktop-macos' || inputs.component == 'macos-shared' || inputs.component == 'bundle-diagnostic' || inputs.component == 'published-consumers-diagnostic' || inputs.component == 'consumers-pom-diagnostic' || inputs.component == 'apple-keyboard-diagnostic' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

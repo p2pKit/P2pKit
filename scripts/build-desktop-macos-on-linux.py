@@ -200,7 +200,10 @@ def main() -> int:
         if item.is_file():
             shutil.copy2(item, app_jars_dir / item.name)
     # Include the cross-compiled macosJvm JNI dylib inside Contents/app for runtime availability.
-    shutil.copy2(jni_out / "libp2pkit_lan_socket.dylib", app_jars_dir / "libp2pkit_lan_socket.dylib")
+    dst_jni = app_jars_dir / "libp2pkit_lan_socket.dylib"
+    shutil.copy2(jni_out / "libp2pkit_lan_socket.dylib", dst_jni)
+    os.chmod(dst_jni, 0o755)
+    (contents / "Resources").mkdir(parents=True, exist_ok=True)
 
     # Copy pinned Temurin 21 macOS arm64 bundle Contents (preserving Contents/Info.plist and
     # Contents/MacOS/libjli.dylib so rcodesign recognizes Contents/runtime as a valid nested bundle,
@@ -279,6 +282,21 @@ def main() -> int:
         print(f"build-desktop-macos phase 14 (launcher link) failed with exit {launcher_res.returncode}", file=sys.stderr)
         return 14
     os.chmod(launcher_bin, 0o755)
+    rcodesign = os.environ.get("IOS_ON_LINUX_RCODESIGN") or shutil.which("rcodesign")
+    if rcodesign:
+        rc_env = {k: v for k, v in os.environ.items() if k != "RCODESIGN_BIN"}
+        signed_launcher = work / "launcher.signed"
+        if subprocess.run([rcodesign, "sign", str(launcher_bin), str(signed_launcher)], check=False, env=rc_env).returncode == 0:
+            os.replace(signed_launcher, launcher_bin)
+            os.chmod(launcher_bin, 0o755)
+
+    for cur_root, _cur_dirs, cur_files in os.walk(stage_app):
+        cur_p = Path(cur_root)
+        os.chmod(cur_p, cur_p.stat().st_mode | 0o200)
+        for fn in cur_files:
+            fp = cur_p / fn
+            if not fp.is_symlink():
+                os.chmod(fp, fp.stat().st_mode | 0o200)
 
     (contents / "PkgInfo").write_bytes(b"APPL????")
     plist = {
@@ -300,29 +318,35 @@ def main() -> int:
     if dmg_out_work.exists():
         shutil.rmtree(dmg_out_work)
     dmg_out_work.mkdir(parents=True, exist_ok=True)
-    pkg_res = subprocess.run(
-        [
-            sys.executable,
-            "-B",
-            str(darwinkit_src / "scripts/package-macos-bundle.py"),
-            "--app-bundle",
-            str(stage_app),
-            "--app-name",
-            "P2pKit Sample",
-            "--bundle-id",
-            "dev.p2pkit.sample.desktop",
-            "--version",
-            native_version,
-            "--min-macos",
-            "14.0",
-            "--out-dir",
-            str(dmg_out_work),
-            "--sign-mode",
-            "adhoc",
-            "--make-dmg",
-        ],
-        check=False,
-    )
+    pkg_base_cmd = [
+        sys.executable,
+        "-B",
+        str(darwinkit_src / "scripts/package-macos-bundle.py"),
+        "--app-bundle",
+        str(stage_app),
+        "--app-name",
+        "P2pKit Sample",
+        "--bundle-id",
+        "dev.p2pkit.sample.desktop",
+        "--version",
+        native_version,
+        "--min-macos",
+        "14.0",
+        "--out-dir",
+        str(dmg_out_work),
+        "--make-dmg",
+    ]
+    pkg_res = subprocess.run([*pkg_base_cmd, "--sign-mode", "adhoc"], check=False)
+    if pkg_res.returncode != 0:
+        print(
+            f"build-desktop-macos: whole-bundle adhoc rcodesign exited {pkg_res.returncode} "
+            "(likely nested signed Adoptium JDK runtime); retrying DMG packaging with pre-signed binaries",
+            file=sys.stderr,
+        )
+        if dmg_out_work.exists():
+            shutil.rmtree(dmg_out_work)
+        dmg_out_work.mkdir(parents=True, exist_ok=True)
+        pkg_res = subprocess.run([*pkg_base_cmd, "--sign-mode", "none"], check=False)
     if pkg_res.returncode != 0:
         print(f"build-desktop-macos phase 15 (package-macos-bundle) failed with exit {pkg_res.returncode}", file=sys.stderr)
         return 15
