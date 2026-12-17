@@ -10,6 +10,27 @@ audits, trackers, and implementation evidence remain under `docs/archive/`.
   organization metadata to `P2pkit` (`https://github.com/p2pKit`), keeping all
   artifact IDs and `dev.p2pkit.*` Kotlin/Android packages unchanged. Historical
   releases (`<= 0.8.0-rc15`) remain immutable under `io.github.apdelrahman1911`.
+  [PR #582](https://github.com/p2pKit/P2pKit/pull/582)
+- Deliver Wave 2 data-plane, transport, and RPC optimizations: pooled
+  single-collector raw pump segments and batched in-place AEAD processing,
+  zero-copy `FILE_DATA` chunk handling with 256 KiB buffered durable file sinks
+  across JVM/Android/iOS, a shared non-blocking `OP_ACCEPT` selector in JVM and
+  Android LAN transports, O(1) bounded eviction for completed idempotent
+  `RpcHost` responses, and single-release `RpcWire` body lease handling.
+  [PR #584](https://github.com/p2pKit/P2pKit/pull/584)
+- Fix iOS sample keyboard wait starvation and header reflow churn, and add an
+  independent Python `secure-v2` peer interoperability and negative protocol
+  test suite.
+  [PR #569](https://github.com/p2pKit/P2pKit/pull/569)
+- Add hosted stress/scale/hostile-wire qualification (`stress-qualification.yml`),
+  multi-platform UITA LiveUI qualification (`uita-qualification.yml`) across
+  Desktop Linux, Desktop Windows, Android, and iOS simulator, and migrate
+  hosted Apple/iOS/macOS qualification onto `ubuntu-24.04` via DarwinKit
+  `v1.1.5`.
+  [PR #570](https://github.com/p2pKit/P2pKit/pull/570),
+  [PR #580](https://github.com/p2pKit/P2pKit/pull/580),
+  [PR #581](https://github.com/p2pKit/P2pKit/pull/581),
+  [PR #583](https://github.com/p2pKit/P2pKit/pull/583)
 
 ## 0.8.0-rc15 — development release candidate (2026-12-15)
 

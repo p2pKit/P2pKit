@@ -455,6 +455,34 @@ class UiDriver:
                 time.sleep(0.4)
         raise TimeoutError(f"Text containing {needle!r} not observed within {timeout}s; sample={last_texts[:30]}")
 
+    def ensure_android_node_in_viewport(
+        self,
+        *,
+        exact: Optional[str] = None,
+        contains: Optional[str] = None,
+        roles: Optional[Tuple[str, ...]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Scroll Android viewport so target node sits clear of status and gesture nav bars."""
+        if self.target != "android":
+            return self.find_node(exact=exact, contains=contains, roles=roles)
+        _, h = self._android_screen_size()
+        top_margin = 72
+        bottom_margin = 72
+        for _ in range(4):
+            node = self.find_node(exact=exact, contains=contains, roles=roles)
+            if node is None:
+                return None
+            center = node_center(node)
+            if center is None:
+                return node
+            if center[1] > h - bottom_margin:
+                self.scroll_down()
+            elif center[1] < top_margin:
+                self.scroll_up()
+            else:
+                return node
+        return self.find_node(exact=exact, contains=contains, roles=roles)
+
     def click_label(
         self,
         label: str,
@@ -463,6 +491,12 @@ class UiDriver:
         roles: Optional[Tuple[str, ...]] = None,
         timeout: float = 15.0,
     ) -> None:
+        if self.target == "android":
+            self.ensure_android_node_in_viewport(
+                exact=None if contains else label,
+                contains=label if contains else None,
+                roles=roles,
+            )
         # First try native selector click when exact.
         if not contains:
             for sel in ({"name": label}, {"text": label}, {"label": label}):
@@ -475,7 +509,14 @@ class UiDriver:
         deadline = time.monotonic() + timeout
         last_ocr: List[Dict[str, Any]] = []
         while time.monotonic() < deadline:
-            node = self.find_node(exact=None if contains else label, contains=label if contains else None, roles=roles)
+            if self.target == "android":
+                node = self.ensure_android_node_in_viewport(
+                    exact=None if contains else label,
+                    contains=label if contains else None,
+                    roles=roles,
+                )
+            else:
+                node = self.find_node(exact=None if contains else label, contains=label if contains else None, roles=roles)
             if node is not None:
                 ref = node.get("ref")
                 nid = node.get("id")
@@ -666,8 +707,69 @@ class UiDriver:
             pass
         time.sleep(0.5)
 
-    def tap_ios_button_reliably(self, label: str, *, wait_disappear: bool = False) -> None:
-        """Ensure a SwiftUI button is clear of the Dynamic Island and tap its live center."""
+    def _invoke_ios_button_tap(self, label: str, node: Dict[str, Any], strategy: str) -> None:
+        ref = node.get("ref")
+        nid = node.get("id")
+        center = node_center(node)
+
+        def try_native() -> bool:
+            if ref:
+                try:
+                    self.ui.click(ref=ref)
+                    return True
+                except Exception:
+                    pass
+            for sel in ({"label": label}, {"name": label}):
+                try:
+                    self.ui.click(sel)
+                    return True
+                except Exception:
+                    pass
+            if nid:
+                try:
+                    self.ui.click(id=nid)
+                    return True
+                except Exception:
+                    pass
+            return False
+
+        def try_touch() -> bool:
+            if center is None:
+                return False
+            try:
+                self.ui.action("touch.tap", {"x": center[0], "y": center[1]})
+                return True
+            except Exception:
+                return False
+
+        def try_pointer() -> bool:
+            if center is None:
+                return False
+            try:
+                self.ui.action("pointer.click", {"x": center[0], "y": center[1]})
+                return True
+            except Exception:
+                return False
+
+        order_map = {
+            "native": (try_native, try_touch, try_pointer),
+            "touch": (try_touch, try_pointer, try_native),
+            "pointer": (try_pointer, try_touch, try_native),
+        }
+        for fn in order_map.get(strategy, order_map["native"]):
+            if fn():
+                return
+        self.click_label(label, roles=("button",))
+
+    def tap_ios_button_reliably(
+        self,
+        label: str,
+        *,
+        wait_disappear: bool = False,
+        strategy: str = "auto",
+    ) -> None:
+        """Ensure a SwiftUI button is clear of the Dynamic Island and tap it reliably."""
+        self.dismiss_ios_keyboard()
         for step in range(6):
             node = self.find_node(exact=label, roles=("button",))
             if node is None:
@@ -679,24 +781,22 @@ class UiDriver:
             center = node_center(node)
             if center is None:
                 break
-            if center[1] < 100:
+            if center[1] < 110:
                 self.scroll_up()
-            elif center[1] > 760:
+            elif center[1] > 740:
                 self.scroll_down()
             else:
                 break
-        time.sleep(0.5)
-        for attempt in range(3):
+        time.sleep(0.4)
+        strategies = ("native", "touch", "pointer") if strategy == "auto" else (strategy,)
+        attempts = len(strategies) if wait_disappear else 1
+        for attempt in range(attempts):
             node = self.find_node(exact=label, roles=("button",))
             if node is None:
                 if wait_disappear and attempt > 0:
                     return
                 raise RuntimeError(f"iOS button {label!r} not found in accessibility tree")
-            center = node_center(node)
-            if center is not None:
-                self.ui.action("pointer.click", {"x": center[0], "y": center[1]})
-            else:
-                self.click_label(label, roles=("button",))
+            self._invoke_ios_button_tap(label, node, strategies[attempt % len(strategies)])
             time.sleep(0.8)
             if not wait_disappear:
                 return
@@ -946,9 +1046,17 @@ def run_android_flow(drv: UiDriver, peer_cli: PeerClient, adb_serial: str) -> No
     drv.wait_for_text("Message", timeout=15.0, auto_scroll=True)
     drv.type_into("Message", outbound_msg, contains=True)
     drv.wait_for_text("Broadcast (", timeout=10.0, auto_scroll=True)
-    drv.click_label("Broadcast (", contains=True)
-    res_rx = peer_cli.call("wait_text", contains=outbound_msg, timeout=15.0)
-    if not res_rx.get("ok"):
+    res_rx: Optional[Dict[str, Any]] = None
+    for attempt in range(2):
+        drv.click_label("Broadcast (", contains=True)
+        try:
+            res_rx = peer_cli.call("wait_text", contains=outbound_msg, timeout=10.0 if attempt == 0 else 15.0)
+            if res_rx.get("ok"):
+                break
+        except TimeoutError:
+            res_rx = None
+            drv.scroll_down()
+    if not res_rx or not res_rx.get("ok"):
         raise RuntimeError(f"peer wait_text failed on Android: {res_rx}")
     drv.wait_for_text(f"echo:{outbound_msg}", timeout=15.0)
     drv.snap("04-messaging")
@@ -1041,7 +1149,7 @@ def run_ios_x86sim_flow(drv: UiDriver, peer_cli: PeerClient, peer_info: Dict[str
     drv.type_into("Port", str(peer_info["port"]), contains=False)
     drv.type_into("Peer pairing QR", str(peer_info["pairingQr"]), contains=True)
     drv.dismiss_ios_keyboard()
-    drv.click_label("Dial manual peer")
+    drv.tap_ios_button_reliably("Dial manual peer")
     conn_res = peer_cli.call("wait_connected", timeout=25.0)
     if not conn_res.get("ok"):
         raise RuntimeError(f"iOS manual connect failed: {conn_res}")
@@ -1051,12 +1159,16 @@ def run_ios_x86sim_flow(drv: UiDriver, peer_cli: PeerClient, peer_info: Dict[str
     # 3. Bidirectional encrypted messaging (inbound + outbound via prefilled draft)
     peer_cli.call("send_text", text="hello-from-uita-peer")
     drv.wait_for_text("hello-from-uita-peer", timeout=20.0, auto_scroll=True)
-    drv.tap_ios_button_reliably("Send all (1)")
-    res_rx = peer_cli.call("wait_text", contains="hi from iPhone", timeout=10.0)
-    if not res_rx.get("ok"):
-        drv.tap_ios_button_reliably("Send all (1)")
-        res_rx = peer_cli.call("wait_text", contains="hi from iPhone", timeout=15.0)
-    if not res_rx.get("ok"):
+    res_rx: Optional[Dict[str, Any]] = None
+    for strategy in ("native", "touch", "pointer"):
+        drv.tap_ios_button_reliably("Send all (1)", strategy=strategy)
+        try:
+            res_rx = peer_cli.call("wait_text", contains="hi from iPhone", timeout=10.0)
+            if res_rx.get("ok"):
+                break
+        except TimeoutError:
+            res_rx = None
+    if not res_rx or not res_rx.get("ok"):
         raise RuntimeError(f"peer wait_text failed on iOS: {res_rx}")
     drv.snap("04-messaging")
     drv.record("bidirectional-messaging", True, {"peerGot": res_rx.get("text")})
@@ -1107,7 +1219,7 @@ def run_ios_x86sim_flow(drv: UiDriver, peer_cli: PeerClient, peer_info: Dict[str
     drv.record("disconnect-reconnect-recovery", True, reconn)
 
     # 7. Clean Stop
-    drv.tap_ios_button_reliably("Stop")
+    drv.tap_ios_button_reliably("Stop", wait_disappear=True)
     drv.wait_for_text("Start", timeout=20.0)
     drv.snap("09-stopped")
     drv.record("clean-stop-teardown", True, "iOS sample stopped cleanly")
