@@ -9,15 +9,17 @@ messaging, and durable file transfer over a reachable local network. It
 supports Android, JVM/Desktop, and iOS through one transport-independent API.
 
 **Current source version:** `0.8.0-rc16` (development release candidate; Maven Central namespace migrated to `io.github.p2pkit`).
-**Latest published version:** `0.8.0-rc15`.
+**Latest published version:** `0.8.0-rc16`.
 
-`0.8.0-rc15` is available from Maven Central under `io.github.apdelrahman1911`;
-releases from `0.8.0-rc16` onward publish under `io.github.p2pkit`.
-It delivers hot data-plane optimizations across wire framing, SHA-256 hashing,
-AEAD crypto, file transfer buffering, and LAN TCP transport, fixes concurrency,
-security, and platform correctness issues, and adds iOS durable file transfer
-parity (`durableFileDestination` and `P2pSession.sendFile(filePath)`) (#566).
-The [release record](docs/releases/0.8.0-rc15.md) binds the reviewed source,
+`0.8.0-rc16` is available from Maven Central under `io.github.p2pkit`
+(historical releases `<= 0.8.0-rc15` remain immutable under
+`io.github.apdelrahman1911`). It completes the `io.github.p2pkit` Maven Central
+namespace migration (#582), delivers Wave 2 data-plane, NIO `OP_ACCEPT`, and
+idempotent RPC optimizations (#584), fixes iOS sample keyboard wait starvation
+alongside an independent Python `secure-v2` peer suite (#569), and adds hosted
+stress/scale (#580), multi-platform UITA LiveUI (#581, #585), and Linux
+DarwinKit `v1.1.5` qualification (#570, #583). The
+[release record](docs/releases/0.8.0-rc16.md) binds the reviewed source,
 regression tests, signed Maven originals, remote byte verification, and
 isolated public consumer builds.
 
@@ -64,7 +66,7 @@ selected authenticated host, dial-only clients, registered typed procedures,
 bounded recovery, administrator pairing and best-effort notifications. It
 reuses core/LAN rather than changing ordinary P2P defaults.
 
-RPC is included in the `0.8.0-rc15` Maven publication and integrated as a section
+RPC is included in the `0.8.0-rc16` Maven publication and integrated as a section
 in the existing samples. **Published rc3 Windows RPC Host/Client remains
 unavailable**; its public-provider and start-gate refusals are part of those
 immutable binaries.
@@ -137,7 +139,7 @@ dependencies {
 
 Kotlin Multiplatform root coordinates select their platform variants. The
 complete 21-coordinate publication set is recorded in the
-[`0.8.0-rc15` release record](docs/releases/0.8.0-rc15.md).
+[`0.8.0-rc16` release record](docs/releases/0.8.0-rc16.md).
 
 ### Direct Swift application
 
@@ -151,7 +153,7 @@ application builds `P2pKitShared.xcframework` from this repository:
 The maintained Swift sample and provenance-checked integration live under
 [`samples/iosApp`](samples/iosApp).
 
-The `0.8.0-rc15` release uses Kotlin 2.4.20,
+The `0.8.0-rc16` release uses Kotlin 2.4.20,
 with the iOS 14 library floor retained explicitly. Kotlin Multiplatform
 applications that link their own Apple binary must apply the iOS 14 Kotlin/Native
 override documented in
@@ -351,28 +353,37 @@ and [RPC/Windows limitations](docs/rpc/windows-release-scope.md).
 
 ## Validation status
 
-The [`0.8.0-rc15` release record](docs/releases/0.8.0-rc15.md) binds immutable
-source `830107806988c6b2602176935ce284ee9e662422` to all fourteen mandatory
-components ([Main qualification](https://github.com/p2pKit/P2pKit/actions/runs/49339238019/attempts/2),
-artifact `16797079798`). Coverage includes API/ABI, strict Dokka,
-dependencies/SBOM, publication shape, isolated consumers, Swift/XCFramework,
-and native ARM64/Intel execution.
+The [`0.8.0-rc16` release record](docs/releases/0.8.0-rc16.md) binds immutable
+source `6c2f5ffa1a5e5e4b4d9d7fd310419564df4af910` to all fourteen mandatory
+components ([Main qualification](https://github.com/p2pKit/P2pKit/actions/runs/50053202559),
+artifact `17118642160`), hosted stress qualification
+([50053219015](https://github.com/p2pKit/P2pKit/actions/runs/50053219015)), and
+4-platform UITA LiveUI qualification
+([50053225911](https://github.com/p2pKit/P2pKit/actions/runs/50053225911)),
+running on `ubuntu-24.04` (with DarwinKit `v1.1.5`) and `windows-2025` with zero
+`macos-*` runners. Coverage includes API/ABI, strict Dokka, dependencies/SBOM,
+publication shape, isolated consumers, Swift/XCFramework, and Apple ARM64/x64
+execution.
 
-Protected publisher [49371226792/2](https://github.com/p2pKit/P2pKit/actions/runs/49371226792/attempts/2)
-validated 121 signed originals across 21 coordinates, retained the signed
-bundle (`16826857537`) and 88-component SBOM, and uploaded deployment
-`3fac1ebb-b8eb-4f59-bb40-6280b41d1f62` to Sonatype Central Portal. Its
-30-minute polling window expired before Sonatype finished syncing (~57 minutes
-after upload), so post-publication verification was completed directly against
-the live Maven Central repository: all 242 payload and `.asc` files and all
-484 checksum files matched the retained signed bundle byte for byte (726/726,
-0 mismatches), and isolated external consumer verification passed against live
-Maven Central ([published-consumers-diagnostic 49506176006](https://github.com/p2pKit/P2pKit/actions/runs/49506176006),
-artifact `16863900738`). Frozen application delivery awaits separate owner evidence
-review. The installed phone-test apps and results remain bound to their own
-lab source.
+Protected publisher [50059030158/1](https://github.com/p2pKit/P2pKit/actions/runs/50059030158)
+validated 121 signed originals across 21 coordinates under `io.github.p2pkit`,
+retained the signed bundle (`17121221420`) and 88-component SBOM, uploaded
+deployment `8116bd3e-6fca-4182-9fbb-63e4614ada1a` to Sonatype Central Portal
+(`PUBLISHED` `2026-12-17T13:45:33Z`, receipt `17121294981`), and verified all
+242 published payload and `.asc` signature files byte for byte against the
+reviewed bundle (`RESULT: PASS`, 0 mismatches). Its trailing
+`run-published-consumers.py` step exited non-zero due to a Linux/Darwin host
+assertion in `run-ci-terminal-component.py` (post-publication, without
+repeating upload); isolated external consumer verification passed against live
+Maven Central ([published-consumers-diagnostic 50072970135](https://github.com/p2pKit/P2pKit/actions/runs/50072970135),
+artifact `17124699777`, on `ubuntu-24.04` via DarwinKit `v1.1.5`). Frozen
+application delivery awaits separate owner evidence review. The installed
+phone-test apps and results remain bound to their own lab source.
 
 Earlier published evidence remains preserved in the
+[`0.8.0-rc15` release record](docs/releases/0.8.0-rc15.md) (source
+`830107806988c6b2602176935ce284ee9e662422`, publisher `49371226792/2`, live
+consumers `49506176006`) and the
 [`0.8.0-rc13` release record](docs/releases/0.8.0-rc13.md) (source
 `a8f846a55f12212fb54d1365ecb445a3665e4f6f`, publisher `44450733359/1`).
 The [unpublished rc9 attempt](docs/releases/0.8.0-rc9.md) retains its original
