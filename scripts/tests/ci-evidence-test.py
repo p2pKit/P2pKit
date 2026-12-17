@@ -2390,6 +2390,8 @@ print('DEFERRED_HOME_DOMAIN_PASS')
         env = dict(RUNNER_TEMP=str(self.root.resolve()), HOME=str(parent / 'home'), TMPDIR=str(parent / 'tmp'),
                    P2PKIT_CONSUMER_WORK_DIR=str(parent / 'consumer'), GRADLE_USER_HOME=str(parent / 'consumer/gradle-home'))
         self.assertTrue(E.deferred_remote_consumer_home('published-consumers-diagnostic', env))
+        self.assertFalse(E.deferred_remote_consumer_home('published-consumers-diagnostic',
+                                                         {'DARWINKIT_IOS_ALL_ACTIVE': '1'}))
         self.assertFalse(E.deferred_remote_consumer_home('consumers', env))
         for changed in ({'GRADLE_USER_HOME': str(parent / 'other')}, {'HOME': str(self.root)},
                         {'TMPDIR': '/PRIVATE'}, {'P2PKIT_CONSUMER_WORK_DIR': '../PRIVATE'},

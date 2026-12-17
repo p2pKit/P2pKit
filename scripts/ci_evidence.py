@@ -1666,6 +1666,8 @@ def deferred_remote_consumer_home(component, environment):
     """
     if component != "published-consumers-diagnostic":
         return False
+    if not environment.get("P2PKIT_CONSUMER_WORK_DIR") and environment.get("DARWINKIT_IOS_ALL_ACTIVE") == "1":
+        return False
     work = Path(environment.get("P2PKIT_CONSUMER_WORK_DIR", ""))
     home = Path(environment.get("GRADLE_USER_HOME", ""))
     parent = work.parent
