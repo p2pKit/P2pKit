@@ -20,7 +20,8 @@ alongside an independent Python `secure-v2` peer suite (#569), and adds hosted
 stress/scale (#580), multi-platform UITA LiveUI (#581, #585), and Linux
 DarwinKit `v1.1.5` qualification (#570, #583). The
 [release record](docs/releases/0.8.0-rc16.md) binds the reviewed source,
-regression tests, signed Maven originals, and remote byte verification.
+regression tests, signed Maven originals, remote byte verification, and
+isolated public consumer builds.
 
 Frozen sample delivery awaits separate owner evidence review. Earlier
 [rc10 samples](https://github.com/p2pKit/P2pKit/releases/tag/samples-v0.8.0-rc10)
@@ -373,10 +374,11 @@ deployment `8116bd3e-6fca-4182-9fbb-63e4614ada1a` to Sonatype Central Portal
 reviewed bundle (`RESULT: PASS`, 0 mismatches). Its trailing
 `run-published-consumers.py` step exited non-zero due to a Linux/Darwin host
 assertion in `run-ci-terminal-component.py` (post-publication, without
-repeating upload); isolated live consumer verification is tracked via
-`published-consumers-diagnostic`. Frozen application delivery awaits separate
-owner evidence review. The installed phone-test apps and results remain bound
-to their own lab source.
+repeating upload); isolated external consumer verification passed against live
+Maven Central ([published-consumers-diagnostic 50072970135](https://github.com/p2pKit/P2pKit/actions/runs/50072970135),
+artifact `17124699777`, on `ubuntu-24.04` via DarwinKit `v1.1.5`). Frozen
+application delivery awaits separate owner evidence review. The installed
+phone-test apps and results remain bound to their own lab source.
 
 Earlier published evidence remains preserved in the
 [`0.8.0-rc15` release record](docs/releases/0.8.0-rc15.md) (source

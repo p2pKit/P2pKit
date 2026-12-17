@@ -37,7 +37,8 @@ Published on Maven Central under `io.github.p2pkit` from immutable tag
 `v0.8.0-rc16` (source `6c2f5ffa1a5e5e4b4d9d7fd310419564df4af910`, deployment
 `8116bd3e-6fca-4182-9fbb-63e4614ada1a`, publisher `50059030158/1`) with all
 242 published payload and `.asc` signature files across 21 coordinates verified
-byte for byte against the retained signed bundle (`17121221420`). See the
+byte for byte against the retained signed bundle (`17121221420`) and isolated
+live consumer builds passing (`50072970135`, artifact `17124699777`). See the
 [release record](docs/releases/0.8.0-rc16.md).
 
 ## 0.8.0-rc15 — development release candidate (2026-12-15)
