@@ -28,7 +28,7 @@ env:
 jobs:
   jmdns_startup:
     if: ${{ github.repository == 'p2pKit/P2pKit' && github.event_name == 'workflow_dispatch' && github.actor == 'Apdelrahman1911' && github.actor_id == '104788132' && github.triggering_actor == 'Apdelrahman1911' }}
-    runs-on: macos-26
+    runs-on: ubuntu-24.04
     timeout-minutes: 210
     defaults:
       run:

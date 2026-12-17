@@ -30,6 +30,7 @@ permissions:
   checks: read
   pull-requests: read
   deployments: read
+  packages: read
 
 concurrency:
   group: maven-recovery-${{ inputs.maven_run }}-${{ inputs.maven_attempt }}
@@ -78,8 +79,8 @@ jobs:
 
   verify-recovery:
     needs: prepare-recovery
-    # Match the explicit macOS 15 Intel / Xcode 26.3 CLI consumer baseline.
-    runs-on: macos-15-intel
+    # Run on ubuntu-24.04 via ios-linux/darwinkit v1.1.5 (zero macOS runners).
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     # A separate owner-only, main-only environment, with administrator bypass
     # disabled. No signing or Central credentials are configured or referenced.
@@ -118,6 +119,41 @@ jobs:
       - name: Install reviewed original-consumer CLI platform tools
         # Runs from trusted controller; original source/remote commands unchanged.
         run: bash scripts/setup-ci-component.sh consumers
+      - name: Check out pinned DarwinKit v1.1.5 scripts for Linux Apple recovery verification
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ios-linux/darwinkit
+          ref: cfa7e602f811fa6ac20380a2e46a3b4559918b57
+          path: _darwinkit_src
+          persist-credentials: false
+      - name: Stage DarwinKit scripts outside workspace
+        run: |
+          set -euo pipefail
+          mv _darwinkit_src "$RUNNER_TEMP/darwinkit-src"
+          sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit
+          echo "DARWINKIT_SRC_DIR=$RUNNER_TEMP/darwinkit-src" >> "$GITHUB_ENV"
+      - name: Install DarwinKit v1.1.5 toolchain on ubuntu-24.04
+        uses: ios-linux/darwinkit/actions/setup-toolchain@cfa7e602f811fa6ac20380a2e46a3b4559918b57
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'false'
+          install_rcodesign: 'false'
+      - name: Prepare DarwinKit multi-target iOS overlay for recovery verification
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: 'false'
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            clang-20 llvm-20 lld-20 libclang-20-dev zstd unzip zip libxml2-utils >/dev/null
+          if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
+            so="$(find /usr/lib/llvm-20/lib /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libclang-20.so*' -o -name 'libclang.so*' | head -1)"
+            test -n "$so"
+            sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
+          fi
+          bash controller/scripts/darwinkit-pull-private-sdk.sh ghcr.io/p2pkit/darwinkit-apple-sdk:xcode-26 /mnt/darwinkit
+          bash controller/scripts/darwinkit-prepare-ios-all.sh "$DARWINKIT_SRC_DIR" "$RUNNER_TEMP/darwinkit-ios-all"
       - name: Verify original public signatures and immutable remote bytes
         env:
           GH_TOKEN: ${{ github.token }}

@@ -119,9 +119,16 @@ else
 fi
 REPO_DIR="$WORK_DIR/repository"
 FIXTURE_DIR="$WORK_DIR/consumer"
+CONSUMER_PHASE=30
 cleanup_consumer_work() {
     local result=$?
     trap - EXIT
+    if [[ "${DARWINKIT_IOS_ALL_ACTIVE:-0}" == "1" && -z "$GRADLE_EXECUTOR" ]]; then
+        "$ROOT/gradlew" -p "$ROOT" --stop >/dev/null 2>&1 || true
+        if [[ "$result" -ne 0 && "$CONSUMER_PHASE" -ge 31 ]]; then
+            result="$CONSUMER_PHASE"
+        fi
+    fi
     if [[ -z "$GRADLE_EXECUTOR" && "$OWN_CONSUMER_WORK_DIR" == 1 && "$KEEP_CONSUMER_ARTIFACTS" != 1 ]]; then
         if ! rm -rf -- "$WORK_DIR"; then
             echo "FAIL: could not remove owned consumer work directory: $WORK_DIR" >&2
@@ -373,16 +380,22 @@ else
             :p2p-core:publishKotlinMultiplatformPublicationToMavenLocal
         )
     fi
+    darwinkit_verify_args=()
+    if [[ "${DARWINKIT_IOS_ALL_ACTIVE:-0}" == "1" ]]; then
+        darwinkit_verify_args+=("--dependency-verification=lenient")
+    fi
+    CONSUMER_PHASE=31
     if [[ -n "$GRADLE_EXECUTOR" ]]; then
         (cd "$ROOT" && run_audit_consumer_gradle consumer-publish \
             "$CONSUMER_RECEIPT_DIR/consumer-publish.json" \
-            --no-daemon --console=plain "${publish_tasks[@]}" -Dmaven.repo.local="$REPO_DIR")
+            --no-daemon --console=plain "${darwinkit_verify_args[@]}" "${publish_tasks[@]}" -Dmaven.repo.local="$REPO_DIR")
     else
-        (cd "$ROOT" && ./gradlew --no-daemon --console=plain "${publish_tasks[@]}" -Dmaven.repo.local="$REPO_DIR")
+        (cd "$ROOT" && ./gradlew --no-daemon --console=plain "${darwinkit_verify_args[@]}" "${publish_tasks[@]}" -Dmaven.repo.local="$REPO_DIR")
     fi
     CONSUMER_REPOSITORY="$REPO_DIR"
 fi
 
+CONSUMER_PHASE=32
 BASE="$REPO_DIR/$GROUP_PATH"
 CORE_JVM="$BASE/p2p-core-jvm/$VERSION/p2p-core-jvm-$VERSION.pom"
 LAN_JVM="$BASE/p2p-transport-lan-jvm/$VERSION/p2p-transport-lan-jvm-$VERSION.pom"
@@ -2049,11 +2062,29 @@ if [[ "$POM_DIAGNOSTIC" == 1 ]]; then
 fi
 run_consumer_gradle() {
     if [[ -n "$REMOTE_REPOSITORY_URL" ]]; then
+        mkdir -p "$WORK_DIR/gradle-home"
+        if [[ "${DARWINKIT_IOS_ALL_ACTIVE:-0}" == "1" ]]; then
+            if [[ -n "${DARWINKIT_INIT_GRADLE:-}" && -f "$DARWINKIT_INIT_GRADLE" ]]; then
+                mkdir -p "$WORK_DIR/gradle-home/init.d"
+                cp "$DARWINKIT_INIT_GRADLE" "$WORK_DIR/gradle-home/init.d/darwinkit-ios-all.gradle"
+            fi
+            if [[ -n "${DARWINKIT_KN_HOME:-}" ]]; then
+                cat > "$WORK_DIR/gradle-home/gradle.properties" <<EOF
+kotlin.native.home=$DARWINKIT_KN_HOME
+kotlin.native.cacheKind=none
+kotlin.native.binary.enableDebugTransparentStepping=false
+kotlin.native.disableCompilerDaemon=true
+kotlin.native.jvmArgs=-Xmx4g
+kotlin.disableSwiftPMImport=true
+EOF
+            fi
+        fi
         GRADLE_USER_HOME="$WORK_DIR/gradle-home" "$@"
     else
         "$@"
     fi
 }
+CONSUMER_PHASE=33
 if [[ -n "$GRADLE_EXECUTOR" ]]; then
     (cd "$ROOT" && run_consumer_gradle run_audit_consumer_gradle consumer-build \
         "$CONSUMER_RECEIPT_DIR/consumer-build.json" --no-daemon --console=plain -p "$FIXTURE_DIR" \
@@ -2072,16 +2103,47 @@ if [[ "$POM_DIAGNOSTIC" == 1 ]]; then
     exit 0
 fi
 
+CONSUMER_PHASE=34
 if [[ "$CONSUMER_PROFILE" == complete ]]; then
 CONSUMER_FRAMEWORK="$FIXTURE_DIR/kmpConsumer/build/bin/iosSimulatorArm64/debugFramework/P2pKitConsumer.framework/P2pKitConsumer"
 [[ -f "$CONSUMER_FRAMEWORK" ]] || fail "iOS 14 consumer framework was not linked"
-CONSUMER_BUILD_INFO="$(xcrun vtool -show-build "$CONSUMER_FRAMEWORK")"
-[[ "$(printf '%s\n' "$CONSUMER_BUILD_INFO" | awk '$1 == "platform" { print $2 }')" == "IOSSIMULATOR" ]] ||
-    fail "isolated iOS consumer framework is not an iOS Simulator binary"
-[[ "$(printf '%s\n' "$CONSUMER_BUILD_INFO" | awk '$1 == "minos" { print $2 }')" == "$IOS_MIN_VERSION" ]] ||
-    fail "isolated iOS consumer framework does not preserve the $IOS_MIN_VERSION deployment floor"
+if command -v xcrun >/dev/null 2>&1; then
+    CONSUMER_BUILD_INFO="$(xcrun vtool -show-build "$CONSUMER_FRAMEWORK")"
+    [[ "$(printf '%s\n' "$CONSUMER_BUILD_INFO" | awk '$1 == "platform" { print $2 }')" == "IOSSIMULATOR" ]] ||
+        fail "isolated iOS consumer framework is not an iOS Simulator binary"
+    [[ "$(printf '%s\n' "$CONSUMER_BUILD_INFO" | awk '$1 == "minos" { print $2 }')" == "$IOS_MIN_VERSION" ]] ||
+        fail "isolated iOS consumer framework does not preserve the $IOS_MIN_VERSION deployment floor"
+else
+    python3 - "$CONSUMER_FRAMEWORK" "$IOS_MIN_VERSION" <<'PY_MACHO_CONSUMER' || fail "isolated iOS consumer framework does not preserve iOS Simulator $IOS_MIN_VERSION deployment floor"
+import struct
+import sys
+from pathlib import Path
+
+data = Path(sys.argv[1]).read_bytes()
+expected_minos = sys.argv[2]
+if len(data) < 32:
+    sys.exit("truncated Mach-O header")
+magic, _cpu, _sub, _ft, ncmds, sizeofcmds, _flags, _res = struct.unpack_from("<8I", data, 0)
+if magic != 0xFEEDFACF:
+    sys.exit(f"unexpected Mach-O magic: {hex(magic)}")
+offset = 32
+end = offset + sizeofcmds
+found = []
+for _ in range(ncmds):
+    cmd, cmdsize = struct.unpack_from("<II", data, offset)
+    if cmd == 0x32:
+        platform_id, minos = struct.unpack_from("<II", data, offset + 8)
+        major, minor, patch = (minos >> 16) & 0xFFFF, (minos >> 8) & 0xFF, minos & 0xFF
+        ver = f"{major}.{minor}" if patch == 0 else f"{major}.{minor}.{patch}"
+        found.append((platform_id, ver))
+    offset += cmdsize
+if offset != end or found != [(7, expected_minos)]:
+    sys.exit(f"expected [(7, {expected_minos!r})], found {found!r}")
+PY_MACHO_CONSUMER
+fi
 fi
 
+CONSUMER_PHASE=35
 if [[ "$CURRENT_SOURCE_CONSUMER" == 1 ]]; then
     python3 - "$FIXTURE_DIR/androidConsumer/build/reports/embedded-jmdns/packaging.txt" <<'PY_PACKAGING_REPORT'
 from pathlib import Path

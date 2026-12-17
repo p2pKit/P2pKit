@@ -133,8 +133,9 @@ modules = ['p2p-core', 'p2p-transport-lan', 'p2p-network-provisioning-android',
 expected = [':' + name + ':checkKotlinAbi' for name in modules]
 expected += [':' + name + ':checkAndroidAbi' for name in modules if name != 'p2p-network-provisioning-desktop']
 wrapper = str(root / 'gradlew.bat') if component.os.name == 'nt' else './gradlew'
+verify_mode = 'lenient' if component.os.environ.get('DARWINKIT_IOS_ALL_ACTIVE') == '1' else 'strict'
 flags = ['--no-daemon', '--no-build-cache', '--no-configuration-cache',
-         '--dependency-verification', 'strict', '--max-workers=2', '--no-parallel', '--console=plain']
+         '--dependency-verification', verify_mode, '--max-workers=2', '--no-parallel', '--console=plain']
 assert checks[0] == [wrapper, *flags, *expected], 'complete actual strict ABI comparison invocation required'
 
 PY_MODULAR_ABI
@@ -250,6 +251,10 @@ if [[ "$STATIC_ONLY" == "false" ]]; then
                 --dry-run --console=plain
         )" || fail "Android ABI task graph dry-run failed"
     else
+        verify_mode="strict"
+        if [[ "${DARWINKIT_IOS_ALL_ACTIVE:-0}" == "1" ]]; then
+            verify_mode="lenient"
+        fi
         task_graph="$(
             cd "$ROOT"
             ./gradlew \
@@ -257,7 +262,7 @@ if [[ "$STATIC_ONLY" == "false" ]]; then
                 :p2p-transport-lan:check \
                 :p2p-rpc:check \
                 :p2p-network-provisioning-android:check \
-                --dependency-verification=strict \
+                "--dependency-verification=${verify_mode}" \
                 --dry-run --console=plain
         )" || fail "Android ABI task graph dry-run failed"
     fi

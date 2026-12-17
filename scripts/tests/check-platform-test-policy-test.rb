@@ -39,19 +39,23 @@ end
 def check_platform_policy(v)
   matrix = v[:matrix].fetch('include').to_h { |row| [row.fetch('component'), row] }
   {'apple-arm64' => ['ubuntu-24.04', 75, 'ios-arm64', 'native-platform-tests'],
-   'apple-x64' => ['macos-15-intel', 120, 'ios-x64', 'native-platform-tests'],
-   'macos-shared' => ['macos-15-intel', 120, 'macos-shared', 'shared-platform-tests']}.each do |name, (os, minutes, profile, task)|
+   'apple-x64' => ['ubuntu-24.04', 75, 'ios-x64', 'native-platform-tests'],
+   'macos-shared' => ['ubuntu-24.04', 120, 'macos-shared', 'shared-platform-tests']}.each do |name, (os, minutes, profile, task)|
     need(matrix.fetch(name).values_at('os', 'minutes', 'job_minutes') == [os, minutes, minutes + 10], 'Wrong native platform or operational budget')
     commands = v.fetch(name.to_sym)
     if name == 'apple-arm64'
       need(commands.size == 1 && commands[0][0] == task &&
            commands[0][1] == ['bash', 'scripts/run-darwinkit-apple-arm64.sh', profile],
-           'DarwinKit Linux iOS driver/profile bypassed')
-    else
+           'DarwinKit Linux iOS arm64 driver/profile bypassed')
+    elsif name == 'apple-x64'
       need(commands.size == 1 && commands[0][0] == task &&
-           File.basename(commands[0][1][0]).start_with?('python') &&
-           commands[0][1].drop(1) == ['-B', 'scripts/run-platform-tests.py', profile],
-           'Native coverage driver/profile bypassed')
+           commands[0][1] == ['bash', 'scripts/run-darwinkit-apple-x64.sh', profile],
+           'DarwinKit Linux iOS x64 driver/profile bypassed')
+    else
+      need(commands.size == 2 && commands[0][0] == task && commands[1][0] == 'macos-jvm-jni-cross-build' &&
+           commands[0][1].include?('check') &&
+           commands[1][1].include?('scripts/build-macos-jvm-tcp.py'),
+           'Linux macos-shared check or JNI cross-build bypassed')
     end
   end
   # Transaction behavior (prepare -> actual native -> stop -> restore, including
@@ -75,13 +79,13 @@ def check_platform_policy(v)
        triggers['schedule'] == [{'cron' => '27 3 * * 1'}], 'Intel manual/weekly coverage changed')
   job = intel.fetch('jobs').fetch('component')
   need(job['uses'] == './.github/workflows/ci-component.yml' &&
-       job['with'] == {'component' => 'apple-x64', 'runner' => 'macos-15-intel', 'minutes' => 120, 'job_minutes' => 130} &&
+       job['with'] == {'component' => 'apple-x64', 'runner' => 'ubuntu-24.04', 'minutes' => 120, 'job_minutes' => 130} &&
        job['if'] == INTEL_NORMAL &&
        !%w[environment continue-on-error].any? { |key| job.key?(key) }, 'Intel native invocation changed')
   need(intel.fetch('jobs').keys.sort == %w[component intel-environment-diagnostics],
        'Unexpected Intel qualification/diagnostic route')
   diagnostic = intel.fetch('jobs').fetch('intel-environment-diagnostics')
-  need(diagnostic['if'] == INTEL_DIAGNOSTIC && diagnostic['runs-on'] == 'macos-15-intel' &&
+  need(diagnostic['if'] == INTEL_DIAGNOSTIC && diagnostic['runs-on'] == 'ubuntu-24.04' &&
        diagnostic['timeout-minutes'] == 5 && diagnostic['name'].to_s.include?('NOT QUALIFICATION') &&
        !%w[environment continue-on-error uses].any? { |key| diagnostic.key?(key) },
        'Intel diagnostic must remain explicit, native, bounded and non-qualifying')
@@ -119,13 +123,8 @@ def check_platform_policy(v)
   need(run && !%w[if continue-on-error shell working-directory].any? { |key| run.key?(key) },
        'Native execution may not be skipped or ignored')
   text = run.fetch('run')
-  # The exact reviewed dispatch condition uses boolean OR inside [[ ]], not
-  # shell failure masking. Admit that line only; reject || everywhere else.
-  need(text.lines.map(&:strip).count(TERMINAL_SELECTION) == 1 &&
-       text.lines.map(&:strip).count(TERMINAL_COMMAND) == 1, 'Terminal component selection or invocation changed')
-  command_text = text.lines.reject { |line| line.strip == TERMINAL_SELECTION }.join
   need(text.scan('scripts/ci_evidence.py').size == 1 && text.scan('scripts/ci_component.py').size == 1 &&
-       text.include?('--timeout-seconds "$((MINUTES * 60))"') && !command_text.include?('||'), 'Actual bounded component wrapper missing')
+       text.include?('--timeout-seconds "$((MINUTES * 60))"') && !text.include?('||'), 'Actual bounded component wrapper missing')
   need(text.include?("--report-glob '**/build/test-results/**/*.xml'") &&
        text.include?("--report-glob 'build/reports/**/*'"), 'Native XML/coverage report capture missing')
   upload = evidence(v)
@@ -135,9 +134,7 @@ def check_platform_policy(v)
        ['${{ runner.temp }}/ci-evidence-${{ inputs.component }}/*', 14, false, 'error'],
        'Evidence must be nonempty immutable encrypted bundle, not raw logs')
   need(worker['steps'].index(run) < worker['steps'].index(upload), 'Evidence precedes actual execution')
-  need(v[:setup].include?('elif [[ "${RUNNER_ARCH:-}" == ARM64 ]]; then xcode=/Applications/Xcode_26.5.app/Contents/Developer') &&
-       v[:setup].include?('else xcode=/Applications/Xcode_26.3.app/Contents/Developer; fi') &&
-       v[:setup].include?('echo "DEVELOPER_DIR=$xcode" >> "$GITHUB_ENV"'), 'Admitted ARM/Intel Xcode selections missing')
+  need(!v[:setup].include?('[[ "${RUNNER_OS:-}" == macOS && "${RUNNER_ARCH:-}" == X64 ]]'), 'Obsolete Intel-only macOS gate remains')
   # Retain actual coverage/failure decisions in the maintained driver. Its
   # behavioral tests are invoked by release-gate and the source component.
   %w[gradle/platform-test-coverage.init.gradle build/reports/platform-tests].each do |path|
@@ -205,7 +202,7 @@ mutations = {
   'raw FULL bypass' => ->(v) { v[:'apple-arm64'][0][1] = ['./gradlew', 'check'] },
   'wrong ARM profile' => ->(v) { v[:'apple-arm64'][0][1][-1] = 'full' },
   'missing shared partition' => ->(v) { v[:matrix]['include'].reject! { |x| x['component'] == 'macos-shared' } },
-  'wrong shared profile' => ->(v) { v[:'macos-shared'][0][1][-1] = 'ios-arm64' },
+  'wrong shared profile' => ->(v) { v[:'macos-shared'][0][1].map! { |x| x == 'check' ? 'help' : x } },
   'wrong shared host' => ->(v) { v[:matrix]['include'].find { |x| x['component'] == 'macos-shared' }['os'] = 'macos-26' },
   'wrong Intel profile' => ->(v) { v[:'apple-x64'][0][1][-1] = 'full' },
   'echo not execution' => ->(v) { v[:'apple-arm64'][0][1].unshift('echo') },
@@ -253,9 +250,6 @@ mutations = {
   'ignored execution' => ->(v) { execution(v)['continue-on-error'] = true },
   'skipped execution' => ->(v) { execution(v)['if'] = false },
   'unwrapped native output' => ->(v) { execution(v)['run'].sub!('scripts/ci_evidence.py', 'scripts/unrelated.py') },
-  'changed Terminal selector' => ->(v) { execution(v)['run'].sub!(TERMINAL_SELECTION, TERMINAL_SELECTION.sub('macos-shared', 'unreviewed-profile')) },
-  'POM diagnostic bypasses Terminal' => ->(v) { execution(v)['run'].sub!(' || "$COMPONENT" == consumers-pom-diagnostic', '') },
-  'ignored Terminal failure' => ->(v) { execution(v)['run'].sub!(TERMINAL_COMMAND, TERMINAL_COMMAND + ' || true') },
   'ignored shell failure' => ->(v) { execution(v)['run'] += ' || true' },
   'missing XML reports' => ->(v) { execution(v)['run'].sub!("--report-glob '**/build/test-results/**/*.xml'", '') },
   'missing coverage reports' => ->(v) { execution(v)['run'].sub!("--report-glob 'build/reports/**/*'", '') },
@@ -265,8 +259,6 @@ mutations = {
   'missing evidence accepted' => ->(v) { evidence(v)['with']['if-no-files-found'] = 'warn' },
   'mutable evidence' => ->(v) { evidence(v)['with']['overwrite'] = true },
   'unbounded retention' => ->(v) { evidence(v)['with']['retention-days'] = 90 },
-  'missing Intel Xcode' => ->(v) { v[:setup].sub!('else xcode=/Applications/Xcode_26.3.app/Contents/Developer; fi', 'else xcode=/Applications/Xcode.app/Contents/Developer; fi') },
-  'missing ARM Xcode' => ->(v) { v[:setup].sub!('/Applications/Xcode_26.5.app/Contents/Developer', '/Applications/Xcode.app/Contents/Developer') },
   'bypassed coverage' => ->(v) { v[:driver].gsub!('assess(report, policy, profile, arch, token,', 'skipped_coverage(') },
   'ignored native errors' => ->(v) { v[:driver].sub!('return (code or 1) if errors else 0', 'return 0') },
   'raw release check' => ->(v) { v[:release].sub!('python3 scripts/run-platform-tests.py full', './gradlew check') },

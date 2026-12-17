@@ -12,9 +12,19 @@ module ModularCI
     workflows = Dir[File.join(root, '.github/workflows/*.yml')]
     require!(!File.exist?(File.join(root, '.github/workflows/dependency-cache-bootstrap.yml')), 'Retired bootstrap remains active')
     workflows.each do |path|
+      raw = File.read(path)
       workflow = load(path)
-      require!(!File.read(path).include?('p2pkit-nonphysical-heavy'), 'Repository-global execution lock remains')
-      workflow.fetch('jobs').each_value do |job|
+      require!(!raw.include?('p2pkit-nonphysical-heavy'), 'Repository-global execution lock remains')
+      workflow.fetch('jobs').each do |job_id, job|
+        runs_on = job['runs-on']
+        if runs_on
+          rendered = runs_on.is_a?(Array) ? runs_on.join(' ') : runs_on.to_s
+          require!(!rendered.match?(/macos/i),
+                   "macOS runners are banned (#{File.basename(path)} job #{job_id}: #{rendered})")
+        end
+        matrix_str = job.dig('strategy', 'matrix').to_s
+        require!(!matrix_str.match?(/macos-(?:14|15|26|latest|[0-9]+)/i),
+                 "macOS matrix runners are banned (#{File.basename(path)} job #{job_id})")
         ([job] + job.fetch('steps', [])).each do |step|
           if step['uses']
             use = step['uses']
@@ -27,6 +37,13 @@ module ModularCI
         end
       end
     end
+    %w[scripts/ci_component.py scripts/ci_qualification.py].each do |rel|
+      script_path = File.join(root, rel)
+      next unless File.exist?(script_path)
+      src = File.read(script_path)
+      require!(!src.match?(/['"]macos-(?:14|15|26|latest|[0-9]+)[a-z0-9-]*['"]/i),
+               "macOS runner mapping is banned in #{rel}")
+    end
     ci = load(File.join(root, '.github/workflows/ci.yml'))
     worker = load(File.join(root, '.github/workflows/ci-component.yml'))
     jobs = ci.fetch('jobs')
@@ -38,7 +55,7 @@ module ModularCI
              ['all', *required, 'bundle-diagnostic', 'jmdns-diagnostic', 'published-consumers-diagnostic', 'consumers-pom-diagnostic', 'apple-keyboard-diagnostic', 'apple-issue-diagnostic', 'android-ui-diagnostic', 'android-permission-diagnostic', 'android-legacy-task-preview', 'rpc-io'].sort,
              'Missing or extra independently selectable required component')
     writer = load(File.join(root, '.github/workflows/dependency-update-candidate.yml')).fetch('jobs').fetch('generate')
-    require!(writer['runs-on'] == 'macos-15-intel' && writer.fetch('steps').any? { |s|
+    require!(writer['runs-on'] == 'ubuntu-24.04' && writer.fetch('steps').any? { |s|
                s['run'] == 'bash scripts/setup-ci-component.sh dependency-update' },
              'Dependency writer must use the explicit reviewed CLI baseline')
     publisher = load(File.join(root, '.github/workflows/publish-maven-central.yml')).fetch('jobs')
@@ -47,7 +64,7 @@ module ModularCI
              'Maven success/recovery must retain the existing three-job contract')
     {publisher.fetch('publish-release') => 'maven-central',
      recovery.fetch('verify-recovery') => 'maven-central-recovery'}.each do |job, environment|
-      require!(job['runs-on'] == 'macos-15-intel' &&
+      require!(job['runs-on'] == 'ubuntu-24.04' &&
                (job['environment'].is_a?(Hash) ? job['environment']['name'] : job['environment']) == environment,
                'Publication/recovery must retain protected supported CLI execution')
       steps = job.fetch('steps')

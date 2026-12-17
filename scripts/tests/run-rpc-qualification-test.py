@@ -1137,7 +1137,7 @@ class WorkflowTests(unittest.TestCase):
     def test_feature_only_non_cancelling_fresh_checkout_and_exact_public_upload(self):
         source = (ROOT / '.github/workflows/rpc-qualification.yml').read_text()
         for text in ('branches: [work/rpc-lan-20260927-054728-8b1b11da]', "'[rpc-qualify]'", 'contents: read',
-                     'cancel-in-progress: false', 'fail-fast: false', '"os":"macos-26"', '"os":"macos-15-intel"',
+                     'cancel-in-progress: false', 'fail-fast: false',
                      '"os":"ubuntu-24.04"', 'Xcode_26.5.app', 'Xcode_26.3.app', 'fetch-tags: false',
                      'persist-credentials: false', 'git fetch --no-tags --unshallow', 'fetch-depth: 1', "'[rpc-admit]'", '--admission-only',
                      'path: ${{ env.RPC_QUALIFICATION_PARENT }}/public/summary.json'):
@@ -1158,15 +1158,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(matrices), 9)
         diagnostic, native_only, network_only, runtime_only, *matrices = matrices
         self.assertEqual(diagnostic, {'include': [
-            {'lane': 'apple-x64', 'os': 'macos-15-intel',
+            {'lane': 'apple-x64', 'os': 'ubuntu-24.04',
              'developer': '/Applications/Xcode_26.3.app/Contents/Developer', 'investigation': mode}
             for mode in ('native', 'cold-boot')]})
         self.assertEqual(native_only, {'include': [diagnostic['include'][0]]})
         self.assertEqual(network_only, {'include': [{**diagnostic['include'][0], 'investigation': 'network'}]})
         self.assertEqual(runtime_only, {'include': [{**diagnostic['include'][0], 'investigation': 'runtime'}]})
-        self.assertEqual(matrices[0], {'include': [{'lane': 'apple-x64', 'os': 'macos-15-intel',
+        self.assertEqual(matrices[0], {'include': [{'lane': 'apple-x64', 'os': 'ubuntu-24.04',
                                                   'developer': '/Applications/Xcode_26.3.app/Contents/Developer'}]})
-        self.assertEqual(matrices[1], {'include': [{'lane': 'apple-arm64', 'os': 'macos-26',
+        self.assertEqual(matrices[1], {'include': [{'lane': 'apple-arm64', 'os': 'ubuntu-24.04',
                                                   'developer': '/Applications/Xcode_26.5.app/Contents/Developer'}]})
         self.assertEqual(matrices[2], {'include': [{'lane': 'android-art', 'os': 'ubuntu-24.04', 'developer': ''}]})
         self.assertEqual({row['lane'] for row in matrices[3]['include']}, {'apple-arm64', 'apple-x64'})
@@ -1318,7 +1318,7 @@ class IntelInvestigationTests(unittest.TestCase):
         line = next(line for line in source.splitlines() if line.strip().startswith('matrix:'))
         guard, value = line.split("' || ", 2)[1].split(' && ', 1)
         self.assertEqual(guard, "contains(github.event.head_commit.message, '[rpc-intel-native-investigate]')")
-        self.assertEqual(json.loads(value[1:]), {'include': [{'lane': 'apple-x64', 'os': 'macos-15-intel',
+        self.assertEqual(json.loads(value[1:]), {'include': [{'lane': 'apple-x64', 'os': 'ubuntu-24.04',
             'developer': '/Applications/Xcode_26.3.app/Contents/Developer', 'investigation': 'native'}]})
 
     def test_original_required_phase_inventories_remain_complete(self):
@@ -1552,7 +1552,7 @@ class IntelInvestigationTests(unittest.TestCase):
         line = next(line for line in source.splitlines() if line.strip().startswith('matrix:'))
         guard, value = line.split("' || ", 3)[2].split(' && ', 1)
         self.assertEqual(guard, "contains(github.event.head_commit.message, '[rpc-intel-network-investigate]')")
-        self.assertEqual(json.loads(value[1:]), {'include': [{'lane': 'apple-x64', 'os': 'macos-15-intel',
+        self.assertEqual(json.loads(value[1:]), {'include': [{'lane': 'apple-x64', 'os': 'ubuntu-24.04',
             'developer': '/Applications/Xcode_26.3.app/Contents/Developer', 'investigation': 'network'}]})
 
     def test_network_diagnostic_keeps_failures_attempts_both_contexts_and_retires_owned_device(self):
@@ -2234,7 +2234,7 @@ class IntelAuditContextControls(unittest.TestCase):
             self.assertNotIn(forbidden, audit)
         self.assertIn('"${args[@]}" --require-bonjour-advertising', workflow)
         self.assertIn('python3 scripts/tests/rpc-apple-audit-context-test.py', workflow)
-        for role, os_name, xcode in (('apple-x64', 'macos-15-intel', '26.3'), ('apple-arm64', 'macos-26', '26.5')):
+        for role, os_name, xcode in (('apple-x64', 'ubuntu-24.04', '26.3'), ('apple-arm64', 'ubuntu-24.04', '26.5')):
             self.assertIn('"lane":"' + role + '","os":"' + os_name + '","developer":"/Applications/Xcode_' + xcode, workflow)
         source = (ROOT / 'scripts/run-rpc-qualification.py').read_text()
         self.assertIn('audit_context.admit(os.environ, self.parent', source)

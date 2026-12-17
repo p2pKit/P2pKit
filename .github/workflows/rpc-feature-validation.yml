@@ -33,7 +33,7 @@ jobs:
        contains(github.event.head_commit.message, '[rpc-native]') ||
        contains(github.event.head_commit.message, '[rpc-apple-compile]') ||
        contains(github.event.head_commit.message, '[rpc-generate]'))
-    runs-on: macos-26
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     defaults:
       run:

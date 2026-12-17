@@ -852,7 +852,7 @@ class PublishedConsumerControls(unittest.TestCase):
                       mock.patch.object(U.time, "monotonic", return_value=20.0)):
             patch.start()
             self.addCleanup(patch.stop)
-        self.env = {"RUNNER_OS": "macOS", "RUNNER_ARCH": "X64", "RUNNER_TEMP": str(self.root),
+        self.env = {"RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "RUNNER_TEMP": str(self.root),
                     "PATH": "/synthetic", "JAVA_HOME": "/synthetic-java", "ANDROID_HOME": "/synthetic-sdk",
                     "GH_TOKEN": "synthetic never forwarded", "MAVEN_SIGNING_PASSWORD": "synthetic never forwarded"}
 

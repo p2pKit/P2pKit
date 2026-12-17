@@ -33,27 +33,12 @@ if [[ "${RUNNER_OS:-}" == Windows && ("$component" == jvm-windows || "$component
       'org.gradle.java.installations.auto-download=false' > "$gradle_home/gradle.properties"
   )
 fi
-# Shared-check, consumer/writer and focused JmDNS CLI routes select one explicit
-# macOS 15 Intel baseline. Native/installer/Swift lanes retain their images.
-if [[ "$component" == macos-shared || "$component" == consumers || "$component" == published-consumers-diagnostic || "$component" == consumers-pom-diagnostic || "$component" == jmdns-diagnostic || "$component" == dependency-update ]]; then
-  [[ "${RUNNER_OS:-}" == macOS && "${RUNNER_ARCH:-}" == X64 ]] || exit 1
-  [[ "$(sw_vers -productVersion)" == 15.* ]] || exit 1
-fi
+# All Apple/macOS components now run on ubuntu-24.04 via ios-linux/darwinkit;
+# macOS runners are banned from CI. Keep local Darwin fallback only if invoked directly on a Mac.
 if [[ "${RUNNER_OS:-}" == macOS ]]; then
-  if [[ "$component" == macos-shared || "$component" == consumers || "$component" == published-consumers-diagnostic || "$component" == consumers-pom-diagnostic || "$component" == jmdns-diagnostic || "$component" == dependency-update ]]; then
-    xcode=/Applications/Xcode_26.3.app/Contents/Developer
-  elif [[ "${RUNNER_ARCH:-}" == ARM64 ]]; then xcode=/Applications/Xcode_26.5.app/Contents/Developer
-  else xcode=/Applications/Xcode_26.3.app/Contents/Developer; fi
-  test -d "$xcode"
-  if [[ "$component" == macos-shared || "$component" == consumers || "$component" == published-consumers-diagnostic || "$component" == consumers-pom-diagnostic || "$component" == jmdns-diagnostic || "$component" == dependency-update ]]; then
-    version="$(DEVELOPER_DIR="$xcode" xcodebuild -version)"
-    [[ "${version%%$'\n'*}" == 'Xcode 26.3' ]] || exit 1
-  fi
-  echo "DEVELOPER_DIR=$xcode" >> "$GITHUB_ENV"
-  xcodegen_bin_dir=""
-  if [[ "$component" == apple-* || "$component" == compatibility || "$component" == consumers ]]; then
-    xcodegen_bin_dir="$(scripts/install-xcodegen.sh "$RUNNER_TEMP/p2pkit-xcodegen")"
-    echo "$xcodegen_bin_dir" >> "$GITHUB_PATH"
+  xcode=/Applications/Xcode.app/Contents/Developer
+  if [[ -d "$xcode" ]]; then
+    echo "DEVELOPER_DIR=$xcode" >> "$GITHUB_ENV"
   fi
 fi
 # Android AARs are also built by compatibility, consumers, and signed Maven

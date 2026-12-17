@@ -20,15 +20,11 @@ HOME_COMMAND = 'echo "GRADLE_USER_HOME=$RUNNER_TEMP/gradle-home" >> "$GITHUB_ENV
 EXCLUDES = "caches/build-cache-1\ncaches/*/kotlin-dsl\ncaches/*/scripts\ncaches/*/groovy-dsl\n"
 
 EXECUTION = <<~'BASH'
-    if [[ "$COMPONENT" == jmdns-diagnostic || "$COMPONENT" == macos-shared || "$COMPONENT" == consumers || "$COMPONENT" == published-consumers-diagnostic || "$COMPONENT" == consumers-pom-diagnostic ]]; then
-      if [[ "$COMPONENT" == jmdns-diagnostic ]]; then [[ "$MINUTES" == 30 ]]
-      elif [[ "$COMPONENT" == consumers-pom-diagnostic ]]; then [[ "$MINUTES" == 60 ]]
-      else [[ "$MINUTES" == 120 ]]; fi
-      python3 -B scripts/run-ci-terminal-component.py --component "$COMPONENT"
-    else
-      python3 -B scripts/ci_evidence.py --component "$COMPONENT" --timeout-seconds "$((MINUTES * 60))" --output-dir "$RUNNER_TEMP/ci-evidence-$COMPONENT" --report-glob '**/build/test-results/**/*.xml' --report-glob 'build/reports/**/*' -- python3 -B scripts/ci_component.py "$COMPONENT"
-    fi
+    python3 -B scripts/ci_evidence.py --component "$COMPONENT" --timeout-seconds "$((MINUTES * 60))" --output-dir "$RUNNER_TEMP/ci-evidence-$COMPONENT" --report-glob '**/build/test-results/**/*.xml' --report-glob 'build/reports/**/*' -- python3 -B scripts/ci_component.py "$COMPONENT"
 BASH
+
+DARWINKIT_COMPONENTS_IF = "${{ inputs.component == 'apple-arm64' || inputs.component == 'apple-x64' || inputs.component == 'compatibility' || inputs.component == 'consumers' || inputs.component == 'desktop-macos' || inputs.component == 'macos-shared' || inputs.component == 'bundle-diagnostic' || inputs.component == 'published-consumers-diagnostic' || inputs.component == 'consumers-pom-diagnostic' || inputs.component == 'apple-keyboard-diagnostic' }}"
+DARWINKIT_CLEANUP_IF = "${{ always() && (inputs.component == 'apple-arm64' || inputs.component == 'apple-x64' || inputs.component == 'compatibility' || inputs.component == 'consumers' || inputs.component == 'desktop-macos' || inputs.component == 'macos-shared' || inputs.component == 'bundle-diagnostic' || inputs.component == 'published-consumers-diagnostic' || inputs.component == 'consumers-pom-diagnostic' || inputs.component == 'apple-keyboard-diagnostic') }}"
 
 
 def one_step(job, name)
@@ -57,24 +53,29 @@ def check_policy(inputs)
         "CI_EVIDENCE_RECIPIENT_FINGERPRINT" => '${{ vars.CI_EVIDENCE_RECIPIENT_FINGERPRINT }}',
     }
     steps = job.fetch("steps")
-    darwinkit_setup = [
-        "Check out pinned DarwinKit v1.1.1 scripts for Linux iOS qualification",
+    darwinkit_common = [
+        "Check out pinned DarwinKit v1.1.5 scripts for Linux Apple qualification",
         "Stage DarwinKit scripts outside workspace and prepare mount directories",
-        "Install DarwinKit v1.1.1 toolchain on ubuntu-24.04",
-        "Prepare DarwinKit LLVM 20, Kotlin 2.4.20 overlay, private Apple SDK, and x86sim",
-        "Extract applesim and boot x86sim iOS Simulator on ubuntu-24.04",
+        "Install DarwinKit v1.1.5 toolchain on ubuntu-24.04",
+        "Prepare DarwinKit LLVM 20, private Apple SDK, and Kotlin overlay on ubuntu-24.04",
     ]
+    central_mirror = "Configure Maven Central read-through mirror for Linux Gradle lanes"
+    darwinkit_sim = "Extract applesim and boot x86sim iOS Simulator on ubuntu-24.04"
     darwinkit_cleanup = "Stop x86sim, scrub temporary Apple SDK inputs, and restore sysctl"
-    expected_names = [CHECKOUT, HOME, DAEMON, LAUNCHER, CACHE, SETUP, *darwinkit_setup, EXECUTE,
+    expected_names = [CHECKOUT, HOME, DAEMON, LAUNCHER, CACHE, SETUP, central_mirror, *darwinkit_common, darwinkit_sim, EXECUTE,
         "Retain genuine component evidence, including failures", "Retain exact inspected Android package",
         "Retain exact inspected desktop package", darwinkit_cleanup]
     raise "preparation/execution order changed or extra steps added" unless steps.map { |s| s["name"] } == expected_names
-    darwinkit_setup.each do |name|
-        raise "DarwinKit setup step must stay strictly scoped to apple-arm64" unless
-            one_step(job, name)["if"] == "${{ inputs.component == 'apple-arm64' }}"
+    raise "Maven Central mirror step must stay scoped to Linux Gradle lanes" unless
+        one_step(job, central_mirror)["if"] == "${{ runner.os == 'Linux' && inputs.component != 'source' && inputs.component != 'security' }}"
+    darwinkit_common.each do |name|
+        raise "DarwinKit setup step must stay strictly scoped to Linux Apple components" unless
+            one_step(job, name)["if"] == DARWINKIT_COMPONENTS_IF
     end
-    raise "DarwinKit cleanup step must stay strictly scoped to apple-arm64" unless
-        one_step(job, darwinkit_cleanup)["if"] == "${{ always() && inputs.component == 'apple-arm64' }}"
+    raise "x86sim boot step must stay strictly scoped to apple-arm64" unless
+        one_step(job, darwinkit_sim)["if"] == "${{ inputs.component == 'apple-arm64' }}"
+    raise "DarwinKit cleanup step must stay strictly scoped to Linux Apple components" unless
+        one_step(job, darwinkit_cleanup)["if"] == DARWINKIT_CLEANUP_IF
     raise "source checkout must not retain credentials or select another ref" unless one_step(job, CHECKOUT) == {
         "name" => CHECKOUT, "uses" => "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "with" => {"persist-credentials" => false, "fetch-depth" => 0},
@@ -163,9 +164,6 @@ end
     "disabled shell errexit" => "set +e\n" + EXECUTION,
     "echo instead of invocation" => EXECUTION.gsub("python3 -B", "echo python3 -B"),
     "early success" => "exit 0\n" + EXECUTION,
-    "changed terminal budget" => EXECUTION.sub('== 120', '== 360'),
-    "POM diagnostic bypasses Terminal context" => EXECUTION.sub(' || "$COMPONENT" == consumers-pom-diagnostic', ''),
-    "changed POM diagnostic budget" => EXECUTION.sub('[[ "$MINUTES" == 60 ]]', '[[ "$MINUTES" == 120 ]]'),
 }.each do |label, command|
     mutations[label] = ->(v) { one_step(v[:worker]["jobs"]["run"], EXECUTE)["run"] = command }
 end

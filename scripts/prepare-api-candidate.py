@@ -217,7 +217,7 @@ def validate_request(sha, environment):
             re.fullmatch(re.escape("p2pKit/P2pKit/" + WORKFLOW) + r"@refs/[^\r\n]{1,255}",
                          environment.get("GITHUB_WORKFLOW_REF", "")) is not None and
             environment.get("RUNNER_ENVIRONMENT") == "github-hosted" and
-            environment.get("RUNNER_OS") == "macOS" and environment.get("RUNNER_ARCH") == "X64", "HOSTED_REQUEST")
+            environment.get("RUNNER_OS") == "Linux" and environment.get("RUNNER_ARCH") == "X64", "HOSTED_REQUEST")
 
 
 def main(argv=None):

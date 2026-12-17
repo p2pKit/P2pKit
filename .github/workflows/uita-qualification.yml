@@ -434,7 +434,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ios-linux/darwinkit
-          ref: ddd57a5d9bfc2f9b426ef509304a3dc921039da7
+          ref: cfa7e602f811fa6ac20380a2e46a3b4559918b57
           path: _darwinkit_src
           persist-credentials: false
       - name: Check out pinned ui-test-actions v5.4.3 SDK
@@ -462,7 +462,7 @@ jobs:
         run: |
           sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit /mnt/x86sim /mnt/x86sim/data /mnt/x86sim/cache /mnt/x86sim/data/applesim
       - name: Install DarwinKit v1.1.1 toolchain on ubuntu-24.04
-        uses: ios-linux/darwinkit/actions/setup-toolchain@ddd57a5d9bfc2f9b426ef509304a3dc921039da7
+        uses: ios-linux/darwinkit/actions/setup-toolchain@cfa7e602f811fa6ac20380a2e46a3b4559918b57
         with:
           install_xtool: 'true'
           install_x86sim: 'true'

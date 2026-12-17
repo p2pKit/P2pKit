@@ -27,8 +27,8 @@ HTTP_UPLOAD_SECONDS = 5 * 60
 def publication_context(api, environment, *, retention_seconds=60):
     P.need(retention_seconds in (60, HTTP_RETENTION_SECONDS), "Invalid publisher retention reserve")
     context = F.hosted_context(environment, "revalidate")
-    P.need(environment.get("RUNNER_OS") == "macOS" and environment.get("RUNNER_ARCH") == "X64",
-           "Published consumers require the reviewed Intel macOS job")
+    P.need(environment.get("RUNNER_OS") == "Linux" and environment.get("RUNNER_ARCH") == "X64",
+           "Published consumers require the reviewed Linux X64 job")
     invocation = P.maven_invocation(api, context["source"], context["id"], context["attempt"], completed=False)
     P.need(invocation["tag"] == context["tag"], "Publisher consumer tag differs")
     commit = api.json("/git/commits/" + context["source"])

@@ -1,253 +1,78 @@
-name: Harvest private DarwinKit Apple SDK package
+name: Verify private DarwinKit Apple SDK package
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Private GHCR OCI tag to publish under ghcr.io/p2pkit/darwinkit-apple-sdk
+        description: Private GHCR OCI tag to verify under ghcr.io/p2pkit/darwinkit-apple-sdk
         default: xcode-26
         required: true
         type: string
-      skip_harvest:
-        description: Skip macOS harvest and only verify ubuntu-24.04 DarwinKit build against existing private GHCR package
-        default: false
-        required: false
-        type: boolean
 permissions:
   contents: read
-  packages: write
+  packages: read
 concurrency:
-  group: harvest-darwinkit-sdk-${{ inputs.tag || 'xcode-26' }}
+  group: verify-darwinkit-sdk-${{ inputs.tag || 'xcode-26' }}
   cancel-in-progress: false
 jobs:
-  harvest-macos:
-    if: ${{ github.repository == 'p2pKit/P2pKit' && github.event_name == 'workflow_dispatch' && !inputs.skip_harvest }}
-    runs-on: macos-26
-    timeout-minutes: 45
-    env:
-      OCI_TAG: ${{ inputs.tag || 'xcode-26' }}
-      OCI_REPO: ghcr.io/p2pkit/darwinkit-apple-sdk
-      ORAS_VERSION: '1.4.0'
-      ORAS_DARWIN_ARM64_SHA256: '0a7f499bb28793a97bd0939de8654607e753ff6082fd72697a700868b9cdab53'
-    steps:
-      - name: Check out exact source without credentials
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Ensure zstd and pinned oras are installed
-        run: |
-          set -euo pipefail
-          umask 077
-          if ! command -v zstd >/dev/null 2>&1; then
-            brew install zstd
-          fi
-          mkdir -m 700 -p "$RUNNER_TEMP/tools"
-          tgz="$RUNNER_TEMP/tools/oras_${ORAS_VERSION}_darwin_arm64.tar.gz"
-          curl -fsSL --retry 3 \
-            "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/oras_${ORAS_VERSION}_darwin_arm64.tar.gz" \
-            -o "$tgz"
-          echo "${ORAS_DARWIN_ARM64_SHA256}  ${tgz}" | shasum -a 256 -c -
-          tar -xzf "$tgz" -C "$RUNNER_TEMP/tools" oras
-          rm -f "$tgz"
-          chmod 700 "$RUNNER_TEMP/tools/oras"
-          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
-      - name: Locate installed Xcode and stage slim SDK + XcodeSystemResources.pkg
-        run: |
-          set -euo pipefail
-          umask 077
-          dev_dir="$(xcode-select -p)"
-          xcode_app="${dev_dir%/Contents/Developer}"
-          echo "Using Xcode at: $xcode_app"
-          bash scripts/darwinkit-stage-xcode-input.sh "$RUNNER_TEMP/darwinkit-stage" "$xcode_app" true
-      - name: Push strictly private OCI artifact to GHCR
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          umask 077
-          printf '%s\n' "$GHCR_TOKEN" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
-          cd "$RUNNER_TEMP/darwinkit-stage"
-          oras push "${OCI_REPO}:${OCI_TAG}" \
-            --artifact-type application/vnd.p2pkit.darwinkit-apple-sdk.v1 \
-            xcode-sdk-input.tar.zst:application/zstd \
-            XcodeSystemResources.pkg:application/octet-stream \
-            sdk.sha256:text/plain \
-            package.sha256:text/plain \
-            manifest.json:application/json
-      - name: Verify package is strictly PRIVATE (anonymous pull MUST be denied)
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          code_noauth="$(curl -sS -o /dev/null -w '%{http_code}' \
-            "https://ghcr.io/v2/p2pkit/darwinkit-apple-sdk/manifests/${OCI_TAG}")"
-          echo "Direct unauthenticated HTTP status: $code_noauth"
-          test "$code_noauth" != "200"
-          anon_resp="$(curl -sS "https://ghcr.io/token?service=ghcr.io&scope=repository:p2pkit/darwinkit-apple-sdk:pull" || true)"
-          anon_tok="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]) if sys.argv[1].strip().startswith("{") else {}; print(d.get("token",""))' "$anon_resp")"
-          if [[ -n "$anon_tok" ]]; then
-            code_anon="$(curl -sS -o /dev/null -w '%{http_code}' \
-              -H "Authorization: Bearer ${anon_tok}" \
-              -H "Accept: application/vnd.oci.image.manifest.v1+json" \
-              "https://ghcr.io/v2/p2pkit/darwinkit-apple-sdk/manifests/${OCI_TAG}")"
-            echo "Anonymous-token HTTP status: $code_anon"
-            if [[ "$code_anon" == "200" ]]; then
-              echo "::error::SECURITY VIOLATION: package is publicly readable! Aborting."
-              exit 1
-            fi
-          fi
-          oras manifest fetch "${OCI_REPO}:${OCI_TAG}" >/dev/null
-          echo "CONFIRMED: ${OCI_REPO}:${OCI_TAG} is strictly PRIVATE and readable by p2pKit/P2pKit."
-      - name: Scrub temporary Apple inputs
-        if: always()
-        run: |
-          oras logout ghcr.io >/dev/null 2>&1 || true
-          rm -rf "$RUNNER_TEMP/darwinkit-stage" "$RUNNER_TEMP/tools"
-
   build-kotlin-overlay:
-    if: ${{ always() && github.repository == 'p2pKit/P2pKit' && (needs.harvest-macos.result == 'success' || needs.harvest-macos.result == 'skipped') }}
-    needs: [harvest-macos]
+    if: ${{ github.repository == 'p2pKit/P2pKit' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
       contents: read
     steps:
-      - name: Check out pinned DarwinKit v1.1.1 integration scripts
+      - name: Check out exact source without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out pinned DarwinKit v1.1.5 integration scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ios-linux/darwinkit
-          ref: ddd57a5d9bfc2f9b426ef509304a3dc921039da7
+          ref: cfa7e602f811fa6ac20380a2e46a3b4559918b57
           path: darwinkit
           persist-credentials: false
-      - name: Build patched Kotlin 2.4.20 native-utils overlay
-        env:
-          KOTLIN_VERSION: '2.4.20'
-          XTOOL_WORK: ${{ runner.temp }}/patch
-        run: bash darwinkit/integrations/kotlin-linux-apple/scripts/build-fast.sh
-      - name: Upload patched-utils.jar
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: darwinkit-kotlin-2.4.20-utils-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/patch/patched-utils.jar
-          if-no-files-found: error
-          retention-days: 14
-          overwrite: false
-
-  verify-ubuntu-darwinkit:
-    if: ${{ always() && !cancelled() && needs.build-kotlin-overlay.result == 'success' && github.repository == 'p2pKit/P2pKit' }}
-    needs: [build-kotlin-overlay]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [ios_simulator_arm64, ios_arm64, ios_x64]
-    env:
-      OCI_TAG: ${{ inputs.tag || 'xcode-26' }}
-      OCI_REPO: ghcr.io/p2pkit/darwinkit-apple-sdk
-      IOS_BUILD: '24B8117'
-      X86SIM_DATA: /mnt/x86sim/data
-      X86SIM_CACHE: /mnt/x86sim/cache
-      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
-      X86SIM_OCR: '0'
-      X86SIM_NO_AUTO_AOT: '1'
-      X86SIM_APP_AOT: '0'
-      A64_BOOTWATCH: '0'
-    steps:
-      - name: Check out P2pKit source without credentials
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Check out pinned DarwinKit v1.1.1 scripts
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ios-linux/darwinkit
-          ref: ddd57a5d9bfc2f9b426ef509304a3dc921039da7
-          path: _darwinkit_src
-          persist-credentials: false
-      - name: Move DarwinKit scripts out of workspace
-        run: mv _darwinkit_src "$RUNNER_TEMP/darwinkit-src"
-      - name: Configure Java 21 daemon toolchain
-        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
-        with:
-          distribution: temurin
-          java-version: '21'
-      - name: Configure Java 17 library toolchain
+      - name: Configure Java 17
         uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
         with:
           distribution: temurin
           java-version: '17'
-      - name: Download patched Kotlin 2.4.20 overlay
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: darwinkit-kotlin-2.4.20-utils-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/utils
-      - name: Prepare /mnt/x86sim and /mnt/darwinkit directories for runner user
-        run: |
-          sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit /mnt/x86sim /mnt/x86sim/data /mnt/x86sim/cache /mnt/x86sim/data/applesim
-      - name: Install DarwinKit v1.1.1 toolchain on ubuntu-24.04
-        uses: ios-linux/darwinkit/actions/setup-toolchain@ddd57a5d9bfc2f9b426ef509304a3dc921039da7
-        with:
-          install_xtool: 'true'
-          install_x86sim: ${{ matrix.target == 'ios_simulator_arm64' && 'true' || 'false' }}
-          install_rcodesign: 'false'
-      - name: Install LLVM 20, sysctl, Vulkan Lavapipe, and Android SDK pins
+      - name: Build multi-target Kotlin 2.4.20 DarwinKit overlay
         run: |
           set -euo pipefail
-          sudo sysctl -w vm.max_map_count=1048576
-          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && \
-             [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" == "1" ]]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-            echo "X86SIM_RESTORE_USERNS=1" >> "$GITHUB_ENV"
-          fi
-          sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
-            clang-20 llvm-20 lld-20 libclang-20-dev zstd unzip zip mesa-vulkan-drivers >/dev/null
-          if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
-            so="$(find /usr/lib/llvm-20/lib /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libclang-20.so*' -o -name 'libclang.so*' | head -1)"
-            test -n "$so"
-            sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
-          fi
-          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          "$sdk/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'platforms;android-37.0' 'ndk;29.0.14206865'
-      - name: Pull strictly private GHCR Apple SDK package
+          KOTLIN_VERSION=2.4.20 XTOOL_WORK="$RUNNER_TEMP/darwinkit-patch" \
+            bash darwinkit/integrations/kotlin-linux-apple/scripts/build-fast.sh
+          test -s "$RUNNER_TEMP/darwinkit-patch/patched-utils.jar"
+
+  verify-linux-sdk-package:
+    if: ${{ github.repository == 'p2pKit/P2pKit' }}
+    needs: [build-kotlin-overlay]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    env:
+      OCI_TAG: ${{ inputs.tag || 'xcode-26' }}
+      OCI_REPO: ghcr.io/p2pkit/darwinkit-apple-sdk
+    steps:
+      - name: Check out exact source without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify private GHCR package is inaccessible anonymously and pulls cleanly on Linux
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          KEEP_SYSTEM_RESOURCES: ${{ matrix.target == 'ios_simulator_arm64' && 'true' || 'false' }}
+          GITHUB_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: 'false'
         run: |
           set -euo pipefail
+          code_noauth="$(curl -sS -o /dev/null -w '%{http_code}' \
+            "https://ghcr.io/v2/p2pkit/darwinkit-apple-sdk/manifests/${OCI_TAG}")"
+          test "$code_noauth" != "200"
           bash scripts/darwinkit-pull-private-sdk.sh "${OCI_REPO}:${OCI_TAG}" /mnt/darwinkit
-      - name: Extract applesim and boot x86sim iOS Simulator
-        if: ${{ matrix.target == 'ios_simulator_arm64' }}
-        run: |
-          set -euo pipefail
-          sudo ip link set dev lo multicast on || true
-          test -f "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg"
-          sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/x86sim "$X86SIM_DATA" "$X86SIM_CACHE" "$X86SIM_APPLESIM"
-          x86sim ctl xip applesim "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
-          rm -f "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg"
-          x86sim runtime fetch "$IOS_BUILD"
-          x86sim device create --model 'iPhone 17 Pro' --ios "$IOS_BUILD" p2pkit-sim
-          x86sim fidelity p2pkit-sim fast
-          timeout 300 x86sim start p2pkit-sim --wait 120
-          timeout 620 x86sim --phone p2pkit-sim wait home 600
-          echo "X86SIM_DEVICE=p2pkit-sim" >> "$GITHUB_ENV"
-      - name: Compile, verify Mach-O, and execute P2pKit iOS targets on Linux
-        env:
-          DARWINKIT_RUN_ABI: ${{ matrix.target == 'ios_simulator_arm64' && 'true' || 'false' }}
-          DARWINKIT_RUN_X86SIM: ${{ matrix.target == 'ios_simulator_arm64' && 'true' || 'false' }}
-        run: |
-          set -euo pipefail
-          bash scripts/darwinkit-ios-linux.sh "${{ matrix.target }}" "$RUNNER_TEMP/darwinkit-src" "$RUNNER_TEMP/utils/patched-utils.jar"
-      - name: Stop x86sim, scrub temporary Apple inputs, and restore sysctl
+          test -d /mnt/darwinkit/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs
+          test -d /mnt/darwinkit/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs
+          test -d /mnt/darwinkit/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs
+      - name: Scrub temporary Apple SDK inputs
         if: always()
-        run: |
-          if [[ "${{ matrix.target }}" == "ios_simulator_arm64" ]] && command -v x86sim >/dev/null 2>&1; then
-            timeout 30 x86sim stop p2pkit-sim >/dev/null 2>&1 || true
-          fi
-          rm -rf /mnt/darwinkit /mnt/x86sim "$RUNNER_TEMP"/p2pkit-darwinkit-* || true
-          if [[ "${X86SIM_RESTORE_USERNS:-0}" == "1" ]]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
-          fi
+        run: rm -rf /mnt/darwinkit

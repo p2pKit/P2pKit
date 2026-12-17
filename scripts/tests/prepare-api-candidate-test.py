@@ -33,7 +33,7 @@ def request_environment(sha):
             "GITHUB_ACTIONS": "true", "GITHUB_JOB": "generate",
             "GITHUB_WORKFLOW_REF": "p2pKit/P2pKit/" + A.WORKFLOW + "@refs/heads/reviewed-api",
             "GITHUB_EVENT_NAME": "workflow_dispatch", "RUNNER_ENVIRONMENT": "github-hosted",
-            "RUNNER_OS": "macOS", "RUNNER_ARCH": "X64"}
+            "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64"}
 
 
 class CandidateTests(unittest.TestCase):
@@ -411,7 +411,7 @@ class RequestAndWorkflowTests(unittest.TestCase):
                            ("GITHUB_ACTIONS", "false"), ("GITHUB_JOB", "register"),
                            ("GITHUB_REPOSITORY", "fork/P2pKit"), ("GITHUB_EVENT_NAME", "push"),
                            ("GITHUB_WORKFLOW_REF", "p2pKit/P2pKit/.github/workflows/ci.yml@refs/heads/main"),
-                           ("RUNNER_ENVIRONMENT", "self-hosted"), ("RUNNER_OS", "Linux"),
+                           ("RUNNER_ENVIRONMENT", "self-hosted"), ("RUNNER_OS", "macOS"),
                            ("RUNNER_ARCH", "ARM64")):
             for value in (wrong, ""):
                 with self.subTest(key=key, value=value), self.assertRaises(A.CandidateError):
@@ -446,12 +446,12 @@ class RequestAndWorkflowTests(unittest.TestCase):
         self.assertEqual("string", inputs["source_sha"]["type"])
         self.assertIs(True, inputs["source_sha"]["required"])
         self.assertNotIn("default", inputs["source_sha"])
-        self.assertEqual({"contents": "read", "actions": "read"}, workflow["permissions"])
+        self.assertEqual({"contents": "read", "actions": "read", "packages": "read"}, workflow["permissions"])
         self.assertEqual({"group": "prepare-api-candidate-${{ github.ref }}-${{ inputs.module || 'p2p-core' }}",
                           "cancel-in-progress": False}, workflow["concurrency"])
         self.assertEqual(["register", "generate"], list(workflow["jobs"]))
         self.assertEqual("${{ github.repository == 'p2pKit/P2pKit' && github.event_name == 'workflow_dispatch' }}", job["if"])
-        self.assertEqual("macos-15-intel", job["runs-on"])
+        self.assertEqual("ubuntu-24.04", job["runs-on"])
         self.assertEqual(120, job["timeout-minutes"])
         self.assertNotIn("environment", job)
         self.assertNotIn("secrets", job)
@@ -460,7 +460,7 @@ class RequestAndWorkflowTests(unittest.TestCase):
             if "uses" in step:
                 self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
         raw = json.dumps(workflow)
-        for forbidden in ("secrets.", "github.token", "write-locks", "write-verification-metadata",
+        for forbidden in ("secrets.", "write-locks", "write-verification-metadata",
                           "run-hosted", "initial-recipient", "qualification_selection"):
             self.assertNotIn(forbidden, raw)
 
@@ -499,7 +499,9 @@ class RequestAndWorkflowTests(unittest.TestCase):
 
     def test_workflow_has_credential_free_checkout_standard_tools_and_read_only_cache(self):
         steps = self.job["steps"]
-        checkout = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+        checkout = [step for step in steps
+                    if step.get("uses", "").startswith("actions/checkout@")
+                    and "repository" not in step.get("with", {})]
         self.assertEqual(1, len(checkout))
         self.assertEqual({"ref": "${{ github.sha }}", "fetch-depth": 0, "persist-credentials": False}, checkout[0]["with"])
         java = [step for step in steps if step.get("uses", "").startswith("actions/setup-java@")]

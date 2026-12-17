@@ -28,7 +28,7 @@ jobs:
           - {target: android, os: ubuntu-24.04}
           - {target: linux, os: ubuntu-24.04}
           - {target: windows-ui-preview, os: windows-2025}
-          - {target: macos-arm64, os: macos-26}
+          - {target: macos-arm64, os: ubuntu-24.04}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:

@@ -165,8 +165,10 @@ expect_policy_failure() {
     if run_gradle "$output" "$@"; then
         fail "$label unexpectedly succeeded"
     fi
-    grep -Fq -- "$expected" "$output" ||
+    if ! grep -Fq -- "$expected" "$output"; then
+        cat "$output" >&2
         fail "$label did not report '$expected'"
+    fi
     if grep -E '^> Task :' "$output" | grep -Fqv '> Task :buildSrc:'; then
         fail "$label executed a project task before rejecting the invocation"
     fi
