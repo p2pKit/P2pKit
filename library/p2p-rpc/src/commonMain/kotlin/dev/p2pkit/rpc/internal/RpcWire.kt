@@ -120,8 +120,11 @@ internal object RpcWire {
             validate(message)
             return message
         } catch (failure: Throwable) {
-            message?.release()
-            bodyLease?.release()
+            if (message != null) {
+                message.release()
+            } else {
+                bodyLease?.release()
+            }
             if (failure is RpcFailure) throw failure
             malformed()
         }

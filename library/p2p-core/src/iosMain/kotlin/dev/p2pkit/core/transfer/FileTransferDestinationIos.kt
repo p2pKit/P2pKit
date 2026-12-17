@@ -164,6 +164,7 @@ internal class IosDurableFileDestination(
             val activeSink = sink
             if (activeSink != null) {
                 try {
+                    activeSink.discardBuffer()
                     activeSink.close()
                     sink = null
                 } catch (error: Throwable) {
@@ -205,7 +206,7 @@ private enum class IosDestinationState {
     ABORTED,
 }
 
-private const val IOS_SINK_BUFFER_BYTES: Int = 64 * 1024
+private const val IOS_SINK_BUFFER_BYTES: Int = 256 * 1024
 private const val IOS_HEX_CHARS: String = "0123456789abcdef"
 private const val DARWIN_F_FULLFSYNC: Int = 51
 
@@ -292,46 +293,62 @@ private fun syncDirectory(directoryPath: String) {
 
 private class PosixFdRawSink(
     private var fd: Int
-) : RawSink {
-    private val scratch = ByteArray(IOS_SINK_BUFFER_BYTES)
+) : ByteArrayRawSink {
+    private val buffer = ByteArray(IOS_SINK_BUFFER_BYTES)
+    private var buffered = 0
+
+    override fun writeBytes(bytes: ByteArray, offset: Int, length: Int) {
+        check(fd >= 0) { "Sink is closed" }
+        require(offset >= 0 && length >= 0 && offset <= bytes.size - length) {
+            "Invalid source range"
+        }
+        if (length == 0) return
+        if (length >= buffer.size) {
+            flushBuffer()
+            writeFullyToFd(bytes, offset, length)
+            return
+        }
+        if (length > buffer.size - buffered) {
+            flushBuffer()
+        }
+        bytes.copyInto(buffer, destinationOffset = buffered, startIndex = offset, endIndex = offset + length)
+        buffered += length
+    }
 
     override fun write(source: Buffer, byteCount: Long) {
         require(byteCount >= 0L) { "byteCount ($byteCount) < 0" }
         check(fd >= 0) { "Sink is closed" }
         var remaining = byteCount
-        scratch.usePinned { pinned ->
-            while (remaining > 0L) {
-                val chunk = minOf(remaining, scratch.size.toLong()).toInt()
-                val readCount = source.readAtMostTo(scratch, 0, chunk)
-                if (readCount <= 0) {
-                    throw IOException("Unexpected EOF while draining source buffer")
-                }
-                var written = 0
-                while (written < readCount) {
-                    val result = write(fd, pinned.addressOf(written), (readCount - written).toULong())
-                    if (result > 0L) {
-                        written += result.toInt()
-                    } else if (result < 0L) {
-                        val code = errno
-                        if (code == EINTR) continue
-                        throw IOException("POSIX write failed (errno=$code)")
-                    } else {
-                        throw IOException("POSIX write returned 0 bytes")
-                    }
-                }
-                remaining -= readCount.toLong()
+        while (remaining > 0L) {
+            val space = buffer.size - buffered
+            if (space == 0) {
+                flushBuffer()
+                continue
             }
+            val chunk = minOf(remaining, space.toLong()).toInt()
+            val readCount = source.readAtMostTo(buffer, buffered, buffered + chunk)
+            if (readCount <= 0) {
+                throw IOException("Unexpected EOF while draining source buffer")
+            }
+            buffered += readCount
+            remaining -= readCount.toLong()
         }
     }
 
     override fun flush() {
         check(fd >= 0) { "Sink is closed" }
+        flushBuffer()
+    }
+
+    fun discardBuffer() {
+        buffered = 0
     }
 
     fun syncAndClose() {
         val current = fd
         check(current >= 0) { "Sink is already closed" }
         try {
+            flushBuffer()
             if (fcntl(current, DARWIN_F_FULLFSYNC) != 0 && fsync(current) != 0) {
                 throw IOException("Failed to fsync staging file (errno=$errno)")
             }
@@ -346,9 +363,44 @@ private class PosixFdRawSink(
     override fun close() {
         val current = fd
         if (current >= 0) {
+            var primary: Throwable? = null
+            try {
+                flushBuffer()
+            } catch (failure: Throwable) {
+                primary = failure
+            }
             fd = -1
             if (close(current) != 0) {
-                throw IOException("Failed to close staging file descriptor (errno=$errno)")
+                val closeError = IOException("Failed to close staging file descriptor (errno=$errno)")
+                if (primary == null) primary = closeError
+                else primary.addSuppressed(closeError)
+            }
+            primary?.let { throw it }
+        }
+    }
+
+    private fun flushBuffer() {
+        if (buffered > 0) {
+            val count = buffered
+            buffered = 0
+            writeFullyToFd(buffer, 0, count)
+        }
+    }
+
+    private fun writeFullyToFd(bytes: ByteArray, offset: Int, length: Int) {
+        bytes.usePinned { pinned ->
+            var written = 0
+            while (written < length) {
+                val result = write(fd, pinned.addressOf(offset + written), (length - written).toULong())
+                if (result > 0L) {
+                    written += result.toInt()
+                } else if (result < 0L) {
+                    val code = errno
+                    if (code == EINTR) continue
+                    throw IOException("POSIX write failed (errno=$code)")
+                } else {
+                    throw IOException("POSIX write returned 0 bytes")
+                }
             }
         }
     }

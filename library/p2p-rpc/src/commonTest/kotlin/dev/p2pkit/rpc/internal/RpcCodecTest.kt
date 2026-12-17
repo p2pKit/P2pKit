@@ -60,6 +60,18 @@ class RpcCodecTest {
         )
         for (input in rejected) assertFailsWith<RpcFailure>(input) { JsonPreflight(input).validate() }
         JsonPreflight("{\"a\":[true,false,null,-1.5e+2],\"b\":\"ok\",\"c\":\"\\uD83D\\uDE00\"}").validate()
+        // Verify inline key unescaping handles all JSON escapes, surrogate pairs, and duplicate detection.
+        JsonPreflight(
+            "{\"plain\":1,\"esc\\b\\f\\n\\r\\t\\\"\\\\\\/\":2,\"\\uD83D\\uDE00\":3}"
+        ).validate()
+        val rejectedKeys = listOf(
+            "{\"a\\nb\":1,\"a\\u000Ab\":2}",
+            "{\"\\uD800\":1}",
+            "{\"\\uDC00\":1}",
+            "{\"${"k".repeat(257)}\":1}",
+            "{\"a\\x\":1}",
+        )
+        for (input in rejectedKeys) assertFailsWith<RpcFailure>(input) { JsonPreflight(input).validate() }
     }
 
     @Test

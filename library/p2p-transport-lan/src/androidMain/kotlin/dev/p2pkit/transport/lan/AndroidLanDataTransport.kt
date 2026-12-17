@@ -487,12 +487,15 @@ internal class AndroidLanDataTransport(
                 capacity = LanConstants.MAX_BUFFERED_INBOUND_CONNECTIONS,
                 onUndeliveredElement = PendingInboundConnection::discard
             )
-            val accepterJob: Job = launch(io.accept) {
+            val channel = sock.channel
+            val accepterJob: Job = launch(if (channel != null) SocketIoWorkers.read else io.accept) {
+                var acceptIo: SuspendingAcceptIo? = null
                 try {
+                    acceptIo = channel?.let(NioAcceptIo::open)
                     while (!closed) {
                         currentCoroutineContext().ensureActive()
                         val socket = try {
-                            sock.accept()
+                            acceptIo?.accept() ?: sock.accept()
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {
@@ -568,6 +571,7 @@ internal class AndroidLanDataTransport(
                 } finally {
                     // stop/close may end accept while a delivered consumer is still suspended.
                     // Retire queued sockets now rather than waiting for that consumer to resume.
+                    runCatching { acceptIo?.close() }
                     incoming.cancel()
                 }
             }
@@ -673,6 +677,7 @@ internal class AndroidLanDataTransport(
             if (runCatching { expected.close() }.isSuccess) {
                 retainedServerSocketCleanup -= expected
             }
+            NioAcceptIo.closeIfRegistered(expected.channel)
         }
     }
 
@@ -681,6 +686,8 @@ internal class AndroidLanDataTransport(
             retainedServerSocketCleanup += socket
             runCatching { socket.close() }.exceptionOrNull().also { failure ->
                 if (failure == null) retainedServerSocketCleanup -= socket
+            }.also {
+                NioAcceptIo.closeIfRegistered(socket.channel)
             }
         }
 

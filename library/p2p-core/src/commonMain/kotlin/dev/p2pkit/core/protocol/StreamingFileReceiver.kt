@@ -2,6 +2,7 @@ package dev.p2pkit.core.protocol
 
 import dev.p2pkit.core.P2pError
 import dev.p2pkit.core.internal.security.Sha256Hasher
+import dev.p2pkit.core.transfer.ByteArrayRawSink
 import dev.p2pkit.core.transfer.Sha256Digest
 import kotlinx.io.Buffer
 import kotlinx.io.RawSink
@@ -90,9 +91,15 @@ internal class StreamingFileReceiver(
             )
         }
         val targetSink = checkNotNull(rawSink) { "Receiver for $transferId no longer owns a sink" }
-        writeBuffer.write(frame.payload)
-        if (writeBuffer.size > 0L) {
-            targetSink.write(writeBuffer, writeBuffer.size)
+        if (targetSink is ByteArrayRawSink) {
+            if (frame.payload.isNotEmpty()) {
+                targetSink.writeBytes(frame.payload, 0, frame.payload.size)
+            }
+        } else {
+            writeBuffer.write(frame.payload)
+            if (writeBuffer.size > 0L) {
+                targetSink.write(writeBuffer, writeBuffer.size)
+            }
         }
         hasher.update(frame.payload)
         bytesWritten = newTotal

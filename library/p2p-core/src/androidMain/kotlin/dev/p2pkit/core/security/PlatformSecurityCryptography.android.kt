@@ -64,8 +64,16 @@ private class AndroidJceAcceleratedSecurityCryptography(
     private val aeadProvider: Provider,
 ) : PlatformSecurityCryptography by delegate {
 
-    override fun sha256(bytes: ByteArray): ByteArray =
-        MessageDigest.getInstance("SHA-256").digest(bytes)
+    // ThreadLocal.withInitial requires Android API 26; library minSdk is 24.
+    private val sha256ThreadLocal: ThreadLocal<MessageDigest> = object : ThreadLocal<MessageDigest>() {
+        override fun initialValue(): MessageDigest = MessageDigest.getInstance("SHA-256")
+    }
+
+    override fun sha256(bytes: ByteArray): ByteArray {
+        val digest = sha256ThreadLocal.get() ?: MessageDigest.getInstance("SHA-256")
+        digest.reset()
+        return digest.digest(bytes)
+    }
 
     override fun chacha20Poly1305Encrypt(
         key: ByteArray,
@@ -135,30 +143,56 @@ private class AndroidJceChaCha20Poly1305Cipher(
         plaintextOffset: Int,
         plaintextLength: Int,
     ): ByteArray {
+        val ciphertextLength = plaintextLength + NOISE_AEAD_TAG_SIZE_BYTES
+        val output = ByteArray(SECURE_RECORD_HEADER_SIZE_BYTES + ciphertextLength)
+        encryptIntoLengthPrefixedFrame(
+            nonce = nonce,
+            associatedData = associatedData,
+            plaintext = plaintext,
+            plaintextOffset = plaintextOffset,
+            plaintextLength = plaintextLength,
+            output = output,
+            outputOffset = 0
+        )
+        return output
+    }
+
+    override fun encryptIntoLengthPrefixedFrame(
+        nonce: ByteArray,
+        associatedData: ByteArray,
+        plaintext: ByteArray,
+        plaintextOffset: Int,
+        plaintextLength: Int,
+        output: ByteArray,
+        outputOffset: Int,
+    ): Int {
         require(nonce.size == 12) { "ChaCha20-Poly1305 nonce must be 12 bytes" }
         val activeCipher = checkNotNull(cipher) { "Noise AEAD cipher is destroyed" }
         val activeKey = checkNotNull(secretKey) { "Noise AEAD cipher is destroyed" }
         val ciphertextLength = plaintextLength + NOISE_AEAD_TAG_SIZE_BYTES
-        val output = ByteArray(SECURE_RECORD_HEADER_SIZE_BYTES + ciphertextLength)
-        output[0] = (ciphertextLength ushr 8).toByte()
-        output[1] = ciphertextLength.toByte()
+        val frameLength = SECURE_RECORD_HEADER_SIZE_BYTES + ciphertextLength
+        require(outputOffset >= 0 && outputOffset <= output.size - frameLength) {
+            "Insufficient output buffer capacity for secure record frame"
+        }
+        output[outputOffset] = (ciphertextLength ushr 8).toByte()
+        output[outputOffset + 1] = ciphertextLength.toByte()
         activeCipher.init(Cipher.ENCRYPT_MODE, activeKey, IvParameterSpec(nonce))
         if (associatedData.isNotEmpty()) activeCipher.updateAAD(associatedData)
         val written = if (plaintextLength == 0) {
-            activeCipher.doFinal(output, SECURE_RECORD_HEADER_SIZE_BYTES)
+            activeCipher.doFinal(output, outputOffset + SECURE_RECORD_HEADER_SIZE_BYTES)
         } else {
             activeCipher.doFinal(
                 plaintext,
                 plaintextOffset,
                 plaintextLength,
                 output,
-                SECURE_RECORD_HEADER_SIZE_BYTES
+                outputOffset + SECURE_RECORD_HEADER_SIZE_BYTES
             )
         }
         check(written == ciphertextLength) {
             "ChaCha20-Poly1305 wrote $written bytes, expected $ciphertextLength"
         }
-        return output
+        return frameLength
     }
 
     override fun decrypt(

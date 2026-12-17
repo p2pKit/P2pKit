@@ -361,7 +361,8 @@ internal open class SocketRawConnection(
     }
 
     private companion object {
-        const val BUFFER_SIZE = 64 * 1024
+        // Fits an entire coalesced 5-record 64 KiB FILE_DATA frame (~65.7 KiB) in one read syscall.
+        const val BUFFER_SIZE = 72 * 1024
 
         /** [write] outcome markers raced between the writer and its watchdog. */
         const val WRITE_INFLIGHT = 0

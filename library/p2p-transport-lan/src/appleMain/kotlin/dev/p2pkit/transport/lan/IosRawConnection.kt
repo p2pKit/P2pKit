@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
+@file:OptIn(ExperimentalForeignApi::class)
 
 package dev.p2pkit.transport.lan
 
@@ -7,7 +7,6 @@ import dev.p2pkit.core.transport.InboundConnectionAdmission
 import dev.p2pkit.core.transport.RawConnection
 import dev.p2pkit.transport.lan.interop.p2pkit_nw_connection_receive_default
 import dev.p2pkit.transport.lan.interop.p2pkit_nw_connection_send_default
-import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
@@ -293,7 +292,7 @@ internal class IosRawConnection private constructor(
             // dispatched; we only log the completion on error (a noisy
             // "completion OK" per packet would drown out the lines that
             // matter when something goes wrong).
-            IosLanDebug.log("conn", "write(${bytes.size}): nw_connection_send")
+            IosLanDebug.logLazy("conn") { "write(${bytes.size}): nw_connection_send" }
             // V0.6-WRITE-TIMEOUT (AUDIT-2026-06): bound the wait for the
             // send-completion handler — parity with the JVM/Android 30 s
             // write watchdog. withTimeoutOrNull consumes only this owned
@@ -394,7 +393,10 @@ internal class IosRawConnection private constructor(
                             // chunk, logged below).
                             cont.resume(out ?: ByteArray(0))
                             if (isComplete) {
-                                IosLanDebug.log("conn", "read: half-close (isComplete on non-empty chunk) — closing")
+                                IosLanDebug.log(
+                                    "conn",
+                                    "read: half-close (isComplete on non-empty chunk) — closing"
+                                )
                                 closed = true
                                 _state.value = ConnectionState.Closed
                                 cancelOnce("read half-close")
@@ -459,7 +461,7 @@ internal class IosRawConnection private constructor(
          * platform implementation detail; framing happens above the byte
          * stream, so the sizes need not match.
          */
-        private val RECEIVE_MAX_LENGTH: UInt = 64u * 1024u
+        private val RECEIVE_MAX_LENGTH: UInt = 72u * 1024u
 
         /** Bounded wait for a wedged Connecting state on write entry. */
         const val WRITE_READY_TIMEOUT_MILLIS: Long = 10_000

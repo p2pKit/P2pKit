@@ -174,11 +174,105 @@ internal class NoiseCipherState(
         }
     }
 
-    fun decryptWithAd(associatedData: ByteArray, ciphertext: ByteArray): ByteArray {
+    fun encryptIntoLengthPrefixedFrame(
+        associatedData: ByteArray,
+        plaintext: ByteArray,
+        plaintextOffset: Int = 0,
+        plaintextLength: Int = plaintext.size - plaintextOffset,
+        output: ByteArray,
+        outputOffset: Int,
+    ): Int {
         ensureNotFailed()
-        val currentKey = keyBytes ?: return ciphertext.copyOf()
+        require(plaintextOffset >= 0 && plaintextLength >= 0 && plaintextOffset <= plaintext.size - plaintextLength) {
+            "Invalid Noise plaintext slice"
+        }
+        val currentKey = checkNotNull(keyBytes) { "Secure record encryption requires a keyed Noise cipher" }
+        val expectedCiphertextLength = plaintextLength + NOISE_AEAD_TAG_SIZE_BYTES
+        SecureRecordFrame.validateCiphertextLength(expectedCiphertextLength)
+        val expectedFrameLength = SECURE_RECORD_HEADER_SIZE_BYTES + expectedCiphertextLength
+        require(outputOffset >= 0 && outputOffset <= output.size - expectedFrameLength) {
+            "Insufficient output buffer capacity for secure record frame"
+        }
         return try {
-            if (ciphertext.size < NOISE_AEAD_TAG_SIZE_BYTES) {
+            ensureNonceAvailable()
+            encodeNoiseNonce(nonce, nonceBuffer)
+            val cached = aeadCipher
+            val written = if (cached != null) {
+                cached.encryptIntoLengthPrefixedFrame(
+                    nonce = nonceBuffer,
+                    associatedData = associatedData,
+                    plaintext = plaintext,
+                    plaintextOffset = plaintextOffset,
+                    plaintextLength = plaintextLength,
+                    output = output,
+                    outputOffset = outputOffset,
+                )
+            } else {
+                val input = if (plaintextOffset == 0 && plaintextLength == plaintext.size) {
+                    plaintext
+                } else {
+                    plaintext.copyOfRange(plaintextOffset, plaintextOffset + plaintextLength)
+                }
+                try {
+                    val ciphertext = cryptography.chacha20Poly1305Encrypt(
+                        key = currentKey,
+                        nonce = nonceBuffer,
+                        associatedData = associatedData,
+                        plaintext = input,
+                    )
+                    if (ciphertext.size != expectedCiphertextLength) {
+                        ciphertext.wipe()
+                        throw NoiseProtocolException("ChaCha20-Poly1305 returned an invalid ciphertext length")
+                    }
+                    writeU16BigEndian(expectedCiphertextLength, output, outputOffset)
+                    ciphertext.copyInto(output, destinationOffset = outputOffset + SECURE_RECORD_HEADER_SIZE_BYTES)
+                    expectedFrameLength
+                } finally {
+                    if (input !== plaintext) input.wipe()
+                }
+            }
+            if (written != expectedFrameLength) {
+                output.fill(0, outputOffset, outputOffset + expectedFrameLength)
+                throw NoiseProtocolException("ChaCha20-Poly1305 returned an invalid framed ciphertext length")
+            }
+            nonce += 1u
+            written
+        } catch (cause: NoiseProtocolException) {
+            failClosed()
+            throw cause
+        } catch (cause: CancellationException) {
+            failClosed()
+            throw cause
+        } catch (cause: Exception) {
+            failClosed()
+            throw NoiseProtocolException("Noise encryption failed", cause)
+        } catch (cause: Throwable) {
+            failClosed()
+            throw cause
+        } finally {
+            nonceBuffer.wipe()
+        }
+    }
+
+    fun decryptWithAd(
+        associatedData: ByteArray,
+        ciphertext: ByteArray,
+        ciphertextOffset: Int = 0,
+        ciphertextLength: Int = ciphertext.size - ciphertextOffset,
+    ): ByteArray {
+        ensureNotFailed()
+        require(
+            ciphertextOffset >= 0 && ciphertextLength >= 0 &&
+                ciphertextOffset <= ciphertext.size - ciphertextLength
+        ) {
+            "Invalid Noise ciphertext slice"
+        }
+        val currentKey = keyBytes ?: return ciphertext.copyOfRange(
+            ciphertextOffset,
+            ciphertextOffset + ciphertextLength
+        )
+        return try {
+            if (ciphertextLength < NOISE_AEAD_TAG_SIZE_BYTES) {
                 throw NoiseAuthenticationException("Noise ciphertext is shorter than its authentication tag")
             }
             ensureNonceAvailable()
@@ -189,16 +283,23 @@ internal class NoiseCipherState(
                     nonce = nonceBuffer,
                     associatedData = associatedData,
                     ciphertext = ciphertext,
+                    ciphertextOffset = ciphertextOffset,
+                    ciphertextLength = ciphertextLength,
                 )
             } else {
+                val input = if (ciphertextOffset == 0 && ciphertextLength == ciphertext.size) {
+                    ciphertext
+                } else {
+                    ciphertext.copyOfRange(ciphertextOffset, ciphertextOffset + ciphertextLength)
+                }
                 cryptography.chacha20Poly1305Decrypt(
                     key = currentKey,
                     nonce = nonceBuffer,
                     associatedData = associatedData,
-                    ciphertext = ciphertext,
+                    ciphertext = input,
                 )
             }
-            if (plaintext.size != ciphertext.size - NOISE_AEAD_TAG_SIZE_BYTES) {
+            if (plaintext.size != ciphertextLength - NOISE_AEAD_TAG_SIZE_BYTES) {
                 plaintext.wipe()
                 throw NoiseAuthenticationException("ChaCha20-Poly1305 returned an invalid plaintext length")
             }

@@ -73,10 +73,25 @@ class SecureV2TransportTest {
             assertContentEquals(plaintext.copyOfRange(16_384, 32_768), records[1])
             assertContentEquals(plaintext.copyOfRange(32_768, plaintext.size), records[2])
 
-            // Three handshake writes plus three records; transport records are
-            // length-prefixed ciphertext and never equal their plaintext.
-            assertEquals(6, pair.a.writtenChunks.size)
-            assertEquals(false, pair.a.writtenChunks.takeLast(3).any { it.contentEquals(plaintext) })
+            // Three handshake writes plus one coalesced write carrying all three
+            // length-prefixed encrypted records; wire ciphertext never equals plaintext.
+            assertEquals(4, pair.a.writtenChunks.size)
+            val transportWire = pair.a.writtenChunks.drop(3).fold(ByteArray(0)) { acc, bytes -> acc + bytes }
+            val wireDecoder = SecureRecordDecoder()
+            val wireRecords = wireDecoder.feed(transportWire)
+            wireDecoder.finish()
+            assertEquals(
+                listOf(
+                    16_384 + NOISE_AEAD_TAG_SIZE_BYTES,
+                    16_384 + NOISE_AEAD_TAG_SIZE_BYTES,
+                    37 + NOISE_AEAD_TAG_SIZE_BYTES,
+                ),
+                wireRecords.map(ByteArray::size),
+            )
+            assertEquals(false, pair.a.writtenChunks.drop(3).any { it.contentEquals(plaintext) })
+            assertEquals(false, wireRecords[0].contentEquals(plaintext.copyOfRange(0, 16_384)))
+            assertEquals(false, wireRecords[1].contentEquals(plaintext.copyOfRange(16_384, 32_768)))
+            assertEquals(false, wireRecords[2].contentEquals(plaintext.copyOfRange(32_768, plaintext.size)))
         } finally {
             initiator.clearMetadata()
             responder.clearMetadata()

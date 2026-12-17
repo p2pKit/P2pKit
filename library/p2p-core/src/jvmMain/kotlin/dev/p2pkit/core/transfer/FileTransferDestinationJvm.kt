@@ -12,8 +12,8 @@ import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
+import kotlinx.io.Buffer
 import kotlinx.io.RawSink
-import kotlinx.io.asSink
 
 /**
  * Create a temporary-file, file-fsync, atomic-rename destination for [target].
@@ -126,7 +126,7 @@ internal class JvmDurableFileDestination(
             temp = staging
             val opened = openStream(staging)
             stream = opened
-            opened.asSink().also {
+            BufferedFileOutputRawSink(opened).also {
                 sink = it
                 state = DestinationState.OPEN
             }
@@ -184,6 +184,7 @@ internal class JvmDurableFileDestination(
             val openedSink = sink
             if (openedSink != null || stream != null) {
                 try {
+                    (openedSink as? BufferedFileOutputRawSink)?.discardBuffer()
                     if (openedSink != null) closeSink(openedSink) else stream?.close()
                     sink = null
                     stream = null
@@ -284,6 +285,94 @@ internal fun tempPrefix(targetName: String): String {
 }
 
 private data class AbortFailure(val resource: String, val cause: Throwable)
+
+private const val JVM_SINK_BUFFER_BYTES: Int = 256 * 1024
+
+/**
+ * 256 KiB buffered [FileOutputStream] sink with [ByteArrayRawSink] fast path.
+ * Cuts `write()` syscalls by 32x compared to `kotlinx.io`'s 8 KiB `OutputStream.asSink()`
+ * while preserving exact flush-before-fsync durability in [JvmDurableFileDestination.commit].
+ */
+private class BufferedFileOutputRawSink(
+    private val stream: FileOutputStream,
+    bufferSize: Int = JVM_SINK_BUFFER_BYTES,
+) : ByteArrayRawSink {
+    private val buffer = ByteArray(bufferSize)
+    private var buffered = 0
+    private var closed = false
+
+    override fun writeBytes(bytes: ByteArray, offset: Int, length: Int) {
+        check(!closed) { "Sink is closed" }
+        require(offset >= 0 && length >= 0 && offset <= bytes.size - length) {
+            "Invalid source range"
+        }
+        if (length == 0) return
+        if (length >= buffer.size) {
+            flushBuffer()
+            stream.write(bytes, offset, length)
+            return
+        }
+        if (length > buffer.size - buffered) {
+            flushBuffer()
+        }
+        bytes.copyInto(buffer, destinationOffset = buffered, startIndex = offset, endIndex = offset + length)
+        buffered += length
+    }
+
+    override fun write(source: Buffer, byteCount: Long) {
+        check(!closed) { "Sink is closed" }
+        require(byteCount >= 0L) { "byteCount ($byteCount) < 0" }
+        var remaining = byteCount
+        while (remaining > 0L) {
+            val space = buffer.size - buffered
+            if (space == 0) {
+                flushBuffer()
+                continue
+            }
+            val toRead = minOf(remaining, space.toLong()).toInt()
+            val read = source.readAtMostTo(buffer, buffered, buffered + toRead)
+            if (read <= 0) throw IOException("Unexpected EOF while draining source buffer")
+            buffered += read
+            remaining -= read.toLong()
+        }
+    }
+
+    override fun flush() {
+        check(!closed) { "Sink is closed" }
+        flushBuffer()
+        stream.flush()
+    }
+
+    fun discardBuffer() {
+        buffered = 0
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        var primary: Throwable? = null
+        try {
+            flushBuffer()
+        } catch (failure: Throwable) {
+            primary = failure
+        }
+        try {
+            stream.close()
+        } catch (closeFailure: Throwable) {
+            if (primary == null) primary = closeFailure
+            else if (closeFailure !== primary) primary.addSuppressed(closeFailure)
+        }
+        primary?.let { throw it }
+    }
+
+    private fun flushBuffer() {
+        if (buffered > 0) {
+            val count = buffered
+            buffered = 0
+            stream.write(buffer, 0, count)
+        }
+    }
+}
 
 private fun abortFailure(failures: List<AbortFailure>): IOException {
     val effective = failures.ifEmpty {

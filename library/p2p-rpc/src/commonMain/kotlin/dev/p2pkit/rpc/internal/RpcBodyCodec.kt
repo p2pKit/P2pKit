@@ -12,7 +12,6 @@ import kotlinx.io.buffered
 import kotlinx.io.readByteArray
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.io.encodeToSink
 
@@ -121,10 +120,8 @@ internal class JsonPreflight(private val text: String) {
                 if (take('}')) return
                 while (true) {
                     whitespace()
-                    val start = at
-                    string()
-                    if (at - start > 1_024 || keys.size >= 128) invalid()
-                    val key = RpcBodyCodec.json.decodeFromString(String.serializer(), text.substring(start, at))
+                    if (keys.size >= 128) invalid()
+                    val key = readObjectKey()
                     if (key.length > 256 || !keys.add(key)) invalid()
                     whitespace()
                     if (!take(':')) invalid()
@@ -152,6 +149,54 @@ internal class JsonPreflight(private val text: String) {
             '-', in '0'..'9' -> number()
             else -> invalid()
         }
+    }
+
+    private fun readObjectKey(): String {
+        val start = at
+        if (!take('"')) invalid()
+        var pendingHighSurrogate = false
+        var decoded: StringBuilder? = null
+        while (at < text.length) {
+            val char = text[at++]
+            if (char == '"') {
+                if (pendingHighSurrogate || at - start > 1_024) invalid()
+                return decoded?.toString() ?: text.substring(start + 1, at - 1)
+            }
+            if (char < ' ') invalid()
+            val codeUnit: Char = if (char == '\\') {
+                if (at >= text.length) invalid()
+                if (decoded == null) {
+                    decoded = StringBuilder(minOf(text.length - start, 256))
+                    decoded.append(text, start + 1, at - 1)
+                }
+                val unescaped = when (text[at++]) {
+                    '"' -> '"'
+                    '\\' -> '\\'
+                    '/' -> '/'
+                    'b' -> '\b'
+                    'f' -> '\u000C'
+                    'n' -> '\n'
+                    'r' -> '\r'
+                    't' -> '\t'
+                    'u' -> readHexCodeUnit()
+                    else -> invalid()
+                }
+                decoded.append(unescaped)
+                unescaped
+            } else {
+                decoded?.append(char)
+                char
+            }
+            if (pendingHighSurrogate) {
+                if (!codeUnit.isLowSurrogate()) invalid()
+                pendingHighSurrogate = false
+            } else if (codeUnit.isHighSurrogate()) {
+                pendingHighSurrogate = true
+            } else if (codeUnit.isLowSurrogate()) {
+                invalid()
+            }
+        }
+        invalid()
     }
 
     private fun string() {
@@ -224,7 +269,15 @@ internal class JsonPreflight(private val text: String) {
         if (!text.startsWith(value, at)) invalid()
         at += value.length
     }
-    private fun whitespace() { while (peek() in " \t\r\n") at++ }
+    private fun whitespace() {
+        val len = text.length
+        while (at < len) {
+            when (text[at]) {
+                ' ', '\t', '\r', '\n' -> at++
+                else -> return
+            }
+        }
+    }
     private fun peek(): Char = text.getOrNull(at) ?: '\u0000'
     private fun take(char: Char): Boolean = (peek() == char).also { if (it) at++ }
     private fun invalid(): Nothing = throw RpcFailure(RpcFailureKind.InvalidPayload, RpcFailurePhase.Decoding)
