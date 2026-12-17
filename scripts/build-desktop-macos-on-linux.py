@@ -292,11 +292,11 @@ def main() -> int:
 
     for cur_root, _cur_dirs, cur_files in os.walk(stage_app):
         cur_p = Path(cur_root)
-        os.chmod(cur_p, cur_p.stat().st_mode | 0o200)
+        os.chmod(cur_p, (cur_p.stat().st_mode & 0o777) | 0o200)
         for fn in cur_files:
             fp = cur_p / fn
             if not fp.is_symlink():
-                os.chmod(fp, fp.stat().st_mode | 0o200)
+                os.chmod(fp, (fp.stat().st_mode & 0o777) | 0o200)
 
     (contents / "PkgInfo").write_bytes(b"APPL????")
     plist = {

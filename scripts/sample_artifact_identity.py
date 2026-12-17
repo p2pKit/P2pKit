@@ -533,58 +533,107 @@ def inspect_native(path, system, version, source, zip_input):
                 reader, payload = "dpkg-deb control + data-only tar", directory
             return {"reader": reader, "fields": fields, "embeddedIdentity": jar_identity(payload, version, source, zip_input)}
     need(system == "macos", "Unsupported installer platform")
-    if os.name == "posix" and Path("/usr/bin/hdiutil").exists():
-        # Never recursively delete a possibly still-mounted volume. A failed attach
-        # or detach leaves this new owned directory for runner-level reconciliation.
-        directory = Path(tempfile.mkdtemp(prefix="p2pkit-dmg-readback-")).resolve(strict=True)
-        mount = directory / "mounted"
-        mount.mkdir()
-        try:
-            raw = run(["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", str(mount),
-                       "-plist", str(path)])
-            data = plistlib.loads(raw)
-            need([x["mount-point"] for x in data.get("system-entities", []) if "mount-point" in x] == [str(mount)],
-                 "DMG mounted outside the owned read-only location")
-            app = mount / "P2pKit Sample.app"
-            for entry in (app, app / "Contents", app / "Contents/app"):
-                need(entry.resolve(strict=True) == entry and entry.is_dir(), "Linked/missing DMG application ancestry")
-            plist = app / "Contents/Info.plist"
-            need(plist.is_file() and not plist.is_symlink() and plist.stat().st_size <= LIMIT, "Invalid DMG Info.plist")
-            values = plistlib.loads(plist.read_bytes())
+    if os.name == "posix" and not Path("/usr/bin/hdiutil").exists() and path.is_file():
+        # Userspace read-only UDIF HFS+ DMG inspection on Linux: decompress the UDIF
+        # blkx mish partition directly in Python, then read Info.plist and the main JAR
+        # via darwinkit's hfsplus tool (zero kernel mount, zero installer execution).
+        import shutil
+        import zlib
+        hfsplus_tool = shutil.which("hfsplus")
+        need(hfsplus_tool, "hfsplus tool is required for Linux DMG readback")
+        dmg_bytes = path.read_bytes()
+        need(len(dmg_bytes) >= 512 and dmg_bytes[-512:-508] == b"koly", "Missing UDIF koly trailer")
+        koly = dmg_bytes[-512:]
+        xml_off, xml_len = struct.unpack_from(">QQ", koly, 216)
+        need(0 < xml_len <= LIMIT and xml_off + xml_len <= len(dmg_bytes) - 512, "Invalid UDIF XML extent")
+        blkx = plistlib.loads(dmg_bytes[xml_off:xml_off + xml_len]).get("resource-fork", {}).get("blkx", [])
+        need(blkx, "UDIF XML plist missing resource-fork.blkx entries")
+        raw_hfs = None
+        for entry in blkx:
+            mish = entry.get("Data", b"")
+            if len(mish) < 204 or mish[:4] != b"mish":
+                continue
+            _, _, _s_start, sector_count, data_offset = struct.unpack_from(">IIQQQ", mish, 0)
+            num_blocks = struct.unpack_from(">I", mish, 200)[0]
+            out_len = sector_count * 512
+            need(0 < out_len <= STREAM_LIMIT, "UDIF partition exceeds bound")
+            out = bytearray(out_len)
+            for idx in range(num_blocks):
+                off = 204 + idx * 40
+                if off + 40 > len(mish):
+                    break
+                etype, _, s_num, s_cnt, c_off, c_len = struct.unpack_from(">IIQQQQ", mish, off)
+                if etype == 0xFFFFFFFF:
+                    break
+                dst_off, dst_len = s_num * 512, s_cnt * 512
+                if etype in (0x00000000, 0x00000002, 0x7FFFFFFE):
+                    continue
+                if etype == 0x00000001:
+                    chunk = dmg_bytes[data_offset + c_off:data_offset + c_off + c_len]
+                    out[dst_off:dst_off + min(len(chunk), dst_len)] = chunk[:dst_len]
+                elif etype == 0x80000005:
+                    chunk = zlib.decompress(dmg_bytes[data_offset + c_off:data_offset + c_off + c_len])
+                    out[dst_off:dst_off + min(len(chunk), dst_len)] = chunk[:dst_len]
+                else:
+                    need(False, f"Unsupported UDIF chunk type 0x{etype:08x}")
+            if len(out) >= 1536 and out[1024:1026] in (b"H+", b"HX"):
+                raw_hfs = bytes(out)
+                break
+            for probe in range(0, min(len(out) - 1536, 4 * 1024 * 1024), 512):
+                if out[probe + 1024:probe + 1026] in (b"H+", b"HX"):
+                    blk_sz = struct.unpack_from(">I", out, probe + 1024 + 40)[0]
+                    if blk_sz in (512, 1024, 2048, 4096, 8192, 16384, 32768, 65536):
+                        raw_hfs = bytes(out[probe:])
+                        break
+            if raw_hfs is not None:
+                break
+        need(raw_hfs is not None, "No HFS+ volume found inside UDIF DMG")
+        with tempfile.TemporaryDirectory(prefix="p2pkit-dmg-linux-readback-") as temporary:
+            directory = Path(temporary).resolve(strict=True)
+            hfs_img = directory / "volume.hfs"
+            hfs_img.write_bytes(raw_hfs)
+            plist_dst = directory / "Info.plist"
+            run([hfsplus_tool, str(hfs_img), "extract", "/P2pKit Sample.app/Contents/Info.plist", str(plist_dst)], timeout=45)
+            need(plist_dst.is_file() and plist_dst.stat().st_size <= LIMIT, "Invalid DMG Info.plist")
+            values = plistlib.loads(plist_dst.read_bytes())
             fields = {key: values.get(key) for key in ("CFBundleShortVersionString", "CFBundleVersion")}
-            identity = jar_identity(app / "Contents/app", version, source, zip_input)
-            return {"reader": "hdiutil read-only / Info.plist", "fields": native_fields(system, fields, version),
+            listing = run([hfsplus_tool, str(hfs_img), "ls", "/P2pKit Sample.app/Contents/app"], timeout=45).decode("utf-8", errors="replace")
+            jar_matches = [token for line in listing.splitlines() for token in line.split()
+                           if token.startswith("p2p-sample-desktop-ui-") and token.endswith(".jar")]
+            need(len(jar_matches) == 1, "Missing or ambiguous DMG application JAR")
+            jar_dir = directory / "app"
+            jar_dir.mkdir()
+            jar_dst = jar_dir / jar_matches[0]
+            run([hfsplus_tool, str(hfs_img), "extract", f"/P2pKit Sample.app/Contents/app/{jar_matches[0]}", str(jar_dst)], timeout=45)
+            identity = jar_identity(jar_dir, version, source, zip_input)
+            return {"reader": "darwinkit udif+hfsplus read-only / Info.plist", "fields": native_fields(system, fields, version),
                     "embeddedIdentity": identity}
-        finally:
-            # Attempt even when attach failed: hdiutil can have mounted before its
-            # response/timing failed. Nonzero detach is a failure, never an excuse
-            # to traverse/delete the uncertain mount. Python retains primary cause.
-            run(["/usr/bin/hdiutil", "detach", str(mount)], timeout=30)
-            need(not os.path.ismount(mount), "DMG volume retirement unconfirmed")
-            mount.rmdir()
-            directory.rmdir()
-    # Userspace read-only UDIF HFS+ DMG inspection on Linux via darwinkit macos-pkg-tools (dmg + hfsplus).
-    import shutil
-    dmg_tool = shutil.which("dmg")
-    hfsplus_tool = shutil.which("hfsplus")
-    need(dmg_tool and hfsplus_tool, "dmg and hfsplus tools are required for Linux DMG readback")
-    with tempfile.TemporaryDirectory(prefix="p2pkit-dmg-linux-readback-") as temporary:
-        directory = Path(temporary).resolve(strict=True)
-        hfs_img = directory / "volume.hfs"
-        run([dmg_tool, "extract", str(path), str(hfs_img)], timeout=90)
-        plist_dst = directory / "Info.plist"
-        run([hfsplus_tool, str(hfs_img), "extract", "/P2pKit Sample.app/Contents/Info.plist", str(plist_dst)], timeout=45)
-        need(plist_dst.is_file() and plist_dst.stat().st_size <= LIMIT, "Invalid DMG Info.plist")
-        values = plistlib.loads(plist_dst.read_bytes())
+    # Never recursively delete a possibly still-mounted volume. A failed attach
+    # or detach leaves this new owned directory for runner-level reconciliation.
+    directory = Path(tempfile.mkdtemp(prefix="p2pkit-dmg-readback-")).resolve(strict=True)
+    mount = directory / "mounted"
+    mount.mkdir()
+    try:
+        raw = run(["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", str(mount),
+                   "-plist", str(path)])
+        data = plistlib.loads(raw)
+        need([x["mount-point"] for x in data.get("system-entities", []) if "mount-point" in x] == [str(mount)],
+             "DMG mounted outside the owned read-only location")
+        app = mount / "P2pKit Sample.app"
+        for entry in (app, app / "Contents", app / "Contents/app"):
+            need(entry.resolve(strict=True) == entry and entry.is_dir(), "Linked/missing DMG application ancestry")
+        plist = app / "Contents/Info.plist"
+        need(plist.is_file() and not plist.is_symlink() and plist.stat().st_size <= LIMIT, "Invalid DMG Info.plist")
+        values = plistlib.loads(plist.read_bytes())
         fields = {key: values.get(key) for key in ("CFBundleShortVersionString", "CFBundleVersion")}
-        listing = run([hfsplus_tool, str(hfs_img), "ls", "/P2pKit Sample.app/Contents/app"], timeout=45).decode("utf-8", errors="replace")
-        jar_matches = [token for line in listing.splitlines() for token in line.split()
-                       if token.startswith("p2p-sample-desktop-ui-") and token.endswith(".jar")]
-        need(len(jar_matches) == 1, "Missing or ambiguous DMG application JAR")
-        jar_dir = directory / "app"
-        jar_dir.mkdir()
-        jar_dst = jar_dir / jar_matches[0]
-        run([hfsplus_tool, str(hfs_img), "extract", f"/P2pKit Sample.app/Contents/app/{jar_matches[0]}", str(jar_dst)], timeout=45)
-        identity = jar_identity(jar_dir, version, source, zip_input)
-        return {"reader": "darwinkit dmg+hfsplus read-only / Info.plist", "fields": native_fields(system, fields, version),
+        identity = jar_identity(app / "Contents/app", version, source, zip_input)
+        return {"reader": "hdiutil read-only / Info.plist", "fields": native_fields(system, fields, version),
                 "embeddedIdentity": identity}
+    finally:
+        # Attempt even when attach failed: hdiutil can have mounted before its
+        # response/timing failed. Nonzero detach is a failure, never an excuse
+        # to traverse/delete the uncertain mount. Python retains primary cause.
+        run(["/usr/bin/hdiutil", "detach", str(mount)], timeout=30)
+        need(not os.path.ismount(mount), "DMG volume retirement unconfirmed")
+        mount.rmdir()
+        directory.rmdir()

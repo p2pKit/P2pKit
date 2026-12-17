@@ -59,12 +59,15 @@ def check_policy(inputs)
         "Install DarwinKit v1.1.5 toolchain on ubuntu-24.04",
         "Prepare DarwinKit LLVM 20, private Apple SDK, and Kotlin overlay on ubuntu-24.04",
     ]
+    central_mirror = "Configure Maven Central read-through mirror for Linux Gradle lanes"
     darwinkit_sim = "Extract applesim and boot x86sim iOS Simulator on ubuntu-24.04"
     darwinkit_cleanup = "Stop x86sim, scrub temporary Apple SDK inputs, and restore sysctl"
-    expected_names = [CHECKOUT, HOME, DAEMON, LAUNCHER, CACHE, SETUP, *darwinkit_common, darwinkit_sim, EXECUTE,
+    expected_names = [CHECKOUT, HOME, DAEMON, LAUNCHER, CACHE, SETUP, central_mirror, *darwinkit_common, darwinkit_sim, EXECUTE,
         "Retain genuine component evidence, including failures", "Retain exact inspected Android package",
         "Retain exact inspected desktop package", darwinkit_cleanup]
     raise "preparation/execution order changed or extra steps added" unless steps.map { |s| s["name"] } == expected_names
+    raise "Maven Central mirror step must stay scoped to Linux Gradle lanes" unless
+        one_step(job, central_mirror)["if"] == "${{ runner.os == 'Linux' && inputs.component != 'source' && inputs.component != 'security' }}"
     darwinkit_common.each do |name|
         raise "DarwinKit setup step must stay strictly scoped to Linux Apple components" unless
             one_step(job, name)["if"] == DARWINKIT_COMPONENTS_IF
