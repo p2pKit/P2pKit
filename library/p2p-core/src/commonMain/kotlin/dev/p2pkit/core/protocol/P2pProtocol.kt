@@ -46,37 +46,6 @@ internal interface P2pProtocol {
     }
     suspend fun sendFileReject(connection: RawConnection, transferId: MessageId, reason: String?)
     suspend fun sendFileDataFrame(connection: RawConnection, frame: Frame)
-
-    /**
-     * Fast-path `FILE_DATA` send where [framedBuffer] already contains [payloadLength] payload
-     * bytes starting at [ProtocolConstants.HEADER_SIZE]. Default falls back to [sendFileDataFrame]
-     * so custom/test [P2pProtocol] implementations preserve identical behavior.
-     */
-    suspend fun sendEncodedFileDataFrame(
-        connection: RawConnection,
-        transferId: MessageId,
-        chunkIndex: Int,
-        totalChunks: Int,
-        isLast: Boolean,
-        framedBuffer: ByteArray,
-        payloadLength: Int,
-    ) {
-        val payload = framedBuffer.copyOfRange(
-            ProtocolConstants.HEADER_SIZE,
-            ProtocolConstants.HEADER_SIZE + payloadLength,
-        )
-        sendFileDataFrame(
-            connection,
-            Frame(
-                type = PacketType.FILE_DATA,
-                flags = if (isLast) FrameFlags.LAST_CHUNK.toByte() else 0,
-                messageId = transferId,
-                chunkIndex = chunkIndex,
-                totalChunks = totalChunks,
-                payload = payload,
-            )
-        )
-    }
     suspend fun sendFileDone(connection: RawConnection, transferId: MessageId)
     suspend fun sendFileFinish(connection: RawConnection, finish: SecureFileFinish) {
         throw P2pError.ProtocolError("Secure file transfer is not implemented")

@@ -153,7 +153,7 @@ internal class DefaultP2pProtocol(
         writeFrame(connection, frame)
     }
 
-    override suspend fun sendEncodedFileDataFrame(
+    internal suspend fun sendEncodedFileDataFrame(
         connection: RawConnection,
         transferId: MessageId,
         chunkIndex: Int,

@@ -89,7 +89,10 @@ internal class NoiseSecureRawConnection(
                             val (batchPlaintext, batchLease) = if (budget == null) {
                                 desiredPlaintext to null
                             } else {
-                                val batchCost = 2L * desiredPlaintext + 256
+                                val batchCost = maxOf(
+                                    2L * desiredPlaintext + 256,
+                                    4L * SECURE_RECORD_MAX_PLAINTEXT_BYTES + 128,
+                                )
                                 val batchReservation = budget.tryReserve(batchCost)
                                 if (batchReservation != null) {
                                     desiredPlaintext to batchReservation

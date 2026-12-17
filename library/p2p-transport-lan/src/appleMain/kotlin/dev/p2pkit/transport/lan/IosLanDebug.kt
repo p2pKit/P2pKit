@@ -58,7 +58,7 @@ public object IosLanDebug {
      * without screenshotting the phone.
      */
     public fun log(tag: String, message: String) {
-        if (!retainHistory && !mirrorToConsole && _events.subscriptionCount.value == 0) return
+        if (!isEnabled()) return
         val ts = ((NSDate().timeIntervalSince1970 * 1000).toLong()) % 1_000_000
         val line = "[$ts][${sanitizeLanDiagnostic(tag)}] ${sanitizeLanDiagnostic(message)}"
         _events.tryEmit(line)
@@ -66,9 +66,12 @@ public object IosLanDebug {
         if (mirrorToConsole) println("p2pkit: $line")
     }
 
+    internal fun isEnabled(): Boolean =
+        retainHistory || mirrorToConsole || _events.subscriptionCount.value > 0
+
     /** Zero-allocation fast path for hot send/receive loops when no diagnostic observer is active. */
     internal inline fun logLazy(tag: String, message: () -> String) {
-        if (!retainHistory && !mirrorToConsole && _events.subscriptionCount.value == 0) return
+        if (!isEnabled()) return
         log(tag, message())
     }
 

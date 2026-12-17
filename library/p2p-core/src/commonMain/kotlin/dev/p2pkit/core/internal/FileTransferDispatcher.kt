@@ -7,11 +7,14 @@ import dev.p2pkit.core.P2pLogger
 import dev.p2pkit.core.Peer
 import dev.p2pkit.core.Retryability
 import dev.p2pkit.core.internal.security.Sha256Hasher
+import dev.p2pkit.core.protocol.DefaultP2pProtocol
 import dev.p2pkit.core.protocol.FileOfferPayload
 import dev.p2pkit.core.protocol.FileResultCode
 import dev.p2pkit.core.protocol.Frame
+import dev.p2pkit.core.protocol.FrameFlags
 import dev.p2pkit.core.protocol.MessageId
 import dev.p2pkit.core.protocol.P2pProtocol
+import dev.p2pkit.core.protocol.PacketType
 import dev.p2pkit.core.protocol.ProtocolConstants
 import dev.p2pkit.core.protocol.ProtocolFeatures
 import dev.p2pkit.core.protocol.ProtocolSessionState
@@ -1486,15 +1489,33 @@ internal class FileTransferDispatcher(
                 hasher?.update(framedBuffer, payloadOffset, payloadLength)
                 try {
                     withEpochWrite(entry.writeEpoch) { connection ->
-                        protocol.sendEncodedFileDataFrame(
-                            connection = connection,
-                            transferId = handle.transferId,
-                            chunkIndex = chunkIndex,
-                            totalChunks = totalChunks,
-                            isLast = isLast,
-                            framedBuffer = framedBuffer,
-                            payloadLength = payloadLength
-                        )
+                        if (protocol is DefaultP2pProtocol) {
+                            protocol.sendEncodedFileDataFrame(
+                                connection = connection,
+                                transferId = handle.transferId,
+                                chunkIndex = chunkIndex,
+                                totalChunks = totalChunks,
+                                isLast = isLast,
+                                framedBuffer = framedBuffer,
+                                payloadLength = payloadLength
+                            )
+                        } else {
+                            val payload = framedBuffer.copyOfRange(
+                                payloadOffset,
+                                payloadOffset + payloadLength,
+                            )
+                            protocol.sendFileDataFrame(
+                                connection,
+                                Frame(
+                                    type = PacketType.FILE_DATA,
+                                    flags = if (isLast) FrameFlags.LAST_CHUNK.toByte() else 0,
+                                    messageId = handle.transferId,
+                                    chunkIndex = chunkIndex,
+                                    totalChunks = totalChunks,
+                                    payload = payload,
+                                )
+                            )
+                        }
                     }
                 } catch (e: CancellationException) {
                     // A protocol callback can throw CancellationException

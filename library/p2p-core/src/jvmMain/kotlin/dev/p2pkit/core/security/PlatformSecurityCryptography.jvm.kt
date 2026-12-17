@@ -62,12 +62,12 @@ private class JceAcceleratedSecurityCryptography(
     private val aeadProvider: Provider,
 ) : PlatformSecurityCryptography by delegate {
 
-    private val sha256ThreadLocal: ThreadLocal<MessageDigest> = ThreadLocal.withInitial {
-        MessageDigest.getInstance("SHA-256")
+    private val sha256ThreadLocal: ThreadLocal<MessageDigest> = object : ThreadLocal<MessageDigest>() {
+        override fun initialValue(): MessageDigest = MessageDigest.getInstance("SHA-256")
     }
 
     override fun sha256(bytes: ByteArray): ByteArray {
-        val digest = sha256ThreadLocal.get()
+        val digest = sha256ThreadLocal.get() ?: MessageDigest.getInstance("SHA-256")
         digest.reset()
         return digest.digest(bytes)
     }

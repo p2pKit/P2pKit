@@ -2,6 +2,7 @@ package dev.p2pkit.transport.lan
 
 import java.net.Socket
 import java.nio.ByteBuffer
+import java.nio.channels.AsynchronousCloseException
 import java.nio.channels.CancelledKeyException
 import java.nio.channels.ClosedChannelException
 import java.nio.channels.SelectionKey
@@ -107,9 +108,18 @@ internal object NioAcceptIo {
         val registration = readiness.register(channel)
         val handle = object : SuspendingAcceptIo {
             override suspend fun accept(): Socket {
+                var waited = false
                 while (true) {
                     registration.checkOpen()
-                    channel.accept()?.let { return it.socket() }
+                    try {
+                        channel.accept()?.let { return it.socket() }
+                    } catch (closed: ClosedChannelException) {
+                        if (waited && closed !is AsynchronousCloseException) {
+                            throw AsynchronousCloseException()
+                        }
+                        throw closed
+                    }
+                    waited = true
                     registration.await(READABLE)
                 }
             }
