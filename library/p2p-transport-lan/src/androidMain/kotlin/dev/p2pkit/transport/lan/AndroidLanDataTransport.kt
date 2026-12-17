@@ -674,19 +674,20 @@ internal class AndroidLanDataTransport(
                 registration.tcpPort = 0
                 _tcpPort.value = null
             }
-            NioAcceptIo.closeIfRegistered(expected.channel)
             if (runCatching { expected.close() }.isSuccess) {
                 retainedServerSocketCleanup -= expected
             }
+            NioAcceptIo.closeIfRegistered(expected.channel)
         }
     }
 
     private fun closeServerSocketRetainingFailure(socket: ServerSocket): Throwable? =
         synchronized(listenerStateLock) {
             retainedServerSocketCleanup += socket
-            NioAcceptIo.closeIfRegistered(socket.channel)
             runCatching { socket.close() }.exceptionOrNull().also { failure ->
                 if (failure == null) retainedServerSocketCleanup -= socket
+            }.also {
+                NioAcceptIo.closeIfRegistered(socket.channel)
             }
         }
 

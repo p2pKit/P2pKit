@@ -120,7 +120,12 @@ internal object NioAcceptIo {
                         throw closed
                     }
                     waited = true
-                    registration.await(READABLE)
+                    try {
+                        registration.await(READABLE)
+                    } catch (ioe: IOException) {
+                        if (!channel.isOpen) throw AsynchronousCloseException()
+                        throw ioe
+                    }
                 }
             }
 

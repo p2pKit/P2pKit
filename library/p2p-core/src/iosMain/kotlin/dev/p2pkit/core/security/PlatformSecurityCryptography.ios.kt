@@ -30,7 +30,7 @@ private class IosAcceleratedSecurityCryptography(
         val output = ByteArray(SHA256_SIZE_BYTES)
         output.usePinned { outPinned ->
             if (bytes.isEmpty()) {
-                CC_SHA256(null, 0u, outPinned.addressOf(0).reinterpret<UByteVar>())
+                CC_SHA256(outPinned.addressOf(0), 0u, outPinned.addressOf(0).reinterpret<UByteVar>())
             } else {
                 bytes.usePinned { inPinned ->
                     CC_SHA256(
