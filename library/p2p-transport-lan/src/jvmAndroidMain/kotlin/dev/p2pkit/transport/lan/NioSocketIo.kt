@@ -1,5 +1,6 @@
 package dev.p2pkit.transport.lan
 
+import java.io.IOException
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.channels.AsynchronousCloseException
