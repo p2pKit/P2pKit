@@ -1666,8 +1666,6 @@ def deferred_remote_consumer_home(component, environment):
     """
     if component != "published-consumers-diagnostic":
         return False
-    if not environment.get("P2PKIT_CONSUMER_WORK_DIR") and environment.get("DARWINKIT_IOS_ALL_ACTIVE") == "1":
-        return False
     work = Path(environment.get("P2PKIT_CONSUMER_WORK_DIR", ""))
     home = Path(environment.get("GRADLE_USER_HOME", ""))
     parent = work.parent
@@ -1718,7 +1716,15 @@ def main(argv=None):
         environment["CI_EVIDENCE_TOOLS_FILE"] = str(tools_file)
         stage = "COMMAND"
         cleanup_known = False
-        options = {"create_gradle_home": False} if deferred_remote_consumer_home(args.component, environment) else {}
+        if (args.component == "published-consumers-diagnostic"
+                and not environment.get("P2PKIT_CONSUMER_WORK_DIR")
+                and environment.get("DARWINKIT_IOS_ALL_ACTIVE") == "1"):
+            work_dir = private.resolve(strict=True) / "consumer"
+            environment["P2PKIT_CONSUMER_WORK_DIR"] = str(work_dir)
+            environment["GRADLE_USER_HOME"] = str(work_dir / "gradle-home")
+            options = {"create_gradle_home": False}
+        else:
+            options = {"create_gradle_home": False} if deferred_remote_consumer_home(args.component, environment) else {}
         outcome = run_command(command, cwd=root, environment=environment, private=private / "command",
                               timeout=args.timeout_seconds, cancelled=cancelled.is_set, **options)
         cleanup_known = outcome["cleanupKnown"]

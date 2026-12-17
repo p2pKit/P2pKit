@@ -2390,8 +2390,6 @@ print('DEFERRED_HOME_DOMAIN_PASS')
         env = dict(RUNNER_TEMP=str(self.root.resolve()), HOME=str(parent / 'home'), TMPDIR=str(parent / 'tmp'),
                    P2PKIT_CONSUMER_WORK_DIR=str(parent / 'consumer'), GRADLE_USER_HOME=str(parent / 'consumer/gradle-home'))
         self.assertTrue(E.deferred_remote_consumer_home('published-consumers-diagnostic', env))
-        self.assertFalse(E.deferred_remote_consumer_home('published-consumers-diagnostic',
-                                                         {'DARWINKIT_IOS_ALL_ACTIVE': '1'}))
         self.assertFalse(E.deferred_remote_consumer_home('consumers', env))
         for changed in ({'GRADLE_USER_HOME': str(parent / 'other')}, {'HOME': str(self.root)},
                         {'TMPDIR': '/PRIVATE'}, {'P2PKIT_CONSUMER_WORK_DIR': '../PRIVATE'},
@@ -2427,6 +2425,23 @@ print('DEFERRED_HOME_DOMAIN_PASS')
         failure = json.loads((self.root / 'public/failure.json').read_text())
         self.assertEqual(failure['code'], 'CLEANUP')
         self.assertFalse(failure['outcome']['cleanupKnown'])
+
+    def test_remote_main_binds_private_consumer_home_for_linux_darwinkit(self):
+        source_root = self.root / 'source-dk'; source_root.mkdir()
+        env = dict(RUNNER_TEMP=str(self.root.resolve()), DARWINKIT_IOS_ALL_ACTIVE='1')
+        outcome = dict(code='CLEANUP', exitCode=None, timedOut=False, cleanupKnown=False, capturesClosed=False)
+        with mock.patch.dict(E.os.environ, env, clear=False), \
+             mock.patch.object(E, 'source_identity', return_value=dict(commit='a' * 40, tree='b' * 40, version='0.8.0-SNAPSHOT')), \
+             mock.patch.object(E, 'github_identity', return_value={}), \
+             mock.patch.object(E, 'run_command', return_value=outcome) as command, contextlib.redirect_stderr(io.StringIO()):
+            E.os.environ.pop('P2PKIT_CONSUMER_WORK_DIR', None)
+            code = E.main(['--component', 'published-consumers-diagnostic', '--timeout-seconds', '5',
+                '--source-root', str(source_root), '--output-dir', str(self.root / 'public-dk'), '--', 'synthetic'])
+        self.assertEqual(code, 1)
+        self.assertIs(command.call_args.kwargs['create_gradle_home'], False)
+        bound_work = Path(command.call_args.kwargs['environment']['P2PKIT_CONSUMER_WORK_DIR'])
+        self.assertEqual(bound_work.name, 'consumer')
+        self.assertEqual(command.call_args.kwargs['environment']['GRADLE_USER_HOME'], str(bound_work / 'gradle-home'))
 
     def test_unknown_native_error_retains_only_exact_allowlisted_exception_type(self):
         hostile = type('PRIVATE_CLASS_NAME', (RuntimeError,), {})
