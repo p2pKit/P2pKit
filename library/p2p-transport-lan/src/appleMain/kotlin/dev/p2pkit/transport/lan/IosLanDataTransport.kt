@@ -50,11 +50,9 @@ import platform.Foundation.NSLock
 import platform.Foundation.NSNotification
 import platform.Foundation.NSNotificationCenter
 import platform.Network.nw_connection_cancel
-import platform.Network.nw_connection_copy_endpoint
 import platform.Network.nw_connection_create
 import platform.Network.nw_connection_t
 import platform.Network.nw_endpoint_create_host
-import platform.Network.nw_endpoint_get_hostname
 import platform.Network.nw_endpoint_get_bonjour_service_name
 import platform.Network.nw_endpoint_t
 import platform.Network.nw_error_get_error_code

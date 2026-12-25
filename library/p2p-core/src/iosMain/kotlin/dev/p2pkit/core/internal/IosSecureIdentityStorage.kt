@@ -17,18 +17,17 @@ import dev.p2pkit.core.security.SHA256_SIZE_BYTES
 import dev.p2pkit.core.security.constantTimeEquals
 import dev.p2pkit.core.security.localIdentityError
 import kotlinx.coroutines.CancellationException
-import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import platform.CoreFoundation.CFDataAppendBytes
-import platform.CoreFoundation.CFDataCreate
 import platform.CoreFoundation.CFDataCreateMutable
 import platform.CoreFoundation.CFDataGetBytes
 import platform.CoreFoundation.CFDataGetLength
@@ -616,7 +615,7 @@ internal class SecurityFrameworkIdentityKeychain(
         if (len > 0L) {
             val ptr = CFDataGetMutableBytePtr(data)
             if (ptr != null) {
-                platform.posix.memset(ptr, 0, len.toULong())
+                platform.posix.memset(ptr, 0, len.convert())
             }
         }
         CFRelease(data)

@@ -9,9 +9,11 @@ import java.nio.channels.FileChannel
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.OpenOption
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileAttribute
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.SecureRandom
@@ -272,8 +274,12 @@ private fun createAndOpenStagingChannel(directory: File, targetName: String): Pa
     val parent = directory.toPath()
     val prefix = tempPrefix(targetName)
     val supportsPosix = Files.getFileStore(parent).supportsFileAttributeView(PosixFileAttributeView::class.java)
-    val options = setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
-    val attrs = if (supportsPosix) {
+    val options = setOf<OpenOption>(
+        StandardOpenOption.CREATE_NEW,
+        StandardOpenOption.WRITE,
+        LinkOption.NOFOLLOW_LINKS,
+    )
+    val attrs: Array<FileAttribute<*>> = if (supportsPosix) {
         arrayOf(PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
     } else {
         emptyArray()
