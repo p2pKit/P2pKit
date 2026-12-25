@@ -9,32 +9,22 @@ import dev.p2pkit.core.security.EncodedIdentityKeyPair
 import dev.p2pkit.core.security.IdentityKeyRecordCodec
 import dev.p2pkit.core.security.IdentityNamespace
 import dev.p2pkit.core.security.IdentityStateMarkerCodec
+import dev.p2pkit.core.transfer.UNSUPPORTED_DARWIN_ERRNOS
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.cinterop.ExperimentalForeignApi
 import platform.Foundation.NSError
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSTemporaryDirectory
-import platform.posix.EACCES
-import platform.posix.EIO
-import platform.posix.EINVAL
-import platform.posix.ENOENT
-import platform.posix.ENOSPC
-import platform.posix.ENOSYS
-import platform.posix.ENOTSUP
-import platform.posix.ENOTTY
-import platform.posix.EOPNOTSUPP
-import platform.posix.EPERM
-import platform.posix.EROFS
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 class IosSecureIdentityStorageTest {
 
@@ -332,26 +322,39 @@ class IosSecureIdentityStorageTest {
 
     @Test
     fun fileProtectionUnsupportedClassifierDistinguishesUnsupportedFromOperationalErrors() {
-        for (code in listOf(ENOTSUP, EOPNOTSUPP, ENOSYS, EINVAL, ENOTTY)) {
-            val direct = NSError(domain = "NSPOSIXErrorDomain", code = code.toLong(), userInfo = null)
+        for (code in UNSUPPORTED_DARWIN_ERRNOS) {
+            val direct = NSError.errorWithDomain(
+                domain = "NSPOSIXErrorDomain",
+                code = code.toLong(),
+                userInfo = null
+            )
             assertTrue(isFileProtectionUnsupportedError(direct))
-            val wrapped = NSError(
+            val wrapped = NSError.errorWithDomain(
                 domain = "NSCocoaErrorDomain",
                 code = 512L,
-                userInfo = mapOf("NSUnderlyingError" to direct)
+                userInfo = mapOf<Any?, Any?>("NSUnderlyingError" to direct)
             )
             assertTrue(isFileProtectionUnsupportedError(wrapped))
         }
-        val cocoaUnsupported = NSError(domain = "NSCocoaErrorDomain", code = 3328L, userInfo = null)
+        val cocoaUnsupported = NSError.errorWithDomain(
+            domain = "NSCocoaErrorDomain",
+            code = 3328L,
+            userInfo = null
+        )
         assertTrue(isFileProtectionUnsupportedError(cocoaUnsupported))
 
-        for (code in listOf(EPERM, EACCES, ENOSPC, EROFS, ENOENT, EIO)) {
-            val operational = NSError(domain = "NSPOSIXErrorDomain", code = code.toLong(), userInfo = null)
+        // Darwin XNU operational errnos: EPERM=1, ENOENT=2, EIO=5, EACCES=13, ENOSPC=28, EROFS=30.
+        for (code in listOf(1L, 2L, 5L, 13L, 28L, 30L)) {
+            val operational = NSError.errorWithDomain(
+                domain = "NSPOSIXErrorDomain",
+                code = code,
+                userInfo = null
+            )
             assertFalse(isFileProtectionUnsupportedError(operational))
-            val wrapped = NSError(
+            val wrapped = NSError.errorWithDomain(
                 domain = "NSCocoaErrorDomain",
                 code = 513L,
-                userInfo = mapOf("NSUnderlyingError" to operational)
+                userInfo = mapOf<Any?, Any?>("NSUnderlyingError" to operational)
             )
             assertFalse(isFileProtectionUnsupportedError(wrapped))
         }

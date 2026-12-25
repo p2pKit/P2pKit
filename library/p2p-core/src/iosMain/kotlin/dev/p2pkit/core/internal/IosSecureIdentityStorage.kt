@@ -16,6 +16,7 @@ import dev.p2pkit.core.security.IdentityStateMarkerCodec
 import dev.p2pkit.core.security.SHA256_SIZE_BYTES
 import dev.p2pkit.core.security.constantTimeEquals
 import dev.p2pkit.core.security.localIdentityError
+import dev.p2pkit.core.transfer.UNSUPPORTED_DARWIN_ERRNOS
 import dev.p2pkit.core.transfer.darwinFullSync
 import kotlinx.coroutines.CancellationException
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -51,16 +52,12 @@ import platform.CoreFoundation.kCFStringEncodingUTF8
 import platform.CoreFoundation.kCFTypeDictionaryKeyCallBacks
 import platform.CoreFoundation.kCFTypeDictionaryValueCallBacks
 import platform.Foundation.NSApplicationSupportDirectory
-import platform.Foundation.NSCocoaErrorDomain
 import platform.Foundation.NSData
 import platform.Foundation.NSDataWritingAtomic
 import platform.Foundation.NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication
 import platform.Foundation.NSError
-import platform.Foundation.NSFeatureUnsupportedError
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSLock
-import platform.Foundation.NSPOSIXErrorDomain
-import platform.Foundation.NSUnderlyingErrorKey
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLIsExcludedFromBackupKey
 import platform.Foundation.NSUserDomainMask
@@ -89,11 +86,6 @@ import platform.Security.kSecMatchLimit
 import platform.Security.kSecMatchLimitOne
 import platform.Security.kSecReturnData
 import platform.Security.kSecValueData
-import platform.posix.EINVAL
-import platform.posix.ENOSYS
-import platform.posix.ENOTSUP
-import platform.posix.ENOTTY
-import platform.posix.EOPNOTSUPP
 import platform.posix.O_RDONLY
 import platform.posix.close
 import platform.posix.errno
@@ -1002,27 +994,30 @@ private fun NSData.toByteArrayCopy(): ByteArray {
     }
 }
 
+private const val POSIX_ERROR_DOMAIN: String = "NSPOSIXErrorDomain"
+private const val COCOA_ERROR_DOMAIN: String = "NSCocoaErrorDomain"
+private const val UNDERLYING_ERROR_KEY: String = "NSUnderlyingError"
+private const val COCOA_FEATURE_UNSUPPORTED_ERROR: Long = 3328L
+
+private val UNSUPPORTED_FILE_PROTECTION_POSIX_CODES: Set<Long> =
+    UNSUPPORTED_DARWIN_ERRNOS.mapTo(HashSet()) { it.toLong() }
+
+private fun extractUnderlyingError(userInfo: Map<Any?, *>?): NSError? =
+    userInfo?.get(UNDERLYING_ERROR_KEY) as? NSError
+
 internal fun isFileProtectionUnsupportedError(error: NSError): Boolean {
     var current: NSError? = error
     repeat(8) {
         val candidate = current ?: return false
         when (candidate.domain) {
-            NSPOSIXErrorDomain -> if (candidate.code in UNSUPPORTED_FILE_PROTECTION_POSIX_CODES) {
+            POSIX_ERROR_DOMAIN -> if (candidate.code in UNSUPPORTED_FILE_PROTECTION_POSIX_CODES) {
                 return true
             }
-            NSCocoaErrorDomain -> if (candidate.code == NSFeatureUnsupportedError.toLong()) {
+            COCOA_ERROR_DOMAIN -> if (candidate.code == COCOA_FEATURE_UNSUPPORTED_ERROR) {
                 return true
             }
         }
-        current = candidate.userInfo[NSUnderlyingErrorKey] as? NSError
+        current = extractUnderlyingError(candidate.userInfo)
     }
     return false
 }
-
-private val UNSUPPORTED_FILE_PROTECTION_POSIX_CODES: Set<Long> = setOf(
-    ENOTSUP.toLong(),
-    EOPNOTSUPP.toLong(),
-    ENOSYS.toLong(),
-    EINVAL.toLong(),
-    ENOTTY.toLong(),
-)

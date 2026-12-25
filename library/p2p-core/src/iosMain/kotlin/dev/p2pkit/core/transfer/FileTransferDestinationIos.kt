@@ -27,12 +27,7 @@ import platform.Security.errSecSuccess
 import platform.Security.kSecRandomDefault
 import platform.posix.EEXIST
 import platform.posix.EINTR
-import platform.posix.EINVAL
 import platform.posix.ENOENT
-import platform.posix.ENOSYS
-import platform.posix.ENOTSUP
-import platform.posix.ENOTTY
-import platform.posix.EOPNOTSUPP
 import platform.posix.O_CREAT
 import platform.posix.O_EXCL
 import platform.posix.O_NOFOLLOW
@@ -244,12 +239,17 @@ private enum class IosDestinationState {
 private const val IOS_SINK_BUFFER_BYTES: Int = 256 * 1024
 private const val IOS_HEX_CHARS: String = "0123456789abcdef"
 private const val DARWIN_F_FULLFSYNC: Int = 51
-private val UNSUPPORTED_FULLFSYNC_ERRNOS: Set<Int> = setOf(
-    ENOTSUP,
-    EOPNOTSUPP,
-    EINVAL,
-    ENOTTY,
-    ENOSYS,
+private const val DARWIN_EINVAL: Int = 22
+private const val DARWIN_ENOTTY: Int = 25
+private const val DARWIN_ENOTSUP: Int = 45
+private const val DARWIN_ENOSYS: Int = 78
+private const val DARWIN_EOPNOTSUPP: Int = 102
+internal val UNSUPPORTED_DARWIN_ERRNOS: Set<Int> = setOf(
+    DARWIN_ENOTSUP,
+    DARWIN_EOPNOTSUPP,
+    DARWIN_EINVAL,
+    DARWIN_ENOTTY,
+    DARWIN_ENOSYS,
 )
 
 /**
@@ -262,7 +262,7 @@ internal fun darwinFullSync(fd: Int): Int {
         if (fcntl(fd, DARWIN_F_FULLFSYNC, 0) == 0) return 0
         val fullSyncErr = errno
         if (fullSyncErr == EINTR) continue
-        if (fullSyncErr !in UNSUPPORTED_FULLFSYNC_ERRNOS) return fullSyncErr
+        if (fullSyncErr !in UNSUPPORTED_DARWIN_ERRNOS) return fullSyncErr
         break
     }
     while (true) {
