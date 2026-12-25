@@ -8,6 +8,9 @@ import android.provider.OpenableColumns
 import dev.p2pkit.core.P2pSession
 import dev.p2pkit.core.internal.P2pSessionImpl
 import dev.p2pkit.core.internal.blockingFileReadDispatcher
+import dev.p2pkit.core.internal.security.Sha256Hasher
+import java.io.FileInputStream
+import java.io.InputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -16,7 +19,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.io.Buffer
 import kotlinx.io.RawSource
-import kotlinx.io.asSource
 
 /**
  * Send a file identified by a content [Uri] (typically from the Storage Access
@@ -71,11 +73,20 @@ public suspend fun P2pSession.sendFile(context: Context, uri: Uri): P2pFileTrans
             val reopened = cr.openAssetFileDescriptor(uri, "r")
                 ?: throw IllegalArgumentException("Cannot reopen URI for reading: $uri")
             return try {
-                val stable = resolveStableSize(uri, queriedSize, reopened.length)
-                require(stable == sizeBytes) {
-                    "Document size changed before transfer $uri: expected=$sizeBytes actual=$stable"
+                val reopenedLen = reopened.length
+                if (reopenedLen >= 0L && reopenedLen != sizeBytes) {
+                    throw PreparedSourceChangedException(
+                        "Document size changed before transfer $uri: expected=$sizeBytes actual=$reopenedLen"
+                    )
                 }
-                AssetFileRawSource(reopened, reopened.createInputStream().asSource())
+                val stream = reopened.createInputStream()
+                try {
+                    verifySeekableReopenedStream(stream, reopened, sizeBytes, sha256)
+                } catch (failure: Throwable) {
+                    runCatching { stream.close() }
+                    throw failure
+                }
+                AssetFileRawSource(reopened, stream)
             } catch (e: Throwable) {
                 runCatching { reopened.close() }
                 throw e
@@ -135,12 +146,50 @@ private fun openUriSourceBlocking(cr: ContentResolver, uri: Uri): OpenedUriSourc
         throw e
     }
     val source = try {
-        AssetFileRawSource(descriptor, descriptor.createInputStream().asSource())
+        AssetFileRawSource(descriptor, descriptor.createInputStream())
     } catch (e: Throwable) {
         runCatching { descriptor.close() }
         throw e
     }
     return OpenedUriSource(displayName, queriedSize, mimeType, resolvedSize, source)
+}
+
+private fun verifySeekableReopenedStream(
+    stream: InputStream,
+    reopened: AssetFileDescriptor,
+    expectedSizeBytes: Long,
+    expectedDigest: Sha256Digest
+) {
+    if (stream !is FileInputStream || reopened.startOffset != 0L) return
+    val channel = stream.channel
+    val canSeek = try {
+        channel.position(0L)
+        true
+    } catch (_: Exception) {
+        false
+    }
+    if (!canSeek) return
+    val hasher = Sha256Hasher()
+    val scratch = ByteArray(256 * 1024)
+    var total = 0L
+    while (true) {
+        val remaining = expectedSizeBytes - total
+        val request = if (remaining == 0L) 1 else minOf(remaining, scratch.size.toLong()).toInt()
+        val readCount = stream.read(scratch, 0, request)
+        if (readCount <= 0) break
+        if (readCount.toLong() > remaining) {
+            throw PreparedSourceChangedException("Prepared Android URI grew before transmission")
+        }
+        hasher.update(scratch, 0, readCount)
+        total += readCount.toLong()
+    }
+    if (total != expectedSizeBytes) {
+        throw PreparedSourceChangedException("Prepared Android URI shrank before transmission")
+    }
+    if (hasher.finish() != expectedDigest) {
+        throw PreparedSourceChangedException("Prepared Android URI content changed before transmission")
+    }
+    channel.position(0L)
 }
 
 internal fun resolveStableSize(uri: Uri, queriedSize: Long?, descriptorSize: Long): Long {
@@ -159,16 +208,34 @@ internal fun resolveStableSize(uri: Uri, queriedSize: Long?, descriptorSize: Lon
     )
 }
 
-private class AssetFileRawSource(
+internal class AssetFileRawSource(
     private val descriptor: AssetFileDescriptor,
-    private val delegate: RawSource
-) : RawSource {
-    override fun readAtMostTo(sink: Buffer, byteCount: Long): Long =
-        delegate.readAtMostTo(sink, byteCount)
+    private val inputStream: InputStream
+) : ByteArrayRawSource {
+    private var scratch: ByteArray? = null
+
+    override fun readInto(destination: ByteArray, offset: Int, maxBytes: Int): Int {
+        require(maxBytes >= 0 && offset >= 0 && offset <= destination.size - maxBytes) {
+            "Invalid destination range"
+        }
+        if (maxBytes == 0) return 0
+        return inputStream.read(destination, offset, maxBytes)
+    }
+
+    override fun readAtMostTo(sink: Buffer, byteCount: Long): Long {
+        require(byteCount >= 0L) { "byteCount ($byteCount) < 0" }
+        if (byteCount == 0L) return 0L
+        val buf = scratch ?: ByteArray(64 * 1024).also { scratch = it }
+        val toRead = minOf(byteCount, buf.size.toLong()).toInt()
+        val readCount = inputStream.read(buf, 0, toRead)
+        if (readCount <= 0) return -1L
+        sink.write(buf, 0, readCount)
+        return readCount.toLong()
+    }
 
     override fun close() {
         try {
-            delegate.close()
+            inputStream.close()
         } finally {
             descriptor.close()
         }

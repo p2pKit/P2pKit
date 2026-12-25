@@ -1,5 +1,7 @@
 package dev.p2pkit.core.transfer
 
+import dev.p2pkit.core.security.constantTimeEquals
+
 /**
  * A SHA-256 digest used by the authenticated file-transfer protocol.
  *
@@ -20,7 +22,7 @@ public class Sha256Digest(bytes: ByteArray) {
     public val bytes: ByteArray get() = value.copyOf()
 
     override fun equals(other: Any?): Boolean =
-        this === other || other is Sha256Digest && value.contentEquals(other.value)
+        this === other || other is Sha256Digest && constantTimeEquals(value, other.value)
 
     override fun hashCode(): Int = value.contentHashCode()
 
@@ -40,10 +42,11 @@ public class Sha256Digest(bytes: ByteArray) {
 
     internal fun contentEqualsSlice(other: ByteArray, offset: Int): Boolean {
         if (offset < 0 || offset > other.size - SIZE_BYTES) return false
+        var diff = 0
         for (i in 0 until SIZE_BYTES) {
-            if (value[i] != other[offset + i]) return false
+            diff = diff or (value[i].toInt() xor other[offset + i].toInt())
         }
-        return true
+        return diff == 0
     }
 
     public companion object {

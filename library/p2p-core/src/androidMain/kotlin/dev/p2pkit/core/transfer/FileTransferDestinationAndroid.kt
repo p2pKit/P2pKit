@@ -78,13 +78,21 @@ internal class AndroidDurableFileDestination(
     private val minimumFreeSpaceBytes: Long = DEFAULT_DURABLE_DESTINATION_MINIMUM_FREE_SPACE_BYTES,
     private val openStream: (File) -> FileOutputStream = DEFAULT_ANDROID_OPEN_STREAM,
     private val chmod: (String, Int) -> Unit = DEFAULT_ANDROID_CHMOD,
-    private val rename: (String, String) -> Unit = Os::rename,
-    private val openDirectory: (String) -> FileDescriptor = { Os.open(it, OsConstants.O_RDONLY, 0) },
-    private val fsyncDirectory: (FileDescriptor) -> Unit = Os::fsync,
-    private val closeDirectory: (FileDescriptor) -> Unit = Os::close,
+    private val rename: (String, String) -> Unit = { oldPath, newPath ->
+        rethrowErrnoAsIo { Os.rename(oldPath, newPath) }
+    },
+    private val openDirectory: (String) -> FileDescriptor = { path ->
+        rethrowErrnoAsIo { Os.open(path, OsConstants.O_RDONLY, 0) }
+    },
+    private val fsyncDirectory: (FileDescriptor) -> Unit = { fd ->
+        rethrowErrnoAsIo { Os.fsync(fd) }
+    },
+    private val closeDirectory: (FileDescriptor) -> Unit = { fd ->
+        rethrowErrnoAsIo { Os.close(fd) }
+    },
     stagingDirectory: File? = null,
     private val sameFileSystem: (File, File) -> Boolean = { first, second ->
-        Os.stat(first.absolutePath).st_dev == Os.stat(second.absolutePath).st_dev
+        rethrowErrnoAsIo { Os.stat(first.absolutePath).st_dev == Os.stat(second.absolutePath).st_dev }
     },
     private val isUnlinkedDirectory: (File) -> Boolean = ::isAndroidUnlinkedDirectory,
     private val createStagingAtomically: ((File, String) -> Pair<File, FileOutputStream>)? = null
@@ -281,11 +289,19 @@ private const val STAGING_FILE_MODE: Int = 0x180 // 0600: owner read/write only.
 private const val MAX_STAGING_OPEN_ATTEMPTS: Int = 16
 private val ANDROID_STAGING_RANDOM: SecureRandom = SecureRandom()
 private val DEFAULT_ANDROID_OPEN_STREAM: (File) -> FileOutputStream = { FileOutputStream(it, false) }
-private val DEFAULT_ANDROID_CHMOD: (String, Int) -> Unit = Os::chmod
+private val DEFAULT_ANDROID_CHMOD: (String, Int) -> Unit = { path, mode ->
+    rethrowErrnoAsIo { Os.chmod(path, mode) }
+}
 
-private fun isAndroidUnlinkedDirectory(component: File): Boolean {
+private inline fun <T> rethrowErrnoAsIo(block: () -> T): T = try {
+    block()
+} catch (error: ErrnoException) {
+    throw error.rethrowAsIOException()
+}
+
+private fun isAndroidUnlinkedDirectory(component: File): Boolean = rethrowErrnoAsIo {
     val stat = Os.lstat(component.path)
-    return OsConstants.S_ISDIR(stat.st_mode) && !OsConstants.S_ISLNK(stat.st_mode)
+    OsConstants.S_ISDIR(stat.st_mode) && !OsConstants.S_ISLNK(stat.st_mode)
 }
 
 internal fun requireAndroidUnlinkedDirectoryPath(
@@ -303,16 +319,21 @@ internal fun createAndOpenAndroidStagingFile(
     stagingParent: File,
     targetName: String,
     openExclusive: (String, Int) -> FileDescriptor = { path, mode ->
-        Os.open(
-            path,
-            OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_NOFOLLOW,
-            mode
-        )
+        rethrowErrnoAsIo {
+            Os.open(
+                path,
+                OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_NOFOLLOW,
+                mode
+            )
+        }
     },
-    closeDescriptor: (FileDescriptor) -> Unit = Os::close,
+    closeDescriptor: (FileDescriptor) -> Unit = { fd -> rethrowErrnoAsIo { Os.close(fd) } },
     wrapDescriptor: (FileDescriptor) -> FileOutputStream = { FileOutputStream(it) },
     nextRandomToken: () -> String = ::randomStagingHexToken,
-    isAlreadyExists: (Throwable) -> Boolean = { it is ErrnoException && it.errno == OsConstants.EEXIST }
+    isAlreadyExists: (Throwable) -> Boolean = { error ->
+        val errno = (error as? ErrnoException) ?: (error.cause as? ErrnoException)
+        errno?.errno == OsConstants.EEXIST
+    }
 ): Pair<File, FileOutputStream> {
     val prefix = tempPrefix(targetName)
     repeat(MAX_STAGING_OPEN_ATTEMPTS) {

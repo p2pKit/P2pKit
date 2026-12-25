@@ -93,7 +93,8 @@ internal fun windowsRpcFailureCodes(failure: Throwable): String {
         }
         val stage = current.stackTrace.asSequence().take(64).firstNotNullOfOrNull { frame ->
             when {
-                frame.className == "dev.p2pkit.transport.lan.JvmRawConnection" &&
+                (frame.className == "dev.p2pkit.transport.lan.SocketRawConnection" ||
+                    frame.className == "dev.p2pkit.transport.lan.JvmRawConnection") &&
                     frame.methodName == "requireAllowedPath" -> "LAN_PATH"
                 frame.className == "dev.p2pkit.core.internal.security.AuthenticatedV2SecurityEngine" &&
                     frame.methodName == "validateLocalIdentity" -> "LOCAL_IDENTITY"

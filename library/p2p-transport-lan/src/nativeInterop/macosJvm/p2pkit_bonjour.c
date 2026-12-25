@@ -65,6 +65,9 @@ static void DNSSD_API browse_reply(DNSServiceRef ref, DNSServiceFlags flags, uin
         strcmp(type, slot->type) != 0 || strcmp(domain, "local.") != 0) {
         slot->terminal = EPROTO; return;
     }
+    /* Ignore malformed untrusted LAN service names individually so one bad advertisement
+     * cannot poison the shared browse handle into a permanent backoff loop. */
+    if (safe_name(name) == 0) return;
     enqueue(slot, (flags & kDNSServiceFlagsAdd) ? 1u : 2u, name, 0, NULL, 0);
 }
 static void DNSSD_API register_reply(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceErrorType error,

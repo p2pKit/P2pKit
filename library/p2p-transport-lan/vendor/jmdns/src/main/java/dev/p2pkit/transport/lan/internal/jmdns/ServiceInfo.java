@@ -735,6 +735,24 @@ public abstract class ServiceInfo implements Cloneable {
      */
     public abstract boolean hasSameAddresses(ServiceInfo other);
 
+    /**
+     * Return whether automatic name-conflict suffixing (e.g. " (2)") is disabled for this service.
+     *
+     * @return true when this service keeps its exact instance name on conflict
+     */
+    public boolean isNoAutoRename() {
+        return false;
+    }
+
+    /**
+     * Configure whether automatic name-conflict suffixing is disabled for this service.
+     *
+     * @param noAutoRename true to keep the exact instance name instead of appending " (2)"
+     */
+    public void setNoAutoRename(boolean noAutoRename) {
+        // Default no-op for external subclasses.
+    }
+
     /*
      * (non-Javadoc)
      * @see java.lang.Object#clone()

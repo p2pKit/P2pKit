@@ -305,15 +305,23 @@ internal class DefaultP2pProtocol(
                 ProtocolEvent.Message(message, reassembler.takeCompletedLease())
             }
             PacketType.HELLO -> {
-                // A malformed HELLO body must not throw a SerializationException
-                // out of the events flow (which would tear the session down as
-                // an unhandled error). Skip + warn, mirroring the unknown-packet
-                // policy; during the handshake a missing HELLO simply times out
-                // and surfaces as a clean HandshakeRejected.
+                // In secure-v2 mode, a malformed or duplicate-field HELLO fails
+                // closed immediately rather than holding a pre-handshake slot for
+                // setupTimeoutMillis or accepting a second HELLO on the same link.
+                // Legacy plaintext v1 preserves skip + warn.
                 val payload = try {
                     HelloPayload.decode(frame.payload)
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
+                    if (sessionState.secure) {
+                        throw if (failure is P2pError.ProtocolError) {
+                            failure
+                        } else {
+                            P2pError.ProtocolError(
+                                "Malformed authenticated HELLO: ${failure.safeDiagnosticDetail()}"
+                            )
+                        }
+                    }
                     warnings.warn(
                         key = "HELLO",
                         message = "Skipping malformed HELLO frame: ${failure.safeDiagnosticDetail()}"

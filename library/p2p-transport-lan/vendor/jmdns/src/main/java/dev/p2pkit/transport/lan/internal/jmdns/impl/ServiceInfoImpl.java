@@ -77,6 +77,7 @@ public class ServiceInfoImpl extends ServiceInfo implements DNSListener, DNSStat
 
     private boolean                 _persistent;
     private boolean                 _needTextAnnouncing;
+    private boolean                 _noAutoRename;
 
     private final ServiceInfoState  _state;
 
@@ -238,6 +239,7 @@ public class ServiceInfoImpl extends ServiceInfo implements DNSListener, DNSStat
             this._priority = info.getPriority();
             this._text = info.getTextBytes();
             this._persistent = info.isPersistent();
+            this._noAutoRename = info.isNoAutoRename();
             Inet6Address[] ipv6Addresses = info.getInet6Addresses();
             this._ipv6Addresses.addAll(Arrays.asList(ipv6Addresses));
             Inet4Address[] ipv4Addresses = info.getInet4Addresses();
@@ -1309,6 +1311,16 @@ public class ServiceInfoImpl extends ServiceInfo implements DNSListener, DNSStat
     @Override
     public boolean isPersistent() {
         return _persistent;
+    }
+
+    @Override
+    public boolean isNoAutoRename() {
+        return _noAutoRename;
+    }
+
+    @Override
+    public void setNoAutoRename(boolean noAutoRename) {
+        this._noAutoRename = noAutoRename;
     }
 
     /**

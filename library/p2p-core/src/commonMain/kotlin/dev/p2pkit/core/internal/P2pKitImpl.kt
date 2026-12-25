@@ -193,6 +193,7 @@ internal class P2pKitImpl(
     // un-synchronised: if a stale read says "not started," the slow path
     // re-checks under the lock. Worst case is one extra `withLock` round-trip.
     private val startMutex = Mutex()
+    @kotlin.concurrent.Volatile
     private var startResult: Result<Unit>? = null
 
     /** Prevent overlapping cleanup calls when a broken observer ignores cancellation. */

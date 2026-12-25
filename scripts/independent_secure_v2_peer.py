@@ -530,7 +530,14 @@ def encode_app_envelope(
     return bytes(out)
 
 
-def decode_app_envelope(payload: bytes, frame_msg_id: bytes) -> Dict[str, object]:
+def decode_app_envelope(
+    payload: bytes,
+    frame_msg_id: bytes,
+    *,
+    expected_sender: Optional[str] = None,
+    expected_recipient: Optional[str] = None,
+    min_sequence: Optional[int] = None,
+) -> Dict[str, object]:
     pos = 0
     if payload[:4] != b"P2ME":
         raise ValueError("Bad P2ME magic")
@@ -545,21 +552,32 @@ def decode_app_envelope(payload: bytes, frame_msg_id: bytes) -> Dict[str, object
         raise ValueError("P2ME messageId mismatch")
     (seq,) = struct.unpack(">Q", payload[pos : pos + 8])
     pos += 8
+    if min_sequence is not None and seq < min_sequence:
+        raise ValueError(f"P2ME non-monotonic sequence: {seq} < {min_sequence}")
     (s_len,) = struct.unpack(">H", payload[pos : pos + 2])
     pos += 2
     sender = payload[pos : pos + s_len].decode("utf-8")
     pos += s_len
+    if expected_sender is not None and sender != expected_sender:
+        raise ValueError(f"P2ME sender mismatch: {sender!r} != {expected_sender!r}")
     (r_len,) = struct.unpack(">H", payload[pos : pos + 2])
     pos += 2
     recipient = payload[pos : pos + r_len].decode("utf-8")
     pos += r_len
+    if expected_recipient is not None and recipient != expected_recipient:
+        raise ValueError(f"P2ME recipient mismatch: {recipient!r} != {expected_recipient!r}")
     (meta_count,) = struct.unpack(">H", payload[pos : pos + 2])
     pos += 2
     meta: Dict[str, str] = {}
+    prev_key_bytes: Optional[bytes] = None
     for _ in range(meta_count):
         (k_len,) = struct.unpack(">H", payload[pos : pos + 2])
         pos += 2
-        k = payload[pos : pos + k_len].decode("utf-8")
+        k_bytes = payload[pos : pos + k_len]
+        if prev_key_bytes is not None and k_bytes <= prev_key_bytes:
+            raise ValueError("P2ME metadata keys are not strictly sorted by UTF-8 bytes")
+        prev_key_bytes = k_bytes
+        k = k_bytes.decode("utf-8")
         pos += k_len
         (v_len,) = struct.unpack(">I", payload[pos : pos + 4])
         pos += 4
@@ -829,7 +847,22 @@ def run_session_scenario(
             '"protocolVersion":2,"features":["app-message-envelope-v1","file-commit-sha256-v1"]}'
         ).encode("utf-8")
         conn.send_frame(PT_HELLO, FLAG_LAST_CHUNK, os.urandom(16), 0, 1, dup_json)
-        return {"scenario": scenario, "sent": True}
+        # Verify peer rejects promptly (ERROR or EOF) rather than waiting for a handshake timeout.
+        conn.sock.settimeout(3.0)
+        rejected = False
+        try:
+            _, pt, _, _, _, _, _ = conn.recv_frame()
+            if pt in (PT_ERROR, PT_CLOSE):
+                rejected = True
+            else:
+                # Peer sent its own HELLO first; wait for subsequent ERROR/EOF after it parses ours.
+                _, pt2, _, _, _, _, _ = conn.recv_frame()
+                rejected = pt2 in (PT_ERROR, PT_CLOSE)
+        except (EOFError, ConnectionResetError, BrokenPipeError):
+            rejected = True
+        except socket.timeout:
+            rejected = False
+        return {"scenario": scenario, "sent": True, "rejected": rejected}
 
     hello_body = json.dumps(
         {
@@ -901,12 +934,20 @@ def run_session_scenario(
     if scenario == "initiator-roundtrip":
         received_texts: List[str] = []
         sent_greeting = False
+        next_expected_seq = 0
         while len(received_texts) < 2:
             _, pt, fl, mid, _, _, pl = conn.recv_frame()
             if pt == PT_PING:
                 conn.send_frame(PT_PONG, FLAG_LAST_CHUNK, os.urandom(16), 0, 1, b"")
             elif pt == PT_DATA and (fl & FLAG_IS_ENVELOPE):
-                env = decode_app_envelope(pl, mid)
+                env = decode_app_envelope(
+                    pl,
+                    mid,
+                    expected_sender=remote_identity["peerId"],
+                    expected_recipient=local_identity["peerId"],
+                    min_sequence=next_expected_seq,
+                )
+                next_expected_seq = int(env["sequence"]) + 1
                 if env["isText"]:
                     received_texts.append(bytes(env["content"]).decode("utf-8"))
                     if not sent_greeting:
@@ -931,6 +972,7 @@ def run_session_scenario(
     file_buffers: Dict[bytes, bytearray] = {}
     file_chunks: Dict[bytes, int] = {}
     echoed = 0
+    next_expected_seq = 0
     committed_files: List[Dict[str, object]] = []
     # Reassembly buffers for multi-chunk DATA frames.
     reassembly: Dict[bytes, Dict[int, bytes]] = {}
@@ -958,7 +1000,14 @@ def run_session_scenario(
                 full_pl = b"".join(chunks[i] for i in range(c_tot))
                 del reassembly[mid]
                 del reassembly_totals[mid]
-            env = decode_app_envelope(full_pl, mid)
+            env = decode_app_envelope(
+                full_pl,
+                mid,
+                expected_sender=remote_identity["peerId"],
+                expected_recipient=local_identity["peerId"],
+                min_sequence=next_expected_seq,
+            )
+            next_expected_seq = int(env["sequence"]) + 1
             content = bytes(env["content"])
             meta = dict(env["metadata"])
             if env["isText"]:
@@ -1092,7 +1141,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         f"echoed={summary.get('echoed', 0)}\t"
                         f"committedCount={len(committed) if isinstance(committed, list) else 0}\t"
                         f"fileSha256={first_file.get('sha256', '')}\t"
-                        f"fileSize={first_file.get('sizeBytes', 0)}",
+                        f"fileSize={first_file.get('sizeBytes', 0)}\t"
+                        f"rejected={1 if summary.get('rejected') else 0}",
                         flush=True,
                     )
                     return 0

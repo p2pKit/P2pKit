@@ -1,6 +1,7 @@
 package dev.p2pkit.rpc.internal
 
 import dev.p2pkit.core.ConnectionState
+import dev.p2pkit.core.P2pError
 import dev.p2pkit.core.P2pMessage
 import dev.p2pkit.core.P2pSession
 import dev.p2pkit.core.PayloadBudget
@@ -19,8 +20,10 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
@@ -30,6 +33,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
@@ -41,6 +45,7 @@ internal interface RpcLink {
     val transportState: StateFlow<ConnectionState>
     val generation: StateFlow<SessionConnectionInfo>
     val failure: StateFlow<RpcFailureKind?>
+    fun recordFailure(kind: RpcFailureKind)
     suspend fun offer(
         message: WireMessage,
         expiresAt: Long,
@@ -122,6 +127,9 @@ internal class SessionRpcLink(
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val failureState = MutableStateFlow<RpcFailureKind?>(null)
     override val failure: StateFlow<RpcFailureKind?> get() = failureState
+    override fun recordFailure(kind: RpcFailureKind) {
+        failureState.compareAndSet(null, kind)
+    }
     override val identity: PeerIdentity get() = session.peerIdentity
     override val admission: PeerAdmission get() = session.admission
     override val transportState: StateFlow<ConnectionState> get() = session.state
@@ -184,11 +192,31 @@ internal class SessionRpcLink(
                             ) else item.message
                             val scratch = budget.reserve(2L * item.bytes + 1_024)
                             try {
-                                session.sendAtGeneration(P2pMessage.Binary(RpcWire.encode(message)), item.generation)
+                                val sendBudgetMillis = (item.expiresAt - clock.now()).coerceAtLeast(1L)
+                                withTimeout(sendBudgetMillis) {
+                                    session.sendAtGeneration(
+                                        P2pMessage.Binary(RpcWire.encode(message)),
+                                        item.generation,
+                                    )
+                                }
                                 success = true
                             } finally { scratch.release() }
+                        } catch (cancelled: TimeoutCancellationException) {
+                            if (!currentCoroutineContext().isActive) throw cancelled
                         } catch (cancelled: CancellationException) {
                             throw cancelled
+                        } catch (failure: P2pError.AuthorizationRejected) {
+                            recordFailure(RpcFailureKind.Unauthorized)
+                            break
+                        } catch (failure: P2pError.AuthenticationFailed) {
+                            recordFailure(RpcFailureKind.Authentication)
+                            break
+                        } catch (failure: P2pError.AuthenticatedIdentityMismatch) {
+                            recordFailure(RpcFailureKind.Authentication)
+                            break
+                        } catch (failure: P2pError.ProtocolError) {
+                            recordFailure(RpcFailureKind.Protocol)
+                            break
                         } catch (_: Exception) {
                             // The existing session owns reconnection. RPC never launches another loop.
                         } finally {
@@ -197,6 +225,7 @@ internal class SessionRpcLink(
                             item.finish(success)
                         }
                     }
+                    if (failureState.value != null) break
                 }
             } finally {
                 withContext(NonCancellable) { closeFromWorker() }

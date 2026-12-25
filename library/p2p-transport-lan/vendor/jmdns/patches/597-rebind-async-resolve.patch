@@ -1,0 +1,206 @@
+--- a/src/main/java/dev/p2pkit/transport/lan/internal/jmdns/JmDNS.java
++++ b/src/main/java/dev/p2pkit/transport/lan/internal/jmdns/JmDNS.java
+@@ -324,0 +325,23 @@ public abstract class JmDNS implements Closeable {
++    /**
++     * Request service information asynchronously without blocking the caller.
++     *
++     * @param type
++     *            full qualified service type, such as <code>_http._tcp.local.</code>.
++     * @param name
++     *            unqualified service name, such as <code>foobar</code>.
++     * @param persistent
++     *            if <code>true</code> ServiceListener.serviceResolved will be called whenever new information is received.
++     * @param forceQuery
++     *            if <code>true</code> transmit fresh SRV/TXT/A/AAAA queries even when cached data already exists.
++     */
++    public abstract void requestServiceInfoAsync(String type, String name, boolean persistent, boolean forceQuery);
++
++    /**
++     * Return the network interface bound by this JmDNS instance, if known.
++     *
++     * @return bound network interface or null
++     */
++    public java.net.NetworkInterface getBoundNetworkInterface() {
++        return null;
++    }
++
+--- a/src/main/java/dev/p2pkit/transport/lan/internal/jmdns/ServiceInfo.java
++++ b/src/main/java/dev/p2pkit/transport/lan/internal/jmdns/ServiceInfo.java
+@@ -737,0 +738,18 @@ public abstract class ServiceInfo implements Cloneable {
++    /**
++     * Return whether automatic name-conflict suffixing (e.g. " (2)") is disabled for this service.
++     *
++     * @return true when this service keeps its exact instance name on conflict
++     */
++    public boolean isNoAutoRename() {
++        return false;
++    }
++
++    /**
++     * Configure whether automatic name-conflict suffixing is disabled for this service.
++     *
++     * @param noAutoRename true to keep the exact instance name instead of appending " (2)"
++     */
++    public void setNoAutoRename(boolean noAutoRename) {
++        // Default no-op for external subclasses.
++    }
++
+--- a/src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/DNSRecord.java
++++ b/src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/DNSRecord.java
+@@ -817,0 +818,3 @@ public abstract class DNSRecord extends DNSEntry {
++                    if (info.isNoAutoRename()) {
++                        return false;
++                    }
+@@ -847,0 +851,3 @@ public abstract class DNSRecord extends DNSEntry {
++                if (info.isNoAutoRename()) {
++                    return false;
++                }
+--- a/src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/DNSTaskStarter.java
++++ b/src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/DNSTaskStarter.java
+@@ -437,0 +438,5 @@ public interface DNSTaskStarter {
++            startServiceInfoResolver(info, false);
++        }
++
++        @Override
++        public void startServiceInfoResolver(ServiceInfoImpl info, boolean forceQuery) {
+@@ -443 +448 @@ public interface DNSTaskStarter {
+-                resolver = new ServiceInfoResolver(_jmDNSImpl, info);
++                resolver = new ServiceInfoResolver(_jmDNSImpl, info, forceQuery);
+@@ -564,0 +570,12 @@ public interface DNSTaskStarter {
++    /**
++     * Start a new service info resolver task with optional forced wire queries.
++     *
++     * @param info
++     *            service info to resolve
++     * @param forceQuery
++     *            true to query SRV/TXT/A/AAAA even when cached data exists
++     */
++    default void startServiceInfoResolver(ServiceInfoImpl info, boolean forceQuery) {
++        startServiceInfoResolver(info);
++    }
++
+--- a/src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/JmDNSImpl.java
++++ b/src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/JmDNSImpl.java
+@@ -27,0 +28 @@ import java.net.MulticastSocket;
++import java.net.NetworkInterface;
+@@ -589,0 +591,3 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
++            } else if (hostInfo.getInetAddress() != null && !hostInfo.getInetAddress().isAnyLocalAddress()
++                    && !hostInfo.getInetAddress().isLoopbackAddress()) {
++                throw new IOException("No network interface resolved for requested bind address");
+@@ -627 +631,10 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
+-                socket.leaveGroup(_group);
++                NetworkInterface networkInterface = _localHost != null ? _localHost.getInterface() : null;
++                if (networkInterface != null && _group != null) {
++                    socket.leaveGroup(new InetSocketAddress(_group, DNSConstants.MDNS_PORT), networkInterface);
++                } else if (_group != null) {
++                    socket.leaveGroup(_group);
++                }
++            } catch (IOException failure) {
++                // Interface loss (ENODEV/EADDRNOTAVAIL) makes leaveGroup fail on a dying link;
++                // socket.close() below releases the OS descriptor and multicast membership.
++                logger.debug("Ignoring multicast leaveGroup failure during socket disposal", failure);
+@@ -1055,0 +1069,5 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
++    @Override
++    public NetworkInterface getBoundNetworkInterface() {
++        return _localHost != null ? _localHost.getInterface() : null;
++    }
++
+@@ -1090,0 +1109,5 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
++        return resolveServiceInfo(type, name, subtype, persistent, false);
++    }
++
++    ServiceInfoImpl resolveServiceInfo(String type, String name, String subtype, boolean persistent,
++            boolean forceQuery) {
+@@ -1097 +1120 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
+-        this.startServiceInfoResolver(info);
++        this.startServiceInfoResolver(info, forceQuery);
+@@ -1237,0 +1261,5 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
++    @Override
++    public void requestServiceInfoAsync(String type, String name, boolean persistent, boolean forceQuery) {
++        this.resolveServiceInfo(type, name, "", persistent, forceQuery);
++    }
++
+@@ -1628,13 +1656,15 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
+-            for (DNSEntry dnsEntry : this.getCache().getDNSEntryList(info.getKey())) {
+-                if (DNSRecordType.TYPE_SRV.equals(dnsEntry.getRecordType()) && !dnsEntry.isExpired(now)) {
+-                    final DNSRecord.Service s = (DNSRecord.Service) dnsEntry;
+-                    if (s.getPort() != info.getPort() || !s.getServer().equals(_localHost.getName())) {
+-                        logger.debug("makeServiceNameUnique() JmDNS.makeServiceNameUnique srv collision:{} s.server={} {} equals:{}",
+-                                dnsEntry,
+-                                s.getServer(),
+-                                _localHost.getName(),
+-                                s.getServer().equals(_localHost.getName())
+-                        );
+-                        info.setName(NameRegister.Factory.getRegistry().incrementName(_localHost.getInetAddress(), info.getName(), NameRegister.NameType.SERVICE));
+-                        collision = true;
+-                        break;
++            if (!info.isNoAutoRename()) {
++                for (DNSEntry dnsEntry : this.getCache().getDNSEntryList(info.getKey())) {
++                    if (DNSRecordType.TYPE_SRV.equals(dnsEntry.getRecordType()) && !dnsEntry.isExpired(now)) {
++                        final DNSRecord.Service s = (DNSRecord.Service) dnsEntry;
++                        if (s.getPort() != info.getPort() || !s.getServer().equals(_localHost.getName())) {
++                            logger.debug("makeServiceNameUnique() JmDNS.makeServiceNameUnique srv collision:{} s.server={} {} equals:{}",
++                                    dnsEntry,
++                                    s.getServer(),
++                                    _localHost.getName(),
++                                    s.getServer().equals(_localHost.getName())
++                            );
++                            info.setName(NameRegister.Factory.getRegistry().incrementName(_localHost.getInetAddress(), info.getName(), NameRegister.NameType.SERVICE));
++                            collision = true;
++                            break;
++                        }
+@@ -1671 +1701,13 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
+-            _listeners.add(listener);
++            synchronized (_listeners) {
++                if (listener instanceof ServiceInfoImpl) {
++                    String key = ((ServiceInfoImpl) listener).getKey();
++                    for (Iterator<DNSListener> it = _listeners.iterator(); it.hasNext();) {
++                        DNSListener existing = it.next();
++                        if (existing instanceof ServiceInfoImpl
++                                && key.equals(((ServiceInfoImpl) existing).getKey())) {
++                            it.remove();
++                        }
++                    }
++                }
++                _listeners.add(listener);
++            }
+@@ -2343,0 +2386,5 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
++    @Override
++    public void startServiceInfoResolver(ServiceInfoImpl info, boolean forceQuery) {
++        _taskStarter.startServiceInfoResolver(info, forceQuery);
++    }
++
+--- a/src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/ServiceInfoImpl.java
++++ b/src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/ServiceInfoImpl.java
+@@ -79,0 +80 @@ public class ServiceInfoImpl extends ServiceInfo implements DNSListener, DNSStat
++    private boolean                 _noAutoRename;
+@@ -240,0 +242 @@ public class ServiceInfoImpl extends ServiceInfo implements DNSListener, DNSStat
++            this._noAutoRename = info.isNoAutoRename();
+@@ -1313,0 +1316,10 @@ public class ServiceInfoImpl extends ServiceInfo implements DNSListener, DNSStat
++    @Override
++    public boolean isNoAutoRename() {
++        return _noAutoRename;
++    }
++
++    @Override
++    public void setNoAutoRename(boolean noAutoRename) {
++        this._noAutoRename = noAutoRename;
++    }
++
+--- a/src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/tasks/resolver/ServiceInfoResolver.java
++++ b/src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/tasks/resolver/ServiceInfoResolver.java
+@@ -41,0 +42 @@ public class ServiceInfoResolver extends DNSResolverTask {
++    private final boolean         forceQuery;
+@@ -43,0 +45,4 @@ public class ServiceInfoResolver extends DNSResolverTask {
++        this(jmDNSImpl, info, false);
++    }
++
++    public ServiceInfoResolver(JmDNSImpl jmDNSImpl, ServiceInfoImpl info, boolean forceQuery) {
+@@ -45,0 +51 @@ public class ServiceInfoResolver extends DNSResolverTask {
++        this.forceQuery = forceQuery;
+@@ -94 +100 @@ public class ServiceInfoResolver extends DNSResolverTask {
+-        if (!serviceInfo.hasData()) {
++        if (!forceQuery && !serviceInfo.hasData()) {
+@@ -117 +123 @@ public class ServiceInfoResolver extends DNSResolverTask {
+-        if (!serviceInfo.hasData()) {
++        if (forceQuery || !serviceInfo.hasData()) {

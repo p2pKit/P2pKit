@@ -29,7 +29,15 @@ internal class MacBonjourDiscoveryTransport(
     private val admissions = JvmServiceAdmissions()
     private val failureBackoff = MacBonjourFailureBackoff()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val coordinator = JmdnsLifecycleCoordinator(operations(), scope, Dispatchers.IO)
+    private val coordinator = JmdnsLifecycleCoordinator(
+        operations(),
+        scope,
+        Dispatchers.IO,
+        onHandleRetiring = {
+            admissions.drain()
+            relay.clear()
+        },
+    )
     private val watcher by lazy {
         JvmLanNetworkWatcher(scope, 1_000, Dispatchers.IO, { target()?.first }) { _, _, admit ->
             coordinator.scheduleRebind("scoped Bonjour selected interface changed", admit = admit)
@@ -163,10 +171,12 @@ internal class MacBonjourDiscoveryTransport(
         }
 
     private fun failure(handle: Session, token: Token, error: Throwable) {
-        fun retire() {
+        fun retire(drainDiscovery: Boolean) {
             if (!handle.active || !token.active) return
-            admissions.drain()
-            relay.clear()
+            if (drainDiscovery) {
+                admissions.drain()
+                relay.clear()
+            }
             JvmLanDiag.log("bonjour", "Scoped Bonjour failed (${error.javaClass.simpleName}); retiring generation")
             token.retry(scope, failureBackoff.nextDelay()) {
                 coordinator.scheduleRebind("scoped Bonjour callback failure", force = true,
@@ -175,7 +185,9 @@ internal class MacBonjourDiscoveryTransport(
         }
         val lease = token.lease
         // Serialize withdrawal against listener retirement; an old callback may not clear the new generation.
-        if (lease == null) retire() else lease.publishIfActive("native-failure") { retire() }
+        // An advertising-only token failure does not wipe a healthy browser's peer admissions.
+        if (lease == null) retire(drainDiscovery = false)
+        else lease.publishIfActive("native-failure") { retire(drainDiscovery = true) }
     }
 }
 

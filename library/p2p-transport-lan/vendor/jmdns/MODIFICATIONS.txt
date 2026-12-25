@@ -2,7 +2,7 @@ P2pKit embedded JmDNS modifications
 
 Upstream: org.jmdns:jmdns:3.6.3, tag v3.6.3,
 commit 93b326381940f3fcd250d770a14a36de4c2dfcda.
-Private component revision: 3.6.3-p2pkit.410.8.
+Private component revision: 3.6.3-p2pkit.410.9.
 
 Mechanical integration relocates the complete javax.jmdns production package
 into dev.p2pkit.transport.lan.internal.jmdns. Java source uses LF line endings,
@@ -80,6 +80,26 @@ application metadata validation; unchanged complete info remains deduplicated.
 Socket-free parser/cache/clone/executor and admission/relay regressions are not
 multicast, macOS consumer or native lifecycle qualification. Earlier upstream
 and patch bytes are unchanged.
+
+patches/597-rebind-async-resolve.patch hardens JmDNS rebind disposal, interface
+isolation, non-blocking resolution, forced refresh queries, listener bounding,
+and peer-ID advertisement stability:
+- disposeSocket() uses interface-scoped leaveGroup() when bound and ignores
+  benign IOException (e.g. ENODEV on interface loss) so socket.close() cleanly
+  releases ownership without wedging rebinds.
+- openMulticastSocket() fails closed when an explicit non-loopback non-wildcard
+  bind address resolves no NetworkInterface instead of silently joining the OS
+  default route.
+- JmDNS.requestServiceInfoAsync() starts resolution without blocking the single
+  callback executor thread, deduplicates per-key ServiceInfoImpl DNSListeners in
+  _listeners, and supports forceQuery=true in ServiceInfoResolver so refresh()
+  transmits fresh SRV/TXT/A/AAAA queries without known-answer suppression even
+  when stale records are already cached.
+- JmDNS.getBoundNetworkInterface() exposes the bound NetworkInterface for
+  link-local IPv6 AAAA scoping.
+- ServiceInfo.setNoAutoRename(true) keeps peer-ID-keyed advertisements from
+  auto-renaming to "<peerId> (2)" on rapid-rebind cache collisions.
+Earlier upstream and patch bytes are unchanged.
 
 PROVENANCE.json schema 2 preserves lifecyclePatch and lists subsequent patches
 in followupPatches application order. All are zero-context unified patches:

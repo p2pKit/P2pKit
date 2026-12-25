@@ -435,12 +435,17 @@ public interface DNSTaskStarter {
          */
         @Override
         public void startServiceInfoResolver(ServiceInfoImpl info) {
+            startServiceInfoResolver(info, false);
+        }
+
+        @Override
+        public void startServiceInfoResolver(ServiceInfoImpl info, boolean forceQuery) {
             final ServiceInfoResolver resolver;
             if (!_jmDNSImpl.beginTaskStart(false)) {
                 return;
             }
             try {
-                resolver = new ServiceInfoResolver(_jmDNSImpl, info);
+                resolver = new ServiceInfoResolver(_jmDNSImpl, info, forceQuery);
             } finally {
                 _jmDNSImpl.endProducerMutation();
             }
@@ -561,6 +566,18 @@ public interface DNSTaskStarter {
      *            service info to resolve
      */
     void startServiceInfoResolver(ServiceInfoImpl info);
+
+    /**
+     * Start a new service info resolver task with optional forced wire queries.
+     *
+     * @param info
+     *            service info to resolve
+     * @param forceQuery
+     *            true to query SRV/TXT/A/AAAA even when cached data exists
+     */
+    default void startServiceInfoResolver(ServiceInfoImpl info, boolean forceQuery) {
+        startServiceInfoResolver(info);
+    }
 
     /**
      * Start a new service type resolver task

@@ -1,10 +1,10 @@
 {
   "component": {
-    "bomRef": "urn:p2pkit:embedded:jmdns:3.6.3-p2pkit.410.8",
+    "bomRef": "urn:p2pkit:embedded:jmdns:3.6.3-p2pkit.410.9",
     "group": "dev.p2pkit.internal",
     "name": "jmdns",
-    "purl": "pkg:generic/p2pkit/jmdns@3.6.3-p2pkit.410.8",
-    "version": "3.6.3-p2pkit.410.8"
+    "purl": "pkg:generic/p2pkit/jmdns@3.6.3-p2pkit.410.9",
+    "version": "3.6.3-p2pkit.410.9"
   },
   "followupPatches": [
     {
@@ -34,6 +34,10 @@
     {
       "path": "patches/516-txt-readiness.patch",
       "sha256": "9c56a38fa6f79c377f4d745c990a05d818896a4b8745a30eb7eaff6f9376420c"
+    },
+    {
+      "path": "patches/597-rebind-async-resolve.patch",
+      "sha256": "ec3ab92b3b03aa2c2a54d0e75c5c490f7c520d6f2e521b02f820db74a020fa0e"
     }
   ],
   "lifecyclePatch": {
@@ -59,7 +63,7 @@
     {
       "entry": "META-INF/p2pkit/third-party/jmdns/MODIFICATIONS.txt",
       "path": "MODIFICATIONS.txt",
-      "sha256": "cedbec9cb69c373746620dfd307e56bf9b1d27921ca220db7e75bc4b4df44dca"
+      "sha256": "5cf56274c67af1daed65d087b8b69aacda72d1c0939073c18f91b2f7da8d8580"
     },
     {
       "entry": "META-INF/p2pkit/third-party/jmdns/NOTICE.txt",
@@ -69,7 +73,7 @@
     {
       "entry": "dev/p2pkit/transport/lan/internal/jmdns/version.properties",
       "path": "src/main/resources/dev/p2pkit/transport/lan/internal/jmdns/version.properties",
-      "sha256": "1c089cbdfa7b78e9a814e75ef48fcc5877b856f170d1261ea77adf9ae8fd16f8"
+      "sha256": "3f68131ea7f6d8b80f79dc529d0b258b52bbe55cc028566e1c29454ec6886efa"
     }
   ],
   "schema": 2,
@@ -77,7 +81,7 @@
     {
       "path": "src/main/java/dev/p2pkit/transport/lan/internal/jmdns/JmDNS.java",
       "relocatedSha256": "55691e125aa034d82b54ba0583049b8059c3c079096c11e98693515c61dd52ab",
-      "sha256": "55691e125aa034d82b54ba0583049b8059c3c079096c11e98693515c61dd52ab",
+      "sha256": "734ad385e9391e67480f2b425528ce0b3ce83c2dca657e9dc53d3cf32cfe3f67",
       "upstreamPath": "src/main/java/javax/jmdns/JmDNS.java",
       "upstreamSha256": "61729b1778752d5541f2419874a8a2dcaa1a680ad357edb17cf80825dd301f65"
     },
@@ -119,7 +123,7 @@
     {
       "path": "src/main/java/dev/p2pkit/transport/lan/internal/jmdns/ServiceInfo.java",
       "relocatedSha256": "871b57014629b47cea8385a49f3720f5cab138ff56df11acfa7b8d01a3b43b19",
-      "sha256": "871b57014629b47cea8385a49f3720f5cab138ff56df11acfa7b8d01a3b43b19",
+      "sha256": "970bcd59e66caff324e8eecc6188b56e11d9b44c8feb1058c45b1467c46de0d0",
       "upstreamPath": "src/main/java/javax/jmdns/ServiceInfo.java",
       "upstreamSha256": "06d9f868e67fb29a5dc00df310d4b33a63a12cc95e12e1ebfba49daf47ce34e9"
     },
@@ -189,7 +193,7 @@
     {
       "path": "src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/DNSRecord.java",
       "relocatedSha256": "4a9c57173cdd9ba9973957716cedc5045133fe13ff3b02f8378b8f4431654958",
-      "sha256": "87abc73a73b423bcf2f5be46e12f0adf0877d189920aab5621774a3a98763ac0",
+      "sha256": "21aa215f2944b18ee89a84c62160d0e7fb03bcc9089709280d9513c982920172",
       "upstreamPath": "src/main/java/javax/jmdns/impl/DNSRecord.java",
       "upstreamSha256": "ca0e832e1589dbf9badc4235fa790b2e991277e0e93321b240f79ad73072b3c4"
     },
@@ -203,7 +207,7 @@
     {
       "path": "src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/DNSTaskStarter.java",
       "relocatedSha256": "72723ae23bf5997004109f1b3b37db8072b27af11c6f1762768ac5db13261b91",
-      "sha256": "50aacc52ad7f397333082930ba2fbaf3a8500597e83420e66520faa3c64c2191",
+      "sha256": "9790233ea96a03a8b2ca6cae93a2bb4b395753c131c4a561d80a1de34c0971c0",
       "upstreamPath": "src/main/java/javax/jmdns/impl/DNSTaskStarter.java",
       "upstreamSha256": "cc34d9f039b871a528e0469dc2fd28c95d651667253224d6ea4254bbd45ccfc6"
     },
@@ -217,7 +221,7 @@
     {
       "path": "src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/JmDNSImpl.java",
       "relocatedSha256": "fb5661166fe339b8bbb24de31de23f031b128eefbe87db88c0174bd0576b2623",
-      "sha256": "0ebc8e7073fb8426dd5e42a16476d79e460f5849be88fcdbdddec655b76ad74e",
+      "sha256": "7100731d305b6d750419238cd495afcd2ac111de393b4e45b466adee0f3dbda1",
       "upstreamPath": "src/main/java/javax/jmdns/impl/JmDNSImpl.java",
       "upstreamSha256": "601647732f7a68deb74450d2694b470ab87c7b42871a204b203f86409858ec1e"
     },
@@ -273,7 +277,7 @@
     {
       "path": "src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/ServiceInfoImpl.java",
       "relocatedSha256": "26deab4f75807c16c0beb3b9e6e66f891d58491d0c6de6e9a5ac02ae231bce57",
-      "sha256": "7b424ff0e945c81de7504c99f952fec45904641165ea5068b010b2a1d9e74c05",
+      "sha256": "710acfd352fc0d77af761213c20ef450d3e206ec1934f9a594b3d75d4d933b84",
       "upstreamPath": "src/main/java/javax/jmdns/impl/ServiceInfoImpl.java",
       "upstreamSha256": "df584fcdb2a9411d781de9973043f8ead50c6673a1d3bb6ed0d1a975ce562830"
     },
@@ -399,7 +403,7 @@
     {
       "path": "src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/tasks/resolver/ServiceInfoResolver.java",
       "relocatedSha256": "d56e25741ce2fb45130a1956e8ab0442768486d40cb46442e4c2999c625a5c81",
-      "sha256": "7fb9611a4f4345a51609edd5979ffe8b0d88040df055e38ffa3d5bfcd8d715a6",
+      "sha256": "87a9a7089e146209c207b23dc25132763254db112f5267b9ed0bab9426de1844",
       "upstreamPath": "src/main/java/javax/jmdns/impl/tasks/resolver/ServiceInfoResolver.java",
       "upstreamSha256": "08803f4dc728980f5492ca76419fc08a91ae0b783cde34148a4670d330f0895d"
     },

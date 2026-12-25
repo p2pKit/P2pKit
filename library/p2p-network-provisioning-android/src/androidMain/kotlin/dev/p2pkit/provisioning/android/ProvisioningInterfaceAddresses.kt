@@ -10,9 +10,21 @@ import kotlinx.coroutines.CancellationException
 internal fun collectProvisioningInterfaceAddresses(): List<String> = collectProvisioningInterfaceAddresses(
     interfaces = { NetworkInterface.getNetworkInterfaces()?.asSequence().orEmpty() },
     addresses = { network ->
-        if (!network.isUp || network.isLoopback) emptyList()
+        if (!network.isUp || network.isLoopback || network.isPointToPoint || network.isVirtual ||
+            isExcludedAndroidProvisioningInterface(network.name.orEmpty())
+        ) emptyList()
         else network.inetAddresses.asSequence().toList()
     }
+)
+
+internal fun isExcludedAndroidProvisioningInterface(name: String): Boolean {
+    val normalized = name.lowercase()
+    return EXCLUDED_ANDROID_PROVISIONING_PREFIXES.any(normalized::startsWith)
+}
+
+private val EXCLUDED_ANDROID_PROVISIONING_PREFIXES: List<String> = listOf(
+    "rmnet", "v4-rmnet", "ccmni", "pdp", "clat", "dummy",
+    "tun", "tap", "utun", "ppp", "ipsec", "wg", "tailscale", "zt"
 )
 
 /** A disappearing/unreadable NIC must not discard usable sibling interfaces. */

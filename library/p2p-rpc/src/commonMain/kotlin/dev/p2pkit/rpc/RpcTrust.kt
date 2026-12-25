@@ -4,6 +4,9 @@ import dev.p2pkit.core.AppId
 import dev.p2pkit.core.PeerFingerprint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -61,7 +64,32 @@ public class RpcTrust internal constructor(
                         // Deny every removal before awaiting any cleanup. Keep old grants only
                         // where the store still trusts that peer. Additions wait for cleanup.
                         pins.value = current - removed
-                        for (fingerprint in removed) onRevoke?.invoke(fingerprint)
+                        val revokeCallback = onRevoke
+                        if (revokeCallback != null) {
+                            var firstFailure: Throwable? = null
+                            for (batch in removed.chunked(16)) {
+                                val outcomes = coroutineScope {
+                                    batch.map { fingerprint ->
+                                        async {
+                                            try {
+                                                revokeCallback(fingerprint)
+                                                null
+                                            } catch (caught: Throwable) {
+                                                caught
+                                            }
+                                        }
+                                    }.awaitAll()
+                                }
+                                for (outcome in outcomes) {
+                                    if (outcome != null &&
+                                        (firstFailure == null || (firstFailure is Exception && outcome !is Exception))
+                                    ) {
+                                        firstFailure = outcome
+                                    }
+                                }
+                            }
+                            firstFailure?.let { throw it }
+                        }
                     }
                     pins.value = next
                     null

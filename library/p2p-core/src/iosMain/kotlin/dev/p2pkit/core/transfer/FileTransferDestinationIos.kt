@@ -9,6 +9,7 @@ import dev.p2pkit.core.P2pError
 import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
@@ -21,6 +22,9 @@ import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileSystemFreeSize
 import platform.Foundation.NSLock
 import platform.Foundation.NSNumber
+import platform.Security.SecRandomCopyBytes
+import platform.Security.errSecSuccess
+import platform.Security.kSecRandomDefault
 import platform.posix.EEXIST
 import platform.posix.EINTR
 import platform.posix.ENOENT
@@ -42,7 +46,6 @@ import platform.posix.rename
 import platform.posix.stat
 import platform.posix.unlink
 import platform.posix.write
-import kotlin.random.Random
 
 /**
  * Create a temporary-file, file-fsync, atomic-rename destination for [targetPath].
@@ -81,7 +84,8 @@ public fun durableFileDestination(
 internal class IosDurableFileDestination(
     targetPath: String,
     private val minimumFreeSpaceBytes: Long = DEFAULT_DURABLE_DESTINATION_MINIMUM_FREE_SPACE_BYTES,
-    private val usableSpaceProvider: (String) -> Long = ::iosUsableSpaceBytes
+    private val usableSpaceProvider: (String) -> Long = ::iosUsableSpaceBytes,
+    private val syncDirectoryFn: (String) -> Unit = ::syncDirectory
 ) : FileTransferDestination, StorageCapacityCheckingFileTransferDestination {
     private val normalizedTarget: String
     private val parentDir: String
@@ -93,6 +97,7 @@ internal class IosDurableFileDestination(
 
     init {
         require(targetPath.isNotBlank()) { "Target path must not be blank" }
+        require('\u0000' !in targetPath) { "Target path must not contain NUL bytes" }
         require(minimumFreeSpaceBytes >= 0) { "minimumFreeSpaceBytes must be non-negative" }
         val trimmed = targetPath.trimEnd('/')
         val slash = trimmed.lastIndexOf('/')
@@ -125,41 +130,60 @@ internal class IosDurableFileDestination(
 
     override fun openSink(): RawSink = withLock {
         check(state == IosDestinationState.NEW) { "Destination cannot open sink in state $state" }
-        val (path, fd) = createPrivateStagingFile(parentDir, targetFileName)
-        val createdSink = PosixFdRawSink(fd)
-        stagingPath = path
-        sink = createdSink
-        state = IosDestinationState.OPEN
-        createdSink
+        try {
+            val (path, fd) = createPrivateStagingFile(parentDir, targetFileName)
+            val createdSink = PosixFdRawSink(fd)
+            stagingPath = path
+            sink = createdSink
+            state = IosDestinationState.OPEN
+            createdSink
+        } catch (failure: Throwable) {
+            state = IosDestinationState.ABORTING
+            throw failure
+        }
     }
 
     override suspend fun commit() {
         withLock {
             when (state) {
                 IosDestinationState.COMMITTED -> return@withLock
+                IosDestinationState.ABORTING,
                 IosDestinationState.ABORTED ->
                     throw IllegalStateException("Cannot commit an aborted destination")
                 IosDestinationState.NEW ->
                     throw IllegalStateException("Cannot commit destination before openSink()")
+                IosDestinationState.PUBLISHED -> {
+                    syncDirectoryFn(parentDir)
+                    state = IosDestinationState.COMMITTED
+                    return@withLock
+                }
                 IosDestinationState.OPEN -> Unit
             }
             val activeSink = checkNotNull(sink) { "Destination has no open staging sink" }
             val temp = checkNotNull(stagingPath) { "Destination has no staging file" }
-            activeSink.syncAndClose()
-            sink = null
+            try {
+                activeSink.syncAndClose()
+            } finally {
+                sink = null
+            }
             if (rename(temp, normalizedTarget) != 0) {
                 throw IOException("Failed to atomically publish $normalizedTarget (errno=$errno)")
             }
             stagingPath = null
+            state = IosDestinationState.PUBLISHED
+            syncDirectoryFn(parentDir)
             state = IosDestinationState.COMMITTED
-            syncDirectory(parentDir)
         }
     }
 
     override suspend fun abort(cause: P2pError.FileTransferFailed?) {
         withLock {
-            if (state == IosDestinationState.COMMITTED) return@withLock
-            state = IosDestinationState.ABORTED
+            if (state == IosDestinationState.COMMITTED || state == IosDestinationState.ABORTED) return@withLock
+            if (state == IosDestinationState.PUBLISHED) {
+                state = IosDestinationState.ABORTED
+                return@withLock
+            }
+            state = IosDestinationState.ABORTING
             var primaryFailure: Throwable? = null
             val activeSink = sink
             if (activeSink != null) {
@@ -185,6 +209,10 @@ internal class IosDurableFileDestination(
                     }
                 }
             }
+            if (primaryFailure == null && sink == null && stagingPath == null) {
+                state = IosDestinationState.ABORTED
+                return@withLock
+            }
             primaryFailure?.let { throw it }
         }
     }
@@ -202,7 +230,9 @@ internal class IosDurableFileDestination(
 private enum class IosDestinationState {
     NEW,
     OPEN,
+    PUBLISHED,
     COMMITTED,
+    ABORTING,
     ABORTED,
 }
 
@@ -258,7 +288,12 @@ private fun createPrivateStagingFile(parentDir: String, targetName: String): Pai
     val flags = O_WRONLY or O_CREAT or O_EXCL or O_NOFOLLOW
     val mode = S_IRUSR or S_IWUSR
     repeat(32) {
-        Random.Default.nextBytes(entropy)
+        val status = entropy.usePinned { pinned ->
+            SecRandomCopyBytes(kSecRandomDefault, entropy.size.convert(), pinned.addressOf(0))
+        }
+        if (status != errSecSuccess) {
+            throw IOException("SecRandomCopyBytes failed while creating staging file (status=$status)")
+        }
         for (i in entropy.indices) {
             val v = entropy[i].toInt() and 0xFF
             hex[i * 2] = IOS_HEX_CHARS[v ushr 4]
@@ -278,13 +313,23 @@ private fun createPrivateStagingFile(parentDir: String, targetName: String): Pai
 }
 
 private fun syncDirectory(directoryPath: String) {
-    val fd = open(directoryPath, O_RDONLY)
-    if (fd < 0) {
-        throw IOException("Failed to open directory $directoryPath for fsync (errno=$errno)")
+    var fd: Int
+    while (true) {
+        fd = open(directoryPath, O_RDONLY)
+        if (fd >= 0) break
+        val code = errno
+        if (code == EINTR) continue
+        throw IOException("Failed to open directory $directoryPath for fsync (errno=$code)")
     }
     try {
-        if (fsync(fd) != 0) {
-            throw IOException("Failed to fsync directory $directoryPath (errno=$errno)")
+        while (true) {
+            if (fcntl(fd, DARWIN_F_FULLFSYNC) == 0) break
+            val fullSyncErr = errno
+            if (fullSyncErr == EINTR) continue
+            if (fsync(fd) == 0) break
+            val syncErr = errno
+            if (syncErr == EINTR) continue
+            throw IOException("Failed to fsync directory $directoryPath (errno=$syncErr)")
         }
     } finally {
         close(fd)
@@ -347,17 +392,29 @@ private class PosixFdRawSink(
     fun syncAndClose() {
         val current = fd
         check(current >= 0) { "Sink is already closed" }
+        var primary: Throwable? = null
         try {
             flushBuffer()
-            if (fcntl(current, DARWIN_F_FULLFSYNC) != 0 && fsync(current) != 0) {
-                throw IOException("Failed to fsync staging file (errno=$errno)")
+            while (true) {
+                if (fcntl(current, DARWIN_F_FULLFSYNC) == 0) break
+                val fullSyncErr = errno
+                if (fullSyncErr == EINTR) continue
+                if (fsync(current) == 0) break
+                val syncErr = errno
+                if (syncErr == EINTR) continue
+                throw IOException("Failed to fsync staging file (errno=$syncErr)")
             }
+        } catch (failure: Throwable) {
+            primary = failure
         } finally {
             fd = -1
             if (close(current) != 0) {
-                throw IOException("Failed to close staging file descriptor (errno=$errno)")
+                val closeError = IOException("Failed to close staging file descriptor (errno=$errno)")
+                if (primary == null) primary = closeError
+                else primary.addSuppressed(closeError)
             }
         }
+        primary?.let { throw it }
     }
 
     override fun close() {

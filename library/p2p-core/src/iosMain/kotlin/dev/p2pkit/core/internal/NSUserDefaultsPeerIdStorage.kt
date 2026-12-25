@@ -161,8 +161,10 @@ internal class NSUserDefaultsPeerIdStorage(
             throw IllegalStateException("Could not open PeerId lock $lockPath (errno=$errno)")
         }
         try {
-            if (flock(descriptor, LOCK_EX) != 0) {
-                throw IllegalStateException("Could not acquire PeerId lock $lockPath (errno=$errno)")
+            while (flock(descriptor, LOCK_EX) != 0) {
+                val code = errno
+                if (code == platform.posix.EINTR) continue
+                throw IllegalStateException("Could not acquire PeerId lock $lockPath (errno=$code)")
             }
             return block()
         } finally {

@@ -88,8 +88,11 @@ internal class WifiManagerWrapperImpl(
         val locationEnabled = if (Build.VERSION.SDK_INT >= 28) {
             (context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager)?.isLocationEnabled
         } else {
-            Settings.Secure.getInt(context.contentResolver, Settings.Secure.LOCATION_MODE) !=
+            Settings.Secure.getInt(
+                context.contentResolver,
+                Settings.Secure.LOCATION_MODE,
                 Settings.Secure.LOCATION_MODE_OFF
+            ) != Settings.Secure.LOCATION_MODE_OFF
         }
         return ProvisioningPermissionState(runtimePermissionGranted = true, locationEnabled = locationEnabled)
     }

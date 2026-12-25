@@ -190,6 +190,7 @@ internal suspend fun <T> runBoundedIndependentOperation(
             }
         }
     }
+    var abortCause: Throwable? = null
     return try {
         // Keep deadline delivery independent from the blocking worker pool. A
         // callback can occupy every worker while ignoring cancellation; its
@@ -239,14 +240,19 @@ internal suspend fun <T> runBoundedIndependentOperation(
             throw failure
         }
         result
-    } catch (cancelled: CancellationException) {
-        // Mark the result abandoned before cancelling the worker. A
-        // non-cooperative operation that later returns then loses completion
-        // and runs onLateSuccess instead of leaking its value.
-        deliveryClaimed.complete(false)
-        settlement.complete(BoundedOperationResult.Failure(cancelled))
-        throw cancelled
+    } catch (failure: Throwable) {
+        abortCause = failure
+        throw failure
     } finally {
+        // Always complete deliveryClaimed and settlement before cancelling the
+        // worker so a non-CancellationException failure can never strand the
+        // producer in `withContext(NonCancellable) { deliveryClaimed.await() }`.
+        deliveryClaimed.complete(false)
+        settlement.complete(
+            BoundedOperationResult.Failure(
+                abortCause ?: CancellationException("bounded operation abandoned")
+            )
+        )
         task.cancel()
         operationScope.cancel()
     }

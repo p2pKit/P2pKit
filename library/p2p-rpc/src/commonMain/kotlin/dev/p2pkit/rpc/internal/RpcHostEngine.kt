@@ -33,7 +33,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -92,6 +91,7 @@ internal class RpcHostEngine(
     val requests = requestRecorder.state
     private val lock = Mutex()
     private val records = mutableMapOf<Key, Record>()
+    private val activeRecords = LinkedHashMap<Key, Record>()
     private val recordsPerPeer = mutableMapOf<PeerFingerprint, Int>()
     private val activePerPeer = mutableMapOf<PeerFingerprint, Int>()
     private val pending = ArrayDeque<Record>()
@@ -115,14 +115,36 @@ internal class RpcHostEngine(
     )
     private val sweeper = scope.launch {
         while (isActive) {
-            val idle = lock.withLock { records.isEmpty() && !closed }
-            if (idle) {
+            val waitMs = lock.withLock { nextSweepDelayLocked() } ?: break
+            if (waitMs == Long.MAX_VALUE) {
                 sweepWake.receiveCatching().getOrNull() ?: break
                 continue
             }
-            delay(250)
+            if (waitMs > 0L) {
+                withTimeoutOrNull(waitMs) { sweepWake.receiveCatching() }
+            }
             sweep()
         }
+    }
+
+    private fun nextSweepDelayLocked(): Long? {
+        if (closed) return null
+        if (records.isEmpty()) return Long.MAX_VALUE
+        val now = clock.now()
+        var earliest = Long.MAX_VALUE
+        cachedBodies.values.firstOrNull()?.let { record ->
+            val rem = (record.completedAt + 30_000L - now).coerceAtLeast(0L)
+            if (rem < earliest) earliest = rem
+        }
+        completed.values.firstOrNull()?.let { record ->
+            val rem = (record.completedAt + 60_000L - now).coerceAtLeast(0L)
+            if (rem < earliest) earliest = rem
+        }
+        for (record in pending) {
+            val rem = (record.deadline - now).coerceAtLeast(0L)
+            if (rem < earliest) earliest = rem
+        }
+        return earliest
     }
 
     fun notificationDropped() {
@@ -139,14 +161,14 @@ internal class RpcHostEngine(
             }
         }
         if (!accepted) {
-            link.close()
+            withContext(NonCancellable) { link.close() }
             throw RpcFailure(RpcFailureKind.Closed, RpcFailurePhase.Admission)
         }
         if (old != null && old !== link) {
-            try { old.close() } catch (failure: Exception) {
-                detach(link)
-                link.close()
-                throw failure
+            // Detach is already committed under lock; close the superseded transport
+            // asynchronously so one stalled socket cannot stall admission for other peers.
+            scope.launch {
+                try { old.close() } catch (_: Exception) { /* Core retains incomplete cleanup. */ }
             }
         }
     }
@@ -264,7 +286,7 @@ internal class RpcHostEngine(
         // Check ID reuse before schema/size/refusal paths. An altered duplicate must never be
         // described as a definitely-not-executed new request when the original may be running.
         val original = lock.withLock {
-            expireLocked()
+            expireLocked(HOT_PATH_EXPIRE_BATCH)
             records[Key(pin, message.id)]
         }
         if (original != null && !matches(original, message, digest)) protocolFailure(link)
@@ -353,7 +375,7 @@ internal class RpcHostEngine(
         try {
             withContext(NonCancellable) {
                 lock.withLock {
-                    expireLocked()
+                    expireLocked(HOT_PATH_EXPIRE_BATCH)
                     val key = Key(pin, message.id)
                     val existing = records[key]
                     if (existing != null) {
@@ -407,6 +429,7 @@ internal class RpcHostEngine(
                             resultAllowance, firstDeadline, clock.now(), stage, authorizationScope,
                             authorizationAllowance, physicalSession.takeIf { authorizationScope != null })
                         records[key] = record // Dedup record precedes every possible handler start.
+                        activeRecords[key] = record
                         sweepWake.trySend(Unit)
                         recordsPerPeer[pin] = (recordsPerPeer[pin] ?: 0) + 1
                         activePerPeer[pin] = (activePerPeer[pin] ?: 0) + 1
@@ -457,7 +480,7 @@ internal class RpcHostEngine(
         var response: WireMessage? = null
         var cancel: Record? = null
         lock.withLock {
-            expireLocked()
+            expireLocked(HOT_PATH_EXPIRE_BATCH)
             val record = records[Key(pin, message.id)]
             if (record == null) {
                 if (message.kind == WireKind.Status) response = failure(message, WireFailure.UnknownOutcome)
@@ -489,7 +512,7 @@ internal class RpcHostEngine(
     private suspend fun scopedControl(
         link: RpcLink, message: WireMessage, pin: PeerFingerprint, procedure: RegisteredProcedure,
     ) {
-        val record = lock.withLock { expireLocked(); records[Key(pin, message.id)] }
+        val record = lock.withLock { expireLocked(HOT_PATH_EXPIRE_BATCH); records[Key(pin, message.id)] }
         if (record == null) {
             // Controls carry only a digest, not validated application credentials. No original
             // scope survives retention expiry: do not borrow the device's current employee.
@@ -654,6 +677,7 @@ internal class RpcHostEngine(
                 if (record.stage == Stage.Complete) return
                 if (record.stage == Stage.Running) running--
                 if (record.stage == Stage.Queued) pending.remove(record)
+                activeRecords.remove(record.key)
                 activePerPeer.computeCount(record.key.peer, -1)
                 record.stage = Stage.Complete
                 record.completedAt = clock.now()
@@ -672,6 +696,7 @@ internal class RpcHostEngine(
                         cachedBytes += terminal.body.size
                         trimCache()
                     }
+                    sweepWake.trySend(Unit)
                     if (authorized && trusted(record.key.peer)) target = candidate
                 } else {
                     records.remove(record.key)
@@ -715,8 +740,8 @@ internal class RpcHostEngine(
 
     suspend fun revoke(pin: PeerFingerprint) {
         val affected = lock.withLock {
-            records.values.filter { it.key.peer == pin && it.stage != Stage.Complete }.also { records ->
-                records.forEach { it.cancelRequested.value = true }
+            activeRecords.values.filter { it.key.peer == pin }.also { active ->
+                active.forEach { it.cancelRequested.value = true }
             }
         }
         for (record in affected) {
@@ -782,7 +807,7 @@ internal class RpcHostEngine(
     suspend fun revokeApplicationSession(session: RpcApplicationSession) = withContext(NonCancellable) {
         session.revoke() // Fence every future admission/handler/output commit before collecting owned work.
         val affected = lock.withLock {
-            records.values.filter { it.authorizationScope?.session === session && it.stage != Stage.Complete }
+            activeRecords.values.filter { it.authorizationScope?.session === session }
                 .also { affected -> affected.forEach { it.cancelRequested.value = true } }
         }
         affected.forEach { it.job.value?.cancel() }
@@ -802,16 +827,19 @@ internal class RpcHostEngine(
         expired.forEach { completeQueued(it, WireFailure.DeadlineBeforeStart) }
     }
 
-    private fun expireLocked() {
-        while (cachedBodies.isNotEmpty()) {
+    private fun expireLocked(maxBatch: Int = Int.MAX_VALUE) {
+        var processed = 0
+        while (processed < maxBatch && cachedBodies.isNotEmpty()) {
             val record = cachedBodies.values.first()
             if (clock.now() - record.completedAt < 30_000) break
             dropResultBody(record)
+            processed++
         }
-        while (completed.isNotEmpty()) {
+        while (processed < maxBatch && completed.isNotEmpty()) {
             val record = completed.values.first()
             if (clock.now() - record.completedAt < 60_000) break
             removeCompletedRecordLocked(record)
+            processed++
         }
     }
 
@@ -829,8 +857,13 @@ internal class RpcHostEngine(
             receiptedIdempotentPerPeer[peer]?.firstOrNull()
                 ?: completedIdempotentPerPeer[peer]?.firstOrNull()
         } else {
+            val now = clock.now()
+            // Protect fresh unreceipted Idempotent records from cross-peer eviction
+            // so a noisy neighbor cannot erase a peer's just-completed result before receipt.
             receiptedIdempotent.values.firstOrNull()
-                ?: completedIdempotent.values.firstOrNull()
+                ?: completedIdempotent.values.firstOrNull {
+                    now - it.completedAt >= UNRECEIPTED_CROSS_PEER_GRACE_MILLIS
+                }
         } ?: return false
         removeCompletedRecordLocked(candidate)
         return true
@@ -953,17 +986,18 @@ internal class RpcHostEngine(
 
     private suspend fun protocolFailure(link: RpcLink): Nothing {
         stats.update { it.copy(protocolFailures = it.protocolFailures + 1) }
+        link.recordFailure(RpcFailureKind.Protocol)
         link.close()
         throw RpcFailure(RpcFailureKind.Protocol, RpcFailurePhase.Decoding)
     }
 
-    suspend fun close() {
+    suspend fun close() = withContext(NonCancellable) {
         sweeper.cancel()
         sweepWake.close()
         val snapshot = lock.withLock {
             closed = true
-            records.values.forEach { it.cancelRequested.value = true }
-            links.values.toList() to records.values.toList()
+            activeRecords.values.forEach { it.cancelRequested.value = true }
+            links.values.toList() to activeRecords.values.toList()
         }
         var cleanupFailed = false
         // Always seal/cancel work even when one transport reports an incomplete native teardown.
@@ -975,7 +1009,16 @@ internal class RpcHostEngine(
         }
         for (batch in snapshot.first.chunked(16)) {
             val released = coroutineScope {
-                batch.map { link -> async { runCatching { link.close() }.isSuccess } }.awaitAll()
+                batch.map { link ->
+                    async {
+                        try {
+                            link.close()
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+                }.awaitAll()
             }
             if (released.any { !it }) cleanupFailed = true
         }
@@ -1005,6 +1048,8 @@ internal class RpcHostEngine(
 
     private companion object {
         const val AUTHORIZATION_TIMEOUT_MILLIS: Long = 5_000
+        const val HOT_PATH_EXPIRE_BATCH: Int = 1_024
+        const val UNRECEIPTED_CROSS_PEER_GRACE_MILLIS: Long = 5_000
     }
 }
 

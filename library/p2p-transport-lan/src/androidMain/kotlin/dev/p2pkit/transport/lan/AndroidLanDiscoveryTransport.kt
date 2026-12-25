@@ -30,6 +30,7 @@ import java.io.IOException
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.util.concurrent.atomic.AtomicLong
 import dev.p2pkit.transport.lan.AndroidLanDiag as Log
 
@@ -509,7 +510,7 @@ internal class AndroidLanDiscoveryTransport(
             )
             withContext(Dispatchers.IO) {
                 runCatching {
-                    handle.requestServiceInfo(info.type, info.name, true)
+                    handle.requestServiceInfoAsync(info.type, info.name, true, true)
                 }
             }
             forced++
@@ -615,9 +616,11 @@ internal class AndroidLanDiscoveryTransport(
 
             override fun currentNetwork(): AndroidLanBindTarget? = currentBindTarget()
 
-            override fun observedNetwork(): AndroidLanBindTarget? =
-                synchronized(networkLock) { this@AndroidLanDiscoveryTransport.observedNetwork }
+            override fun observedNetwork(): AndroidLanBindTarget? {
+                if (policy != null) return organizationAndroidTarget(policy, connectivity)
+                return synchronized(networkLock) { this@AndroidLanDiscoveryTransport.observedNetwork }
                     ?.let { androidLanBindTargetForNetwork(connectivity, it) }
+            }
 
             override fun observedDefaultNetwork(): String? =
                 synchronized(networkLock) {
@@ -723,7 +726,7 @@ internal class AndroidLanDiscoveryTransport(
                 )
             }
             if (!lease.isActive()) return
-            runCatching { handle.requestServiceInfo(event.type, event.name, true) }
+            runCatching { handle.requestServiceInfoAsync(event.type, event.name, true, false) }
         }
 
         override fun serviceRemoved(event: ServiceEvent) {
@@ -776,7 +779,10 @@ internal class AndroidLanDiscoveryTransport(
                     withdrawInvalidResolution(event.name, lease, "service/TXT identity mismatch")
                     return@publishIfActive
                 }
-                val candidates = info.inetAddresses.toList()
+                val candidates = scopeAndroidWireLinkLocalCandidates(
+                    info.inetAddresses.toList(),
+                    runCatching { handle.boundNetworkInterface }.getOrNull()
+                )
                 val hosts = if (policy != null) {
                     candidates.mapNotNull { it.hostAddress }.filter(policy::allows)
                         .distinct().take(LanConstants.MAX_DIAL_CANDIDATES)
@@ -832,7 +838,11 @@ internal class AndroidLanDiscoveryTransport(
     // ──────────────────────────────────────────────────────────────────
 
     private fun acquireMulticastLockIfNeeded() {
-        if (multicastLock != null) return
+        val existing = multicastLock
+        if (existing != null) {
+            if (!existing.isHeld) existing.acquire()
+            return
+        }
         val wm = wifi ?: return
         val lock = wm.createMulticastLock("p2pkit-mdns")
         lock.setReferenceCounted(false)
@@ -877,6 +887,7 @@ internal class AndroidLanDiscoveryTransport(
             val request = NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                 .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .build()
             try {
                 connectivity.registerNetworkCallback(request, cb)
@@ -924,6 +935,10 @@ internal class AndroidLanDiscoveryTransport(
 
                 while (isActive) {
                     delay(INTERFACE_WATCH_INTERVAL_MS)
+                    val hasTrackedConnectivityNetwork = synchronized(networkLock) {
+                        policy == null && observedNetwork != null
+                    }
+                    if (hasTrackedConnectivityNetwork) continue
                     val next = withContext(Dispatchers.IO) {
                         androidLanInterfaceFingerprint()
                     }
@@ -937,7 +952,6 @@ internal class AndroidLanDiscoveryTransport(
                             )
                             coordinator.scheduleRebind(
                                 reason = "AP/tether interface/address set changed",
-                                force = true,
                                 admit = lease::isActive
                             )
                         }
@@ -975,6 +989,10 @@ internal class AndroidLanDiscoveryTransport(
         object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 publishForCurrentWatcher(lease) {
+                    if (!isSafeAndroidLanNetwork(connectivity, network)) {
+                        Log.d(TAG, "NetworkCallback.onAvailable: ignoring non-LAN network $network")
+                        return@publishForCurrentWatcher
+                    }
                     val previous = observedNetwork
                     observedNetwork = network
                     // registerNetworkCallback reports the currently available
@@ -1005,7 +1023,6 @@ internal class AndroidLanDiscoveryTransport(
                         Log.d(TAG, "NetworkCallback.onLinkPropertiesChanged: $network")
                         coordinator.scheduleRebind(
                             reason = "LAN addresses changed on $network",
-                            force = true,
                             admit = lease::isActive
                         )
                     }
@@ -1213,12 +1230,37 @@ internal fun selectRoutableHosts(
     }
     return admitted
         .sortedWith(compareBy<IndexedValue<InetAddress>>(
-            { if (it.value is Inet4Address) 0 else 1 },
+            { androidLanCandidatePreferenceRank(it.value) },
             { it.index }
         ))
         .mapNotNull { it.value.hostAddress }
         .distinct()
         .take(LanConstants.MAX_DIAL_CANDIDATES)
+}
+
+internal fun scopeAndroidWireLinkLocalCandidates(
+    candidates: List<InetAddress>,
+    boundInterface: NetworkInterface?
+): List<InetAddress> {
+    if (boundInterface == null) return candidates
+    return candidates.map { candidate ->
+        if (candidate is Inet6Address && candidate.isLinkLocalAddress && candidate.scopeId == 0) {
+            runCatching { Inet6Address.getByAddress(null, candidate.address, boundInterface) }
+                .getOrDefault(candidate)
+        } else {
+            candidate
+        }
+    }
+}
+
+private fun androidLanCandidatePreferenceRank(address: InetAddress): Int = when (address) {
+    is Inet4Address -> when {
+        address.isSiteLocalAddress -> 0
+        !address.isLinkLocalAddress -> 1
+        else -> 2
+    }
+    is Inet6Address -> if (!address.isLinkLocalAddress) 3 else 4
+    else -> 5
 }
 
 internal fun selectRoutableHost(candidates: List<InetAddress>): String? =

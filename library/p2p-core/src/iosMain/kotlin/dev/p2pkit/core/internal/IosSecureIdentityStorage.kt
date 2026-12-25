@@ -27,11 +27,15 @@ import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
+import platform.CoreFoundation.CFDataAppendBytes
 import platform.CoreFoundation.CFDataCreate
+import platform.CoreFoundation.CFDataCreateMutable
 import platform.CoreFoundation.CFDataGetBytes
 import platform.CoreFoundation.CFDataGetLength
+import platform.CoreFoundation.CFDataGetMutableBytePtr
 import platform.CoreFoundation.CFDataGetTypeID
 import platform.CoreFoundation.CFDataRef
+import platform.CoreFoundation.CFMutableDataRef
 import platform.CoreFoundation.CFDictionaryCreateMutable
 import platform.CoreFoundation.CFDictionaryRef
 import platform.CoreFoundation.CFDictionarySetValue
@@ -49,6 +53,7 @@ import platform.CoreFoundation.kCFTypeDictionaryValueCallBacks
 import platform.Foundation.NSApplicationSupportDirectory
 import platform.Foundation.NSData
 import platform.Foundation.NSDataWritingAtomic
+import platform.Foundation.NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication
 import platform.Foundation.NSError
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSLock
@@ -565,7 +570,7 @@ internal class SecurityFrameworkIdentityKeychain(
             CFRelease(dictionary)
             throw keychainContractError("Could not encode the Keychain account")
         }
-        var dataRef: CFDataRef? = null
+        var dataRef: CFMutableDataRef? = null
         try {
             CFDictionarySetValue(dictionary, kSecClass, kSecClassGenericPassword)
             CFDictionarySetValue(dictionary, kSecAttrService, serviceRef)
@@ -586,25 +591,35 @@ internal class SecurityFrameworkIdentityKeychain(
             }
             return block(dictionary)
         } finally {
-            dataRef?.let(::CFRelease)
+            dataRef?.let { ref ->
+                wipeAndReleaseMutableCfData(ref)
+            }
             CFRelease(accountRef)
             CFRelease(serviceRef)
             CFRelease(dictionary)
         }
     }
 
-    private fun createCfData(bytes: ByteArray): CFDataRef {
-        if (bytes.isEmpty()) {
-            return CFDataCreate(kCFAllocatorDefault, null, 0)
-                ?: throw keychainContractError("Could not allocate empty Keychain data")
+    private fun createCfData(bytes: ByteArray): CFMutableDataRef {
+        val mutable = CFDataCreateMutable(kCFAllocatorDefault, bytes.size.toLong())
+            ?: throw keychainContractError("Could not allocate Keychain identity data")
+        if (bytes.isNotEmpty()) {
+            bytes.usePinned { pinned ->
+                CFDataAppendBytes(mutable, pinned.addressOf(0).reinterpret(), bytes.size.toLong())
+            }
         }
-        return bytes.usePinned { pinned ->
-            CFDataCreate(
-                allocator = kCFAllocatorDefault,
-                bytes = pinned.addressOf(0).reinterpret(),
-                length = bytes.size.toLong()
-            )
-        } ?: throw keychainContractError("Could not allocate Keychain identity data")
+        return mutable
+    }
+
+    private fun wipeAndReleaseMutableCfData(data: CFMutableDataRef) {
+        val len = CFDataGetLength(data)
+        if (len > 0L) {
+            val ptr = CFDataGetMutableBytePtr(data)
+            if (ptr != null) {
+                platform.posix.memset(ptr, 0, len.toULong())
+            }
+        }
+        CFRelease(data)
     }
 
     private fun copyCfData(data: CFDataRef): ByteArray {
@@ -732,7 +747,11 @@ internal class FoundationIdentityMarkerStore(
         memScoped {
             val error = alloc<ObjCObjectVar<NSError?>>()
             error.value = null
-            if (!data.writeToFile(path, NSDataWritingAtomic, error.ptr)) {
+            // Align marker file protection with Keychain's AfterFirstUnlockThisDeviceOnly
+            // so apps using default NSFileProtectionComplete do not fail identity load while locked.
+            val options = NSDataWritingAtomic or
+                NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication
+            if (!data.writeToFile(path, options, error.ptr)) {
                 throw fileFailure("write", "Failed to atomically write iOS identity marker", error.value)
             }
         }
@@ -839,14 +858,24 @@ internal class FoundationIdentityMarkerStore(
     }
 
     private fun synchronizePath(path: String, operation: String) {
-        val descriptor = open(path, O_RDONLY)
-        if (descriptor < 0) {
-            throw posixFailure(operation, "Failed to open iOS identity state for synchronization", errno)
+        var descriptor: Int
+        while (true) {
+            descriptor = open(path, O_RDONLY)
+            if (descriptor >= 0) break
+            val code = errno
+            if (code == platform.posix.EINTR) continue
+            throw posixFailure(operation, "Failed to open iOS identity state for synchronization", code)
         }
         var primaryFailure: Throwable? = null
         try {
-            if (fsync(descriptor) != 0) {
-                throw posixFailure(operation, "Failed to durably synchronize iOS identity state", errno)
+            while (true) {
+                if (platform.posix.fcntl(descriptor, 51) == 0) break // F_FULLFSYNC
+                val fullSyncErr = errno
+                if (fullSyncErr == platform.posix.EINTR) continue
+                if (fsync(descriptor) == 0) break
+                val syncErr = errno
+                if (syncErr == platform.posix.EINTR) continue
+                throw posixFailure(operation, "Failed to durably synchronize iOS identity state", syncErr)
             }
         } catch (error: Throwable) {
             primaryFailure = error

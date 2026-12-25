@@ -299,6 +299,11 @@ internal class IosRawConnection private constructor(
             // deadline; an outer caller timeout/cancellation propagates.
             val completed = withTimeoutOrNull(WRITE_TIMEOUT_MILLIS) {
                 suspendCancellableCoroutine<Unit> { cont ->
+                    cont.invokeOnCancellation {
+                        // Cancelling only the Kotlin continuation does not cancel
+                        // Network.framework's outstanding send operation.
+                        cancelNow("write cancelled")
+                    }
                     bytes.usePinned { pinned ->
                         p2pkit_nw_connection_send_default(
                             connection = connection,
@@ -320,10 +325,12 @@ internal class IosRawConnection private constructor(
                                     closed = true
                                     _state.value = ConnectionState.Closed
                                     cancelOnce("write error")
-                                    cont.resumeWithException(
-                                        NetworkException("nw_connection_send failed")
-                                    )
-                                } else {
+                                    if (cont.isActive) {
+                                        cont.resumeWithException(
+                                            NetworkException("nw_connection_send failed")
+                                        )
+                                    }
+                                } else if (cont.isActive) {
                                     cont.resume(Unit)
                                 }
                                 return@sendCompletion
@@ -357,6 +364,7 @@ internal class IosRawConnection private constructor(
         if (policy != null) requireAllowedPath()
         while (!closed) {
             if (policy != null) requireAllowedPath()
+            var halfClosed = false
             val chunk: ByteArray? = suspendCancellableCoroutine { cont ->
                 cont.invokeOnCancellation {
                     // Cancelling only the Kotlin continuation does not cancel
@@ -378,29 +386,19 @@ internal class IosRawConnection private constructor(
                             closed = true
                             _state.value = ConnectionState.Closed
                             cancelOnce("read error")
-                            cont.resume(null)
+                            if (cont.isActive) cont.resume(null)
                         } else if (isComplete && (out == null || out.isEmpty())) {
                             IosLanDebug.log("conn", "read: EOF (isComplete + empty) — closing")
                             closed = true
                             _state.value = ConnectionState.Closed
                             cancelOnce("read EOF")
-                            cont.resume(null)
+                            if (cont.isActive) cont.resume(null)
                         } else {
-                            // Successful chunk — intentionally silent. With
-                            // a chatty session every receive would spam the
-                            // log; we only surface anomalies (error, EOF, or
-                            // a half-close via isComplete on a non-empty
-                            // chunk, logged below).
-                            cont.resume(out ?: ByteArray(0))
-                            if (isComplete) {
-                                IosLanDebug.log(
-                                    "conn",
-                                    "read: half-close (isComplete on non-empty chunk) — closing"
-                                )
-                                closed = true
-                                _state.value = ConnectionState.Closed
-                                cancelOnce("read half-close")
-                            }
+                            // Successful chunk — defer half-close cancellation until AFTER
+                            // policy.allowsAppleConnection() + emit(chunk) so Organization LAN
+                            // does not reject the peer's final chunk due to a concurrent cancel.
+                            if (isComplete) halfClosed = true
+                            if (cont.isActive) cont.resume(out ?: ByteArray(0))
                         }
                         return@receiveCompletion
                     }
@@ -413,6 +411,16 @@ internal class IosRawConnection private constructor(
                     throw NetworkException("Organization LAN receive path cannot be verified")
                 }
                 emit(chunk)
+            }
+            if (halfClosed) {
+                IosLanDebug.log(
+                    "conn",
+                    "read: half-close (isComplete on non-empty chunk) — closing"
+                )
+                closed = true
+                _state.value = ConnectionState.Closed
+                cancelOnce("read half-close")
+                break
             }
         }
         IosLanDebug.log("conn", "read: flow collector ending (closed=$closed)")

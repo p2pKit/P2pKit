@@ -37,5 +37,7 @@ internal fun buildJmdnsServiceInfo(registration: LanServiceRegistration, localPe
         /* weight = */ 0,
         /* priority = */ 0,
         properties
-    )
+    ).apply {
+        setNoAutoRename(true)
+    }
 }

@@ -14,11 +14,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import platform.Foundation.NSLock
 import platform.Network.nw_interface_type_cellular
+import platform.Network.nw_interface_type_other
 import platform.Network.nw_interface_type_wifi
 import platform.Network.nw_interface_type_wired
 import platform.Network.nw_path_get_status
 import platform.Network.nw_path_monitor_cancel
 import platform.Network.nw_path_monitor_create
+import platform.Network.nw_path_monitor_prohibit_interface_type
 import platform.Network.nw_path_monitor_set_queue
 import platform.Network.nw_path_monitor_set_update_handler
 import platform.Network.nw_path_monitor_start
@@ -83,28 +85,25 @@ internal class IosNetworkPathObserver(
             logger.warn("nw_path_monitor_create returned null; path observer will report Unknown")
             return@withLock
         }
+        // Mirror the LAN transport's cellular prohibition so offline Wi-Fi, Personal Hotspot,
+        // and AWDL paths are evaluated independently of the internet cellular default route.
+        nw_path_monitor_prohibit_interface_type(m, nw_interface_type_cellular)
         nw_path_monitor_set_queue(m, queue)
         val generation = checkNotNull(withCallbackStateLock { callbackState.begin() })
         nw_path_monitor_set_update_handler(m) { path ->
             val s = nw_path_get_status(path)
-            // AUDIT-2026-06: the LAN data transport prohibits cellular
-            // (nw_parameters_prohibit_interface_type(cellular)), so a path that
-            // is "satisfied" over CELLULAR ONLY is unusable for LAN. Reporting
-            // it as Satisfied would wake the reconnect machinery to re-dial a
-            // peer it can never reach over cellular — a reconnect storm during a
-            // Wi-Fi gap. Mirror the transport's prohibition: a cellular-only
-            // satisfied path maps to Unsatisfied; Wi-Fi/wired (even if cellular
-            // is also present) stays Satisfied.
             val usesCellular = nw_path_uses_interface_type(path, nw_interface_type_cellular)
             val usesWifi = nw_path_uses_interface_type(path, nw_interface_type_wifi)
             val usesWired = nw_path_uses_interface_type(path, nw_interface_type_wired)
-            val cellularOnly = usesCellular && !usesWifi && !usesWired
-            val mapped: NetworkPathStatus = when {
-                s == nw_path_status_satisfied && cellularOnly -> NetworkPathStatus.Unsatisfied
-                s == nw_path_status_satisfied -> NetworkPathStatus.Satisfied
-                s == nw_path_status_unsatisfied -> NetworkPathStatus.Unsatisfied
-                else -> NetworkPathStatus.Unknown
-            }
+            val usesOther = nw_path_uses_interface_type(path, nw_interface_type_other)
+            val mapped = mapIosNetworkPathStatus(
+                isSatisfied = s == nw_path_status_satisfied,
+                isUnsatisfied = s == nw_path_status_unsatisfied,
+                usesCellular = usesCellular,
+                usesWifi = usesWifi,
+                usesWired = usesWired,
+                usesOther = usesOther,
+            )
             withCallbackStateLock {
                 callbackState.publish(generation, mapped)?.let { _status.value = it }
             }
@@ -132,5 +131,24 @@ internal class IosNetworkPathObserver(
         } finally {
             callbackStateLock.unlock()
         }
+    }
+}
+
+internal fun mapIosNetworkPathStatus(
+    isSatisfied: Boolean,
+    isUnsatisfied: Boolean,
+    usesCellular: Boolean,
+    usesWifi: Boolean,
+    usesWired: Boolean,
+    usesOther: Boolean,
+): NetworkPathStatus {
+    // Personal Hotspot and AWDL report nw_interface_type_other; only strictly cellular-only
+    // paths without Wi-Fi, wired, or other local interfaces map to Unsatisfied.
+    val cellularOnly = usesCellular && !usesWifi && !usesWired && !usesOther
+    return when {
+        isSatisfied && cellularOnly -> NetworkPathStatus.Unsatisfied
+        isSatisfied -> NetworkPathStatus.Satisfied
+        isUnsatisfied -> NetworkPathStatus.Unsatisfied
+        else -> NetworkPathStatus.Unknown
     }
 }

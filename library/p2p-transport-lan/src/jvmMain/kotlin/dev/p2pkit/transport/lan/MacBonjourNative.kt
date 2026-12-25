@@ -46,7 +46,9 @@ internal fun decodeMacBonjourEvent(bytes: ByteArray, expectedIndex: Int): MacBon
     check(error == 0 && nameLength > 0)
     check(if (kind == 3) port > 0 else port == 0 && txtLength == 0)
     val name = bytes.decodeToString(24, 24 + nameLength, throwOnInvalidSequence = true)
-    check(validDiscoveryPeerIdOrNull(name) != null)
+    if (kind != 1 && kind != 2) {
+        check(validDiscoveryPeerIdOrNull(name) != null)
+    }
     return MacBonjourEvent(kind, index, name, port, bytes.copyOfRange(24 + nameLength, 24 + nameLength + txtLength))
 }
 

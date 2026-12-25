@@ -224,6 +224,10 @@ internal class SessionManager(
     /** A timed-out refresh retains this permit until its actual worker exits. */
     private val discoveryRefreshGate = Semaphore(1)
 
+    /** Coalesces simultaneous reconnect discovery refreshes onto one active wave. */
+    private val refreshCoalesceLock = Mutex()
+    private var inFlightRefresh: CompletableDeferred<BoundedOperationResult<Unit>>? = null
+
     /**
      * Initial incoming and outgoing setups are registered before their
      * handshake coroutine starts. Terminal shutdown seals this registry and
@@ -239,7 +243,10 @@ internal class SessionManager(
 
     private val _incomingSessions = MutableSharedFlow<P2pSession>(
         replay = 0,
-        extraBufferCapacity = 64,
+        extraBufferCapacity = maxOf(
+            64,
+            (sessionProfile?.maxTrustedSessions ?: 0) + (sessionProfile?.maxEnrollmentSessions ?: 0)
+        ),
         onBufferOverflow = BufferOverflow.SUSPEND
     )
     val incomingSessions: SharedFlow<P2pSession> = _incomingSessions.asSharedFlow()
@@ -336,6 +343,11 @@ internal class SessionManager(
                 is ConnectDecision.JoinPending -> {
                     val joined = try {
                         decision.deferred.await()
+                    } catch (cause: CancellationException) {
+                        // Propagate our own cancellation; if only the connecting
+                        // leader was cancelled, re-enter the loop to retry cleanly.
+                        currentCoroutineContext().ensureActive()
+                        continue
                     } catch (cause: Throwable) {
                         // A concurrent unpinned/wrong-pinned attempt does not
                         // get to erase this caller's explicit authorization.
@@ -1087,6 +1099,7 @@ internal class SessionManager(
         outboundTransport: DataTransport? = null
     ): HandshakeOutputs {
         var selectedConnection: RawConnection? = null
+        var securityEngineEntered = false
         var eventChannel: Channel<ProtocolEvent>? = null
         var readerJob: Job? = null
         var transferred = false
@@ -1104,6 +1117,7 @@ internal class SessionManager(
                         val engine = checkNotNull(authenticatedSecurity) {
                             "Authenticated v2 requires the built-in security engine"
                         }
+                        securityEngineEntered = true
                         engine.establish(
                             rawConnection = rawConnection,
                             parentScope = scope,
@@ -1198,6 +1212,15 @@ internal class SessionManager(
                     logger = logger
                 )
 
+                if (sessionProfile != null &&
+                    !protocolState.supports(ProtocolFeatures.APP_MESSAGE_ENVELOPE_V1)
+                ) {
+                    sendHandshakeErrorBestEffort(connection, "missing required envelope feature")
+                    throw P2pError.ProtocolError(
+                        "Restricted session requires ${ProtocolFeatures.APP_MESSAGE_ENVELOPE_V1}"
+                    )
+                }
+
                 val peerIdentity = when (securityMode) {
                     is SecurityMode.AuthenticatedV2 -> {
                         val authenticated = checkNotNull(peerIdentityBeforeHello)
@@ -1263,11 +1286,17 @@ internal class SessionManager(
                     rawConnection,
                     selectedConnection,
                     readerJob,
+                    securityEngineEntered = securityEngineEntered,
                     sendCleanClose = true
                 )?.let(e::addSuppressed)
                 throw e
             }
-            cleanupHandshake(rawConnection, selectedConnection, readerJob)?.let(e::addSuppressed)
+            cleanupHandshake(
+                rawConnection,
+                selectedConnection,
+                readerJob,
+                securityEngineEntered = securityEngineEntered
+            )?.let(e::addSuppressed)
             throw if (securityMode is SecurityMode.AuthenticatedV2) {
                 P2pError.AuthenticationFailed(
                     "Authenticated protocol v2 setup timed out after $setupTimeoutMillis ms"
@@ -1282,14 +1311,25 @@ internal class SessionManager(
                 rawConnection,
                 selectedConnection,
                 readerJob,
+                securityEngineEntered = securityEngineEntered,
                 sendCleanClose = true
             )?.let(e::addSuppressed)
             throw e
         } catch (e: P2pError) {
-            cleanupHandshake(rawConnection, selectedConnection, readerJob)?.let(e::addSuppressed)
+            cleanupHandshake(
+                rawConnection,
+                selectedConnection,
+                readerJob,
+                securityEngineEntered = securityEngineEntered
+            )?.let(e::addSuppressed)
             throw e
         } catch (e: Throwable) {
-            cleanupHandshake(rawConnection, selectedConnection, readerJob)?.let(e::addSuppressed)
+            cleanupHandshake(
+                rawConnection,
+                selectedConnection,
+                readerJob,
+                securityEngineEntered = securityEngineEntered
+            )?.let(e::addSuppressed)
             throw if (securityMode is SecurityMode.AuthenticatedV2) {
                 P2pError.AuthenticationFailed(
                     "Authenticated protocol v2 setup failed"
@@ -1308,14 +1348,14 @@ internal class SessionManager(
         rawConnection: RawConnection,
         selectedConnection: RawConnection?,
         readerJob: Job?,
+        securityEngineEntered: Boolean = false,
         sendCleanClose: Boolean = false
     ): Throwable? = withContext(NonCancellable) {
         val issues = mutableListOf<CleanupIssue>()
-        // Before a secure stream is returned, AuthenticatedV2SecurityEngine
-        // exclusively owns and closes rawConnection on every failure. Closing
-        // it again here would violate close-once transport contracts.
+        // Once AuthenticatedV2SecurityEngine.establish is entered, it exclusively
+        // owns and closes rawConnection on failure. Before entry, we still own it.
         val connectionToClose = selectedConnection ?: rawConnection.takeIf {
-            securityMode !is SecurityMode.AuthenticatedV2
+            !securityEngineEntered
         }
         // Targeted setup cancellation happens while the transport is still
         // open. Keep the reader alive until CLOSE has had its bounded send
@@ -1330,17 +1370,20 @@ internal class SessionManager(
         } else {
             null
         }
-        readerJob?.cancel()
-        if (connectionToClose != null) {
-            captureCleanupIssue(
-                resource = "handshake connection",
-                timeoutMillis = HANDSHAKE_CLEANUP_TIMEOUT_MS,
-                preserveCancellation = false
-            ) {
-                connectionToClose.close()
-            }?.let(issues::add)
+        try {
+            readerJob?.cancel()
+            if (connectionToClose != null) {
+                captureCleanupIssue(
+                    resource = "handshake connection",
+                    timeoutMillis = HANDSHAKE_CLEANUP_TIMEOUT_MS,
+                    preserveCancellation = false
+                ) {
+                    connectionToClose.close()
+                }?.let(issues::add)
+            }
+        } finally {
+            closeSend?.cancel()
         }
-        closeSend?.cancel()
         closeSend?.let { sender ->
             captureCleanupIssue(
                 resource = "handshake CLOSE sender",
@@ -1453,34 +1496,28 @@ internal class SessionManager(
             var lastResolvedHints = originalInternalPeer.transportHints
             val peerShort = expectedPeer.id.value.take(8)
             val cachedStr = renderHints(originalInternalPeer.transportHints)
-            // V0.4-DISCOVERY-REFRESH: ask every discovery transport to send
-            // a fresh active query before the first dial. Closes the gap
-            // where the remote peer rebound to a new port but our NSD cache
-            // hasn't observed the re-announcement yet — the active query
-            // forces the remote responder to answer with its current state.
-            // Errors are caught + logged but do not block the retry loop.
-            logger.info(
-                "reconnect: refresh requested peer=$peerShort name=${expectedPeer.name}"
-            )
-            runDiscoveryRefresh(peerShort, "initial")
+            val isManualPeer = originalInternalPeer.origin == PeerOrigin.Manual
+            if (!isManualPeer) {
+                // V0.4-DISCOVERY-REFRESH: ask every discovery transport to send
+                // a fresh active query before the first dial. Manual peers bypass
+                // mDNS discovery and keep their explicit endpoint hints.
+                logger.info(
+                    "reconnect: refresh requested peer=$peerShort name=${expectedPeer.name}"
+                )
+                runDiscoveryRefresh(peerShort, "initial")
+            }
 
-            // V0.5-PERIODIC-REFRESH (Phase 2.5): the one-shot refresh above
-            // fires the moment we enter `Reconnecting`, but if the remote
-            // peer's Wi-Fi is still down at that instant its re-announce
-            // hasn't been sent yet — by the time it lands seconds later, our
-            // single refresh window has already passed and every subsequent
-            // dial uses the stale port from JmDNS's cache. Launching a
-            // background loop that refires `refreshDiscovery()` every ~3s
-            // (with small jitter to desync concurrent reconnects) keeps the
-            // local NSD cache aligned with the remote's actual state
-            // throughout the entire retry budget. Cancelled in the `finally`
-            // below on every exit path — success, exhaustion, or session
-            // state change.
-            val periodicRefreshJob = launchPeriodicRefresh(
-                ownerScope = CoroutineScope(currentCoroutineContext()),
-                session = session,
-                peerShort = peerShort
-            )
+            // V0.5-PERIODIC-REFRESH (Phase 2.5): keep the local NSD cache
+            // aligned with discovered peers throughout the retry budget.
+            val periodicRefreshJob = if (isManualPeer) {
+                null
+            } else {
+                launchPeriodicRefresh(
+                    ownerScope = CoroutineScope(currentCoroutineContext()),
+                    session = session,
+                    peerShort = peerShort
+                )
+            }
             // Start from the baseline captured at the Reconnecting edge by
             // [onWillReconnect] (NOT a fresh read here — refreshDiscovery above
             // can take long enough under load that a Satisfied landing during
@@ -1509,10 +1546,15 @@ internal class SessionManager(
                             )
                             kotlin.random.Random.Default.nextLong(cap + 1)
                         }
-                        withTimeoutOrNull(minOf(retryDelay, remainingRecoveryMillis())) {
+                        val wokeOnPath = withTimeoutOrNull(minOf(retryDelay, remainingRecoveryMillis())) {
                             pathSatisfiedGeneration.first { it != lastPathGen }
                         }
                         lastPathGen = pathSatisfiedGeneration.value
+                        if (wokeOnPath != null && sessionProfile != null) {
+                            val desync = kotlin.random.Random.Default.nextLong(251L)
+                                .coerceAtMost(remainingRecoveryMillis())
+                            if (desync > 0L) delay(desync)
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     }
@@ -1611,7 +1653,7 @@ internal class SessionManager(
                     }
 
                     val handshake = outcome.getOrElse { e ->
-                        if (e is CancellationException) throw e
+                        if (e is CancellationException || e is Error) throw e
                         logger.warn(
                             "reconnect: attempt=$attempt/${policy.maxAttempts} peer=$peerShort " +
                                 "name=${expectedPeer.name} FAILED dialed=$dialedStr source=$source " +
@@ -1686,7 +1728,7 @@ internal class SessionManager(
                 session.markFailedAfterExhaustion()
             } finally {
                 withContext(NonCancellable) {
-                    periodicRefreshJob.cancelAndJoin()
+                    periodicRefreshJob?.cancelAndJoin()
                 }
             }
         }
@@ -1757,18 +1799,49 @@ internal class SessionManager(
          * reconnect ticks from accumulating detached refresh operations.
          */
         private suspend fun runDiscoveryRefresh(peerShort: String, phase: String) {
-            when (
-                val result = runBoundedIndependentOperation(
-                    timeoutMillis = discoveryRefreshTimeoutMillis,
-                    // A transport callback can throw CancellationException
-                    // without cancelling this reconnect job. Treat that as a
-                    // refresh failure; genuine caller cancellation is still
-                    // detected from the awaiting coroutine's inactive Job.
-                    preserveCancellation = false,
-                    operationGate = discoveryRefreshGate,
-                    operation = refreshDiscovery
+            val (owner, shared) = refreshCoalesceLock.withLock {
+                val existing = inFlightRefresh
+                if (existing != null) {
+                    false to existing
+                } else {
+                    val created = CompletableDeferred<BoundedOperationResult<Unit>>()
+                    inFlightRefresh = created
+                    true to created
+                }
+            }
+            val result = if (owner) {
+                var outcome: BoundedOperationResult<Unit> = BoundedOperationResult.TimedOut(
+                    discoveryRefreshTimeoutMillis,
+                    IllegalStateException("discovery refresh cancelled before completion")
                 )
-            ) {
+                try {
+                    outcome = runBoundedIndependentOperation(
+                        timeoutMillis = discoveryRefreshTimeoutMillis,
+                        // A transport callback can throw CancellationException
+                        // without cancelling this reconnect job. Treat that as a
+                        // refresh failure; genuine caller cancellation is still
+                        // detected from the awaiting coroutine's inactive Job.
+                        preserveCancellation = false,
+                        operationGate = discoveryRefreshGate,
+                        operation = refreshDiscovery
+                    )
+                    outcome
+                } finally {
+                    withContext(NonCancellable) {
+                        refreshCoalesceLock.withLock {
+                            if (inFlightRefresh === shared) inFlightRefresh = null
+                        }
+                        shared.complete(outcome)
+                    }
+                }
+            } else {
+                withTimeoutOrNull(discoveryRefreshTimeoutMillis) { shared.await() }
+                    ?: BoundedOperationResult.TimedOut(
+                        discoveryRefreshTimeoutMillis,
+                        IllegalStateException("coalesced discovery refresh timed out")
+                    )
+            }
+            when (result) {
                 is BoundedOperationResult.Success -> logger.info(
                     "reconnect: refresh complete phase=$phase peer=$peerShort " +
                         "name=${expectedPeer.name}"

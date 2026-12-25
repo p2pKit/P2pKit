@@ -815,6 +815,9 @@ public abstract class DNSRecord extends DNSEntry {
 
                 // tiebreaker test
                 if (info.isProbing() && comparison > 0) {
+                    if (info.isNoAutoRename()) {
+                        return false;
+                    }
                     // We lost the tie-break
                     String oldName = info.getQualifiedName().toLowerCase();
                     String replacement = NameRegister.Factory.getRegistry().incrementName(
@@ -845,6 +848,9 @@ public abstract class DNSRecord extends DNSEntry {
             ServiceInfoImpl info = (ServiceInfoImpl) dns.getServices().get(this.getKey());
             if (info != null && (_port != info.getPort() || !_server.equalsIgnoreCase(dns.getLocalHost().getName()))) {
                 logger.debug("handleResponse() Denial detected");
+                if (info.isNoAutoRename()) {
+                    return false;
+                }
 
                 if (info.isProbing()) {
                     String oldName = info.getQualifiedName().toLowerCase();

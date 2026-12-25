@@ -8,7 +8,8 @@ internal data class AndroidLanDialRoute(
     val network: Network?,
     val localAddress: InetAddress,
     val fingerprint: String,
-    val revision: Long = 0
+    val revision: Long = 0,
+    val localAddresses: List<LanInterfaceAddress> = emptyList()
 )
 
 /**
@@ -61,6 +62,7 @@ internal class AndroidLanNetworkState(
         AndroidLanDialRoute(
             network = network,
             localAddress = address,
-            fingerprint = fingerprint
+            fingerprint = fingerprint,
+            localAddresses = localAddresses
         )
 }

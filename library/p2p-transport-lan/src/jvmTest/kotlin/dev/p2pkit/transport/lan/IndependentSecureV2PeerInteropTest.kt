@@ -300,7 +300,14 @@ class IndependentSecureV2PeerInteropTest {
             assertFails("Scenario '$scenario' must fail closed during connect/handshake") {
                 withTimeout(TIMEOUT_MS) { kit.connect(discovered, pythonFp) }
             }
-            peerProc.awaitResult()
+            val result = peerProc.awaitResult()
+            if (scenario == "duplicate-escaped-hello") {
+                assertEquals(
+                    "1",
+                    result["rejected"],
+                    "duplicate-escaped-hello must be rejected promptly rather than timing out"
+                )
+            }
             kit.stop()
         }
     }

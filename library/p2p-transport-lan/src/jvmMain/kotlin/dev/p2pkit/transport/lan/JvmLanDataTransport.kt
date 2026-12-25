@@ -680,8 +680,20 @@ internal class JvmLanDataTransport(
         if (actual.isLoopbackAddress && remote.isLoopbackAddress) return true
         val provider = selectedLanAddress ?: return true
         val selected = runCatching(provider).getOrNull() ?: return false
-        return selected.hostAddress == actual.hostAddress
+        if (selected.hostAddress == actual.hostAddress) return true
+        if (actual.isLoopbackAddress || actual.isAnyLocalAddress || actual.isMulticastAddress) return false
+        // Allow dual-stack sibling addresses (e.g. IPv6 on the same selected LAN
+        // interface whose primary JmDNS bind address is IPv4) without admitting
+        // connections arriving on excluded interfaces.
+        return sameSelectedLocalInterface(selected, actual)
     }
+
+    private fun sameSelectedLocalInterface(selected: InetAddress, actual: InetAddress): Boolean =
+        runCatching {
+            val selectedIf = java.net.NetworkInterface.getByInetAddress(selected) ?: return@runCatching false
+            val actualIf = java.net.NetworkInterface.getByInetAddress(actual) ?: return@runCatching false
+            selectedIf == actualIf
+        }.getOrDefault(false)
 
     private fun selectedTarget(selected: OrganizationLan): JvmLanBindTarget? =
         if (macBinding == null) organizationJvmTarget(selected) else macBinding.target()

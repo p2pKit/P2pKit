@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -134,6 +135,7 @@ internal class RpcClientEngine(
     private suspend fun observe(owner: Attachment) {
         val current = owner.link
         combine(current.transportState, current.generation) { state, info -> state to info.generation }
+            .distinctUntilChanged()
             .collectLatest { (transport, generation) ->
                 val negotiation = lock.withLock {
                     if (attachment !== owner) return@collectLatest
@@ -182,8 +184,10 @@ internal class RpcClientEngine(
     suspend fun detach(current: RpcLink) {
         val monitor = lock.withLock {
             val owner = attachment?.takeIf { it.link === current } ?: return
-            val state = if (current.failure.value != null) RpcConnectionState.Failed
-            else RpcConnectionState.Disconnected
+            val failed = current.failure.value != null ||
+                current.transportState.value == ConnectionState.Failed ||
+                current.generation.value.lastFailure != null
+            val state = if (failed) RpcConnectionState.Failed else RpcConnectionState.Disconnected
             detachLocked(owner, state)
             owner.monitor
         }
@@ -348,7 +352,9 @@ internal class RpcClientEngine(
                     if (attempt > 1) {
                         observation?.change(RpcCallStage.Recovering, clock.now() - started, active.evidence.value)
                         val cap = minOf(2_000L, 100L shl (attempt - 2))
-                        delay(maxOf(retryAfter, jitter(cap)).coerceAtMost((deadline - clock.now()).coerceAtLeast(0)))
+                        val wait = if (retryAfter > 0L) retryAfter + jitter(cap) else jitter(cap)
+                        retryAfter = 0L
+                        delay(wait.coerceAtMost((deadline - clock.now()).coerceAtLeast(0)))
                     }
                     val connected = waitForSameHost(owner, initial, deadline, active)
                     if (connected.incarnation != initial.incarnation) {
@@ -584,17 +590,32 @@ internal class RpcClientEngine(
         owner: Attachment, initial: RpcReady, deadline: Long, call: Pending,
     ): RpcReady {
         val current = owner.link
-        if (!owner.active.value) throw failure(call, RpcFailureKind.NotConnected)
-        current.failure.value?.let { throw failure(call, it) }
-        when (current.generation.value.lastFailure?.kind) {
-            SessionFailureKind.Authentication -> throw failure(call, RpcFailureKind.Authentication)
-            SessionFailureKind.Authorization -> throw failure(call, RpcFailureKind.Unauthorized)
-            SessionFailureKind.Protocol -> throw failure(call, RpcFailureKind.Protocol)
-            else -> Unit
+        fun throwIfTerminal(
+            active: Boolean,
+            transport: ConnectionState,
+            linkFailure: RpcFailureKind?,
+            sessionFailure: SessionFailureKind?,
+            defaultTerminalKind: RpcFailureKind,
+        ) {
+            linkFailure?.let { throw failure(call, it) }
+            when (sessionFailure) {
+                SessionFailureKind.Authentication -> throw failure(call, RpcFailureKind.Authentication)
+                SessionFailureKind.Authorization -> throw failure(call, RpcFailureKind.Unauthorized)
+                SessionFailureKind.Protocol -> throw failure(call, RpcFailureKind.Protocol)
+                else -> Unit
+            }
+            if (!active) throw failure(call, RpcFailureKind.NotConnected)
+            if (transport in TERMINAL_TRANSPORT_STATES) {
+                throw failure(call, defaultTerminalKind)
+            }
         }
-        if (current.transportState.value in TERMINAL_TRANSPORT_STATES) {
-            throw failure(call, RpcFailureKind.UnknownOutcome)
-        }
+        throwIfTerminal(
+            active = owner.active.value,
+            transport = current.transportState.value,
+            linkFailure = current.failure.value,
+            sessionFailure = current.generation.value.lastFailure?.kind,
+            defaultTerminalKind = RpcFailureKind.UnknownOutcome,
+        )
         val currentReady = owner.ready.value
         val result = if (
             currentReady != null &&
@@ -605,13 +626,22 @@ internal class RpcClientEngine(
             currentReady
         } else {
             withTimeout((deadline - clock.now()).coerceAtLeast(1)) {
-                combine(owner.ready, owner.active, current.transportState) { ready, active, transport ->
-                    if (!active || transport in TERMINAL_TRANSPORT_STATES) {
-                        throw failure(call, RpcFailureKind.NotConnected)
-                    }
+                combine(
+                    owner.ready,
+                    owner.active,
+                    current.transportState,
+                    current.failure,
+                    current.generation,
+                ) { ready, active, transport, linkFailure, info ->
+                    throwIfTerminal(
+                        active = active,
+                        transport = transport,
+                        linkFailure = linkFailure,
+                        sessionFailure = info.lastFailure?.kind,
+                        defaultTerminalKind = RpcFailureKind.NotConnected,
+                    )
                     ready?.takeIf {
-                        transport == ConnectionState.Connected &&
-                            it.generation == current.generation.value.generation
+                        transport == ConnectionState.Connected && it.generation == info.generation
                     }
                 }.first { it != null }
             }!!
@@ -667,6 +697,7 @@ internal class RpcClientEngine(
 
     private suspend fun protocolFailure(current: RpcLink): Nothing {
         stats.update { it.copy(protocolFailures = it.protocolFailures + 1) }
+        current.recordFailure(RpcFailureKind.Protocol)
         current.close()
         throw RpcFailure(RpcFailureKind.Protocol, RpcFailurePhase.Decoding)
     }

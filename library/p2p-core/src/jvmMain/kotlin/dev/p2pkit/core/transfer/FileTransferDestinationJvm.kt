@@ -4,7 +4,9 @@ import dev.p2pkit.core.P2pError
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.channels.Channels
 import java.nio.channels.FileChannel
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
@@ -12,6 +14,7 @@ import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
+import java.security.SecureRandom
 import kotlinx.io.Buffer
 import kotlinx.io.RawSink
 
@@ -82,7 +85,7 @@ internal class JvmDurableFileDestination(
     private val syncDirectory: (File) -> Unit = ::forceDirectory,
     private val usableSpace: (File) -> Long = { it.usableSpace },
     private val minimumFreeSpaceBytes: Long = DEFAULT_DURABLE_DESTINATION_MINIMUM_FREE_SPACE_BYTES,
-    private val openStream: (File) -> FileOutputStream = { FileOutputStream(it, false) },
+    private val openStream: (File) -> FileOutputStream = DEFAULT_JVM_OPEN_STREAM,
     stagingDirectory: File? = null
 ) : FileTransferDestination, StorageCapacityCheckingFileTransferDestination {
     private val target = target.absoluteFile
@@ -102,6 +105,7 @@ internal class JvmDurableFileDestination(
 
     private var temp: File? = null
     private var stream: FileOutputStream? = null
+    private var channel: FileChannel? = null
     private var sink: RawSink? = null
     private var state = DestinationState.NEW
 
@@ -122,13 +126,23 @@ internal class JvmDurableFileDestination(
     override fun openSink(): RawSink = synchronized(this) {
         check(state == DestinationState.NEW) { "Destination was already opened or terminal" }
         try {
-            val staging = createStagingFile(stagingParent, target.name)
-            temp = staging
-            val opened = openStream(staging)
-            stream = opened
-            BufferedFileOutputRawSink(opened).also {
-                sink = it
-                state = DestinationState.OPEN
+            if (openStream === DEFAULT_JVM_OPEN_STREAM) {
+                val (staging, openedChannel) = createAndOpenStagingChannel(stagingParent, target.name)
+                temp = staging
+                channel = openedChannel
+                BufferedChannelOutputRawSink(openedChannel).also {
+                    sink = it
+                    state = DestinationState.OPEN
+                }
+            } else {
+                val staging = createStagingFile(stagingParent, target.name)
+                temp = staging
+                val opened = openStream(staging)
+                stream = opened
+                BufferedFileOutputRawSink(opened).also {
+                    sink = it
+                    state = DestinationState.OPEN
+                }
             }
         } catch (failure: Throwable) {
             // A failed one-shot open still owns any staging file/stream it acquired.
@@ -153,12 +167,19 @@ internal class JvmDurableFileDestination(
                 DestinationState.OPEN -> Unit
             }
             val temp = checkNotNull(temp) { "Destination has no staging file" }
-            val opened = checkNotNull(stream) { "Destination was not opened" }
+            val openedChannel = channel
+            val openedStream = stream
+            check(openedChannel != null || openedStream != null) { "Destination was not opened" }
             sink?.flush()
-            opened.fd.sync()
+            if (openedChannel != null) {
+                openedChannel.force(true)
+            } else {
+                checkNotNull(openedStream).fd.sync()
+            }
             sink?.close()
             sink = null
             stream = null
+            channel = null
             java.nio.file.Files.move(
                 temp.toPath(),
                 target.toPath(),
@@ -182,12 +203,18 @@ internal class JvmDurableFileDestination(
 
             val failures = mutableListOf<AbortFailure>()
             val openedSink = sink
-            if (openedSink != null || stream != null) {
+            if (openedSink != null || stream != null || channel != null) {
                 try {
                     (openedSink as? BufferedFileOutputRawSink)?.discardBuffer()
-                    if (openedSink != null) closeSink(openedSink) else stream?.close()
+                    (openedSink as? BufferedChannelOutputRawSink)?.discardBuffer()
+                    when {
+                        openedSink != null -> closeSink(openedSink)
+                        channel != null -> channel?.close()
+                        else -> stream?.close()
+                    }
                     sink = null
                     stream = null
+                    channel = null
                 } catch (failure: Throwable) {
                     failures += AbortFailure("staging sink close", failure)
                 }
@@ -207,7 +234,7 @@ internal class JvmDurableFileDestination(
                 }
             }
 
-            if (sink == null && stream == null && temp?.exists() != true && failures.isEmpty()) {
+            if (sink == null && stream == null && channel == null && temp?.exists() != true && failures.isEmpty()) {
                 this.temp = null
                 state = DestinationState.ABORTED
                 return
@@ -235,6 +262,40 @@ private fun requireUnlinkedDirectoryPath(directory: File) {
         }
         component = component.parent ?: break
     }
+}
+
+private val DEFAULT_JVM_OPEN_STREAM: (File) -> FileOutputStream = { FileOutputStream(it, false) }
+private val JVM_STAGING_RANDOM: SecureRandom = SecureRandom()
+private const val JVM_HEX_CHARS: String = "0123456789abcdef"
+
+private fun createAndOpenStagingChannel(directory: File, targetName: String): Pair<File, FileChannel> {
+    val parent = directory.toPath()
+    val prefix = tempPrefix(targetName)
+    val supportsPosix = Files.getFileStore(parent).supportsFileAttributeView(PosixFileAttributeView::class.java)
+    val options = setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
+    val attrs = if (supportsPosix) {
+        arrayOf(PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+    } else {
+        emptyArray()
+    }
+    val entropy = ByteArray(16)
+    val hex = CharArray(32)
+    repeat(32) {
+        JVM_STAGING_RANDOM.nextBytes(entropy)
+        for (i in entropy.indices) {
+            val v = entropy[i].toInt() and 0xFF
+            hex[i * 2] = JVM_HEX_CHARS[v ushr 4]
+            hex[i * 2 + 1] = JVM_HEX_CHARS[v and 0x0F]
+        }
+        val candidate = parent.resolve("$prefix${hex.concatToString()}.part")
+        try {
+            val ch = FileChannel.open(candidate, options, *attrs)
+            return candidate.toFile() to ch
+        } catch (_: FileAlreadyExistsException) {
+            // Retry with fresh 128-bit random token.
+        }
+    }
+    throw IOException("Failed to create unique staging file in ${directory.absolutePath}")
 }
 
 private fun createStagingFile(directory: File, targetName: String): File {
@@ -281,7 +342,101 @@ internal fun tempPrefix(targetName: String): String {
     if (end > 0 && targetName[end - 1].isHighSurrogate()) {
         end -= 1
     }
-    return ".p2pkit-${targetName.substring(0, end)}."
+    val truncated = targetName.substring(0, end)
+    // Sanitize path separators, NTFS ADS colon, and Windows invalid filename characters
+    // after surrogate-boundary truncation so staging temp files never fail or target ADS.
+    val sanitized = buildString(truncated.length) {
+        for (ch in truncated) {
+            append(
+                when (ch) {
+                    '/', '\\', ':', '*', '?', '"', '<', '>', '|' -> '_'
+                    else -> if (ch.code < 0x20 || ch.code == 0x7F) '_' else ch
+                }
+            )
+        }
+    }
+    return ".p2pkit-$sanitized."
+}
+
+private class BufferedChannelOutputRawSink(
+    private val channel: FileChannel,
+    bufferSize: Int = JVM_SINK_BUFFER_BYTES,
+) : ByteArrayRawSink {
+    private val out = Channels.newOutputStream(channel)
+    private val buffer = ByteArray(bufferSize)
+    private var buffered = 0
+    private var closed = false
+
+    override fun writeBytes(bytes: ByteArray, offset: Int, length: Int) {
+        check(!closed) { "Sink is closed" }
+        require(offset >= 0 && length >= 0 && offset <= bytes.size - length) {
+            "Invalid source range"
+        }
+        if (length == 0) return
+        if (length >= buffer.size) {
+            flushBuffer()
+            out.write(bytes, offset, length)
+            return
+        }
+        if (length > buffer.size - buffered) {
+            flushBuffer()
+        }
+        bytes.copyInto(buffer, destinationOffset = buffered, startIndex = offset, endIndex = offset + length)
+        buffered += length
+    }
+
+    override fun write(source: Buffer, byteCount: Long) {
+        check(!closed) { "Sink is closed" }
+        require(byteCount >= 0L) { "byteCount ($byteCount) < 0" }
+        var remaining = byteCount
+        while (remaining > 0L) {
+            val space = buffer.size - buffered
+            if (space == 0) {
+                flushBuffer()
+                continue
+            }
+            val toRead = minOf(remaining, space.toLong()).toInt()
+            val read = source.readAtMostTo(buffer, buffered, buffered + toRead)
+            if (read <= 0) throw IOException("Unexpected EOF while draining source buffer")
+            buffered += read
+            remaining -= read.toLong()
+        }
+    }
+
+    override fun flush() {
+        check(!closed) { "Sink is closed" }
+        flushBuffer()
+    }
+
+    fun discardBuffer() {
+        buffered = 0
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        var primary: Throwable? = null
+        try {
+            flushBuffer()
+        } catch (failure: Throwable) {
+            primary = failure
+        }
+        try {
+            channel.close()
+        } catch (closeFailure: Throwable) {
+            if (primary == null) primary = closeFailure
+            else if (closeFailure !== primary) primary.addSuppressed(closeFailure)
+        }
+        primary?.let { throw it }
+    }
+
+    private fun flushBuffer() {
+        if (buffered > 0) {
+            val count = buffered
+            buffered = 0
+            out.write(buffer, 0, count)
+        }
+    }
 }
 
 private data class AbortFailure(val resource: String, val cause: Throwable)

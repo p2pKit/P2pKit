@@ -33,7 +33,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -111,9 +110,20 @@ public class RpcHost private constructor(
                             try { pairing.onLinkClosed(link) } finally { engine.detach(link) }
                         })
                         enrollmentExpiry?.start()
-                    } catch (failure: Exception) {
+                    } catch (cancelled: CancellationException) {
                         enrollmentExpiry?.cancel()
-                        throw failure
+                        withContext(NonCancellable) {
+                            try { engine.detach(link) } catch (_: Exception) { /* Best-effort rollback. */ }
+                            try { link.close() } catch (_: Exception) { /* Core retains incomplete cleanup. */ }
+                        }
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Isolate a single peer's attach/start failure instead of killing the entire host.
+                        enrollmentExpiry?.cancel()
+                        withContext(NonCancellable) {
+                            try { engine.detach(link) } catch (_: Exception) { /* Best-effort rollback. */ }
+                            try { link.close() } catch (_: Exception) { /* Core retains incomplete cleanup. */ }
+                        }
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -125,13 +135,72 @@ public class RpcHost private constructor(
             }
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            kit.sessions.collectLatest { sessions ->
-                if (sessions.isEmpty()) peerStates.value = emptyList()
-                else combine(sessions.map { session ->
-                    combine(session.state, session.connectionInfo) { state, info ->
-                        RpcPeerConnection(session.peerIdentity, session.admission, state, info.generation)
+            val stateLock = Mutex()
+            val watchers = LinkedHashMap<String, Job>()
+            val snapshots = LinkedHashMap<String, RpcPeerConnection>()
+            var orderedIds: List<String> = emptyList()
+            fun publishLocked() {
+                peerStates.value = orderedIds.mapNotNull { snapshots[it] }
+            }
+            try {
+                kit.sessions.collect { sessions ->
+                    val currentIds = sessions.map { it.id }
+                    val currentSet = currentIds.toHashSet()
+                    val toCancel = mutableListOf<Job>()
+                    val toStart = mutableListOf<Job>()
+                    stateLock.withLock {
+                        orderedIds = currentIds
+                        val iter = watchers.entries.iterator()
+                        while (iter.hasNext()) {
+                            val (id, job) = iter.next()
+                            if (id !in currentSet) {
+                                iter.remove()
+                                snapshots.remove(id)
+                                toCancel += job
+                            }
+                        }
+                        for (session in sessions) {
+                            if (session.id !in watchers) {
+                                snapshots[session.id] = RpcPeerConnection(
+                                    session.peerIdentity,
+                                    session.admission,
+                                    session.state.value,
+                                    session.connectionInfo.value.generation,
+                                )
+                                val job = launch(start = CoroutineStart.LAZY) {
+                                    combine(session.state, session.connectionInfo) { state, info ->
+                                        RpcPeerConnection(
+                                            session.peerIdentity,
+                                            session.admission,
+                                            state,
+                                            info.generation,
+                                        )
+                                    }.collect { updated ->
+                                        stateLock.withLock {
+                                            if (session.id in watchers) {
+                                                snapshots[session.id] = updated
+                                                publishLocked()
+                                            }
+                                        }
+                                    }
+                                }
+                                watchers[session.id] = job
+                                toStart += job
+                            }
+                        }
+                        publishLocked()
                     }
-                }) { it.toList() }.collect { peerStates.value = it }
+                    toCancel.forEach { it.cancel() }
+                    toStart.forEach { it.start() }
+                }
+            } finally {
+                val remaining = stateLock.withLock {
+                    val jobs = watchers.values.toList()
+                    watchers.clear()
+                    snapshots.clear()
+                    jobs
+                }
+                remaining.forEach { it.cancel() }
             }
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {

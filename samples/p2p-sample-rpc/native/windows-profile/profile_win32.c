@@ -259,7 +259,7 @@ static int inspect_mode(HANDLE handle, const WCHAR *path, int directory, int pri
         !(volume_flags & FILE_NAMED_STREAMS)) return 0;
     if (private_file) {
         if (!private_security(handle, directory)) return 0;
-        _Alignas(8) unsigned char streams[4096];
+        _Alignas(8) unsigned char streams[4096] = {0};
         if (!GetFileInformationByHandleEx(handle, FileStreamInfo, streams, sizeof(streams))) {
             if (GetLastError() != ERROR_HANDLE_EOF ||
                 !pwp_stream_record(NULL, 0, (uint64_t)standard.EndOfFile.QuadPart, directory)) return 0;
@@ -328,8 +328,14 @@ static pwp_result open_relative_access(uint64_t parent, const WCHAR *name, size_
     /* Only final raw NAME_COLLISION with exactly NULL can discharge an attempted FILE_CREATE.
      * Missing/path/access/pending failures and late handles do NOT prove no namespace side effect. */
     if (creation_effect) *creation_effect = 1;
+    /* Non-private OS ancestor directories (Users, <user>, AppData, Local) must allow normal
+     * OS sharing so Explorer/Defender/concurrent app instances do not collide with STATUS_SHARING_VIOLATION.
+     * Private custody directories (P2pKit, RpcProfile, identity) keep FILE_SHARE_READ only. */
+    ULONG share_access = (lock_file || delete_file || exclusive_probe) ? 0
+        : (directory == 1 && !private_file) ? (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        : FILE_SHARE_READ;
     NTSTATUS status = NtCreateFile(&handle, access, &attributes, &io, NULL, FILE_ATTRIBUTE_NORMAL,
-        (lock_file || delete_file || exclusive_probe) ? 0 : FILE_SHARE_READ,
+        share_access,
         create ? PWP_FILE_CREATE : PWP_FILE_OPEN,
         PWP_FILE_REPARSE | PWP_FILE_SYNCHRONOUS |
         (directory < 0 ? 0 : directory ? PWP_FILE_DIRECTORY : PWP_FILE_NON_DIRECTORY), NULL, 0);
@@ -1245,8 +1251,8 @@ pwp_result pwp_win_open_root(uint64_t *output) {
     uint64_t parent = 0;
     if (reserve(&parent) != PWP_OK) goto failed;
     HANDLE volume = CreateFileW(drive_path, READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY |
-        FILE_TRAVERSE | SYNCHRONIZE, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        FILE_TRAVERSE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+        OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (attach(parent, volume) != PWP_OK) goto failed;
     uint64_t ignored[6];
     if (!inspect(volume, drive, 1, 0, ignored)) goto failed;
