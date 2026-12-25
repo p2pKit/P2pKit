@@ -407,6 +407,12 @@ jobs:
           echo "=== REPORT ==="
           cat "$work/out/uita-report.json" || true
           test "$(cat "$work/observer.exit")" = "0"
+      - name: Capture Android logcat
+        if: always()
+        run: |
+          if [[ -d "$RUNNER_TEMP/uita-android" ]]; then
+            adb -s emulator-5554 logcat -d -v time > "$RUNNER_TEMP/uita-android/app.log" 2>&1 || true
+          fi
       - name: Scrub token
         if: always()
         run: rm -f "$RUNNER_TEMP/uita-android/token"
@@ -418,6 +424,7 @@ jobs:
             ${{ runner.temp }}/uita-android/out
             ${{ runner.temp }}/uita-android/observer.log
             ${{ runner.temp }}/uita-android/peer.log
+            ${{ runner.temp }}/uita-android/app.log
           if-no-files-found: warn
           retention-days: 14
 
