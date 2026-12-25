@@ -64,9 +64,11 @@ internal class SessionStore(
     private val directionByPeer: MutableMap<PeerId, SessionDirection> = mutableMapOf()
     private val pending: MutableMap<PeerId, CompletableDeferred<P2pSession>> = mutableMapOf()
 
-    /** Immutable publication used by non-suspending diagnostic lookups. */
+    /** Immutable publications used by lock-free O(1) diagnostic lookups. */
     private val registrationSnapshot =
         MutableStateFlow<Map<PeerId, P2pSession>>(immutableMapSnapshot(emptyMap()))
+    private val visibleByIdSnapshot =
+        MutableStateFlow<Map<String, P2pSession>>(immutableMapSnapshot(emptyMap()))
 
     private val _sessions =
         MutableStateFlow<List<P2pSession>>(immutableListSnapshot(emptyList()))
@@ -299,9 +301,10 @@ internal class SessionStore(
      */
     fun registrationOf(session: P2pSession): SessionRegistration {
         val current = registrationSnapshot.value[session.peer.id]
+        val visible = visibleByIdSnapshot.value[session.id] === session
         return SessionRegistration(
             activeSessionId = current?.id,
-            isInPublicList = _sessions.value.any { it === session }
+            isInPublicList = visible
         )
     }
 
@@ -339,7 +342,9 @@ internal class SessionStore(
     private fun checkInvariants(site: String) {
         if (!ASSERT_INVARIANTS) return
         val visible = _sessions.value
-        if (!byPeer.values.all { entry -> visible.any { it === entry } }) {
+        val visibleById = HashMap<String, P2pSession>(visible.size * 2)
+        for (entry in visible) visibleById[entry.id] = entry
+        if (!byPeer.values.all { entry -> visibleById[entry.id] === entry }) {
             reportViolation(
                 "SessionStore[$site] INVARIANT: active byPeer entry missing from published sessions list. " +
                     "byPeer.size=${byPeer.size} visible.size=${visible.size}"
@@ -351,8 +356,15 @@ internal class SessionStore(
                     "directions=${directionByPeer.size} byPeer=${byPeer.size}"
             )
         }
-        val duplicateInstances = visible.fold(0) { acc, s ->
-            acc + if (visible.count { it === s } == 1) 0 else 1
+        val seenById = HashMap<String, P2pSession>(visible.size * 2)
+        var duplicateInstances = 0
+        for (s in visible) {
+            val prev = seenById.put(s.id, s)
+            if (prev === s) {
+                duplicateInstances++
+            } else if (prev != null && visible.count { it === s } > 1) {
+                duplicateInstances++
+            }
         }
         if (duplicateInstances != 0) {
             reportViolation(
@@ -400,7 +412,11 @@ internal class SessionStore(
     }
 
     private fun publishSessions(sessions: Iterable<P2pSession>) {
-        _sessions.value = immutableListSnapshot(sessions)
+        val list = immutableListSnapshot(sessions)
+        _sessions.value = list
+        val byId = LinkedHashMap<String, P2pSession>(list.size)
+        for (session in list) byId[session.id] = session
+        visibleByIdSnapshot.value = immutableMapSnapshot(byId)
     }
 
     companion object {

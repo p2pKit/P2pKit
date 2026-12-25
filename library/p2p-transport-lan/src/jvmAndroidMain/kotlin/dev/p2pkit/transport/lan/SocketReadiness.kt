@@ -1,10 +1,12 @@
 package dev.p2pkit.transport.lan
 
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.yield
 import java.io.IOException
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -46,8 +48,9 @@ internal class ReadySocketIo<K : Any>(
         var offset = 0
         while (offset < bytes.size) {
             registration.checkOpen()
-            // Bound each syscall and yield between chunks: one large writer cannot monopolize a worker.
-            val length = minOf(bytes.size - offset, 65_536)
+            // Bound each syscall and yield between chunks: one large writer cannot monopolize a worker,
+            // while coalesced 4-5 record (~65-82 KiB) frames fit in a single write without yielding.
+            val length = minOf(bytes.size - offset, 256 * 1024)
             val count = writeNow(bytes, offset, length)
             if (count == null) registration.await(WRITABLE)
             else {
@@ -63,7 +66,7 @@ internal class ReadySocketIo<K : Any>(
 
 internal const val READABLE = 1
 internal const val WRITABLE = 2
-internal const val TARGET_SOCKET_BUFFER_BYTES = 256 * 1024
+internal const val TARGET_SOCKET_BUFFER_BYTES = 512 * 1024
 
 internal data class SocketInterest<K : Any>(val key: K, val operations: Int)
 
@@ -110,8 +113,12 @@ internal class SocketReadiness<K : Any>(
             startupPoller = null // Ownership moved to the engine, never dropped.
             return active
         } catch (error: Throwable) {
-            startupFailure = error
             val active = engine
+            if (active != null || startupPoller != null) {
+                // Only latch startupFailure once a poller/engine was actually created and may own
+                // native resources. A transient create() failure before allocating any poller stays retryable.
+                startupFailure = error
+            }
             if (active != null) {
                 synchronized(active.lock) { active.failure = error; active.stopping = true; active.wakeup() }
                 if (active.thread.state == Thread.State.NEW) active.retire() else join(active.thread)
@@ -136,6 +143,11 @@ internal class SocketReadiness<K : Any>(
         internal var closed = false
         internal var reader: CancellableContinuation<Unit>? = null
         internal var writer: CancellableContinuation<Unit>? = null
+        internal val readInterest = SocketInterest(key, READABLE)
+        internal val writeInterest = SocketInterest(key, WRITABLE)
+        internal val readWriteInterest = SocketInterest(key, READABLE or WRITABLE)
+        internal var snapReader: CancellableContinuation<Unit>? = null
+        internal var snapWriter: CancellableContinuation<Unit>? = null
 
         fun checkOpen() = synchronized(owner.lock) {
             if (closed) throw IOException("Socket readiness owner is closed")
@@ -218,7 +230,7 @@ internal class SocketReadiness<K : Any>(
         val thread = Thread(::run, name).apply { isDaemon = true }
 
         private fun run() {
-            val snapshot = ArrayList<Pending>()
+            val snapshot = ArrayList<Registration>()
             val interests = ArrayList<SocketInterest<K>>()
             val ready = ArrayList<CancellableContinuation<Unit>>()
             try {
@@ -231,11 +243,17 @@ internal class SocketReadiness<K : Any>(
                             for (member in members) {
                                 val reader = member.reader
                                 val writer = member.writer
-                                val ops = (if (reader != null) READABLE else 0) or
-                                    (if (writer != null) WRITABLE else 0)
-                                if (ops != 0) {
-                                    snapshot.add(Pending(member, reader, writer, ops))
-                                    interests.add(SocketInterest(member.key, ops))
+                                val interest = when {
+                                    reader != null && writer != null -> member.readWriteInterest
+                                    reader != null -> member.readInterest
+                                    writer != null -> member.writeInterest
+                                    else -> null
+                                }
+                                if (interest != null) {
+                                    member.snapReader = reader
+                                    member.snapWriter = writer
+                                    snapshot.add(member)
+                                    interests.add(interest)
                                 }
                             }
                             true
@@ -251,15 +269,18 @@ internal class SocketReadiness<K : Any>(
                         // a later mutation can then send another sticky signal without a lost wake.
                         wakePending = false
                         for (index in 0 until snapshot.size) {
-                            val pending = snapshot[index]
-                            val member = pending.member
+                            val member = snapshot[index]
+                            val snapReader = member.snapReader
+                            val snapWriter = member.snapWriter
+                            member.snapReader = null
+                            member.snapWriter = null
                             val mask = events[index]
-                            if (mask and READABLE != 0 && pending.reader != null &&
-                                member.reader === pending.reader
-                            ) { member.reader = null; ready.add(pending.reader) }
-                            if (mask and WRITABLE != 0 && pending.writer != null &&
-                                member.writer === pending.writer
-                            ) { member.writer = null; ready.add(pending.writer) }
+                            if (mask and READABLE != 0 && snapReader != null &&
+                                member.reader === snapReader
+                            ) { member.reader = null; ready.add(snapReader) }
+                            if (mask and WRITABLE != 0 && snapWriter != null &&
+                                member.writer === snapWriter
+                            ) { member.writer = null; ready.add(snapWriter) }
                         }
                     }
                     for (index in 0 until ready.size) {
@@ -286,16 +307,17 @@ internal class SocketReadiness<K : Any>(
         }
     }
 
-    private inner class Pending(
-        val member: Registration,
-        val reader: CancellableContinuation<Unit>?,
-        val writer: CancellableContinuation<Unit>?,
-        val operations: Int,
-    )
-
     private fun deliver(continuation: CancellableContinuation<Unit>, failure: Throwable?) {
-        Dispatchers.Default.dispatch(EmptyCoroutineContext) {
+        val dispatcher = continuation.context[ContinuationInterceptor] as? CoroutineDispatcher
+        if (dispatcher != null && dispatcher.isDispatchNeeded(continuation.context)) {
+            // The target dispatcher (e.g. SocketIoWorkers.read/write) already schedules execution
+            // asynchronously off this readiness thread, avoiding a double thread-pool hop.
             if (failure == null) continuation.resume(Unit) else continuation.resumeWithException(failure)
+        } else {
+            // Unconfined or custom non-dispatching continuations must never execute on this thread.
+            Dispatchers.Default.dispatch(EmptyCoroutineContext) {
+                if (failure == null) continuation.resume(Unit) else continuation.resumeWithException(failure)
+            }
         }
     }
 }

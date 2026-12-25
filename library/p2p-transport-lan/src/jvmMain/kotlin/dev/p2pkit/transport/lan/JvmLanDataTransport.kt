@@ -252,6 +252,12 @@ internal class JvmLanDataTransport(
                         val native = socket as MacLanSocket
                         native.constrainLabReceiveWindow()
                         readPause.attach(native::labReceiveWindowConstrained)
+                    } else if (macBinding == null && socket.channel != null) {
+                        runCatching {
+                            if (socket.receiveBufferSize < TARGET_SOCKET_BUFFER_BYTES) {
+                                socket.receiveBufferSize = TARGET_SOCKET_BUFFER_BYTES
+                            }
+                        }
                     }
                     socket.connect(destination, timeout)
                     socket.tcpNoDelay = true
@@ -368,6 +374,13 @@ internal class JvmLanDataTransport(
             withContext(io.setup) {
                 if (!route.isCurrent || !contextAllowed()) throw LanRouteRejected("LAN outbound route context changed")
                 route.context?.let { socket.bind(InetSocketAddress(it.localAddress.inetAddress(), 0)) }
+                if (macBinding == null && socket.channel != null) {
+                    runCatching {
+                        if (socket.receiveBufferSize < TARGET_SOCKET_BUFFER_BYTES) {
+                            socket.receiveBufferSize = TARGET_SOCKET_BUFFER_BYTES
+                        }
+                    }
+                }
                 socket.connect(route.endpoint.socketAddress(), routeTimeoutMillis(deadline))
                 socket.tcpNoDelay = true
                 if (policy != null && !allowsSocket(policy, socket)) {
@@ -656,6 +669,13 @@ internal class JvmLanDataTransport(
         val socket = if (macBinding == null) serverSocketFactory() else macBinding.listener()
         return try {
             socket.reuseAddress = true
+            if (macBinding == null && socket.channel != null) {
+                runCatching {
+                    if (socket.receiveBufferSize < TARGET_SOCKET_BUFFER_BYTES) {
+                        socket.receiveBufferSize = TARGET_SOCKET_BUFFER_BYTES
+                    }
+                }
+            }
             val address = if (policy == null) InetSocketAddress(port) else {
                 val target = selectedTarget(policy)
                     ?: throw P2pError.ConnectionFailed("Selected organization LAN interface is unavailable")

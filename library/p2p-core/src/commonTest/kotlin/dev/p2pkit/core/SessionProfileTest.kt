@@ -2,7 +2,11 @@ package dev.p2pkit.core
 
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -24,6 +28,30 @@ class SessionProfileTest {
         first.release()
         assertFalse(first.shrinkTo(0))
         second.release()
+        assertEquals(0L, budget.retainedBytes.value)
+    }
+
+    @Test
+    fun subscriberFlowReflectsAtomicReserveShrinkAndReleaseTransitions() = runTest {
+        val budget = PayloadBudget(128)
+        val preLease = assertNotNull(budget.tryReserve(40))
+        assertEquals(40L, budget.retainedBytes.value)
+
+        val observed = mutableListOf<Long>()
+        val collector = launch {
+            budget.retainedBytes.take(4).toList(observed)
+        }
+        yield()
+        assertTrue(preLease.shrinkTo(16))
+        yield()
+        val extra = assertNotNull(budget.tryReserve(32))
+        yield()
+        extra.release()
+        yield()
+        collector.join()
+
+        assertEquals(listOf(40L, 16L, 48L, 16L), observed)
+        preLease.release()
         assertEquals(0L, budget.retainedBytes.value)
     }
 

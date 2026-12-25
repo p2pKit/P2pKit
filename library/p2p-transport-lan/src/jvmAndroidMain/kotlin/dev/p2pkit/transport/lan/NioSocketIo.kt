@@ -30,7 +30,7 @@ internal object NioSocketIo {
 
 private class NioSocketPoller : SocketPoller<SocketChannel> {
     private val selector = Selector.open()
-    private class Slot(var index: Int, var epoch: Long)
+    private class Slot(var index: Int, var epoch: Long, var lastOps: Int)
     private var epoch = 0L
 
     override fun wakeup() { selector.wakeup() }
@@ -45,13 +45,16 @@ private class NioSocketPoller : SocketPoller<SocketChannel> {
                 (if (interest.operations and WRITABLE != 0) SelectionKey.OP_WRITE else 0)
             try {
                 val existing = interest.key.keyFor(selector)
-                if (existing == null) interest.key.register(selector, ops, Slot(index, current)) else {
+                if (existing == null) interest.key.register(selector, ops, Slot(index, current, ops)) else {
                     val slot = existing.attachment() as Slot
                     slot.index = index
                     slot.epoch = current
                     // A busy peer must not clear/re-register every OTHER idle peer's read interest.
-                    // That caused O(n) selector update-queue churn and needless per-event allocations.
-                    if (existing.interestOps() != ops) existing.interestOps(ops)
+                    // Cache lastOps on the slot so unchanged keys skip Selector's interestOps() read.
+                    if (slot.lastOps != ops) {
+                        existing.interestOps(ops)
+                        slot.lastOps = ops
+                    }
                 }
             } catch (_: ClosedChannelException) {
                 result[index] = interest.operations
@@ -63,8 +66,12 @@ private class NioSocketPoller : SocketPoller<SocketChannel> {
         }
         selector.keys().forEach { key ->
             try {
-                if (key.isValid && (key.attachment() as Slot).epoch != current && key.interestOps() != 0) {
-                    key.interestOps(0)
+                if (key.isValid) {
+                    val slot = key.attachment() as Slot
+                    if (slot.epoch != current && slot.lastOps != 0) {
+                        key.interestOps(0)
+                        slot.lastOps = 0
+                    }
                 }
             } catch (_: CancelledKeyException) { /* closing original owner */ }
         }
@@ -152,7 +159,7 @@ internal object NioAcceptIo {
 
 private class NioAcceptPoller : SocketPoller<ServerSocketChannel> {
     private val selector = Selector.open()
-    private class Slot(var index: Int, var epoch: Long)
+    private class Slot(var index: Int, var epoch: Long, var lastOps: Int)
     private var epoch = 0L
 
     override fun wakeup() { selector.wakeup() }
@@ -166,11 +173,14 @@ private class NioAcceptPoller : SocketPoller<ServerSocketChannel> {
             val ops = if (interest.operations and READABLE != 0) SelectionKey.OP_ACCEPT else 0
             try {
                 val existing = interest.key.keyFor(selector)
-                if (existing == null) interest.key.register(selector, ops, Slot(index, current)) else {
+                if (existing == null) interest.key.register(selector, ops, Slot(index, current, ops)) else {
                     val slot = existing.attachment() as Slot
                     slot.index = index
                     slot.epoch = current
-                    if (existing.interestOps() != ops) existing.interestOps(ops)
+                    if (slot.lastOps != ops) {
+                        existing.interestOps(ops)
+                        slot.lastOps = ops
+                    }
                 }
             } catch (_: ClosedChannelException) {
                 result[index] = interest.operations
@@ -182,8 +192,12 @@ private class NioAcceptPoller : SocketPoller<ServerSocketChannel> {
         }
         selector.keys().forEach { key ->
             try {
-                if (key.isValid && (key.attachment() as Slot).epoch != current && key.interestOps() != 0) {
-                    key.interestOps(0)
+                if (key.isValid) {
+                    val slot = key.attachment() as Slot
+                    if (slot.epoch != current && slot.lastOps != 0) {
+                        key.interestOps(0)
+                        slot.lastOps = 0
+                    }
                 }
             } catch (_: CancelledKeyException) { /* closing original owner */ }
         }

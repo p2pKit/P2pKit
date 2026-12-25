@@ -38,7 +38,11 @@ internal class JvmRawConnection(
     outboundRoute = outboundRoute,
     watchPath = watchPath,
     logConn = { message -> JvmLanDiag.log("conn", message) },
-    logFrame = { direction, label, byteCount -> JvmLanDiag.frame(direction, "$label ${byteCount}B") },
+    logFrame = { direction, label, byteCount ->
+        if (JvmLanDiag.enabled && JvmLanDiag.traceFrames) {
+            JvmLanDiag.frame(direction, "$label ${byteCount}B")
+        }
+    },
     beforeSocketRead = readPause?.let { pause -> { pause.beforeSocketRead() } },
     afterSocketClosed = { (socket as? JvmSocketCleanupEvidence)?.requireReleased() },
 ) {

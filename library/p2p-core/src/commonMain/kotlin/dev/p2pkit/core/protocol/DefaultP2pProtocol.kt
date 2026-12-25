@@ -51,20 +51,47 @@ internal class DefaultP2pProtocol(
         }
         try {
             var envelopeSequence: Long? = null
-            val frames = if (sessionState.supports(ProtocolFeatures.APP_MESSAGE_ENVELOPE_V1)) {
+            if (sessionState.supports(ProtocolFeatures.APP_MESSAGE_ENVELOPE_V1)) {
                 val remotePeerId = sessionState.remotePeerId
                     ?: throw P2pError.ProtocolError("Cannot send application envelope before HELLO completes")
                 val messageId = MessageId.random(random)
                 val sequence = sessionState.nextOutboundSequence()
-                val envelope = AppMessageEnvelope.encode(
+                val framed = AppMessageEnvelope.encode(
                     message = message,
                     messageId = messageId,
                     sequence = sequence,
                     senderPeerId = sessionState.localPeerId,
-                    recipientPeerId = remotePeerId
+                    recipientPeerId = remotePeerId,
+                    headerReserveBytes = ProtocolConstants.HEADER_SIZE
                 )
                 envelopeSequence = sequence
-                chunker.chunkEnvelope(envelope, messageId)
+                val payloadLen = framed.size - ProtocolConstants.HEADER_SIZE
+                if (payloadLen <= chunker.chunkSize) {
+                    val flags = (FrameFlags.IS_ENVELOPE or FrameFlags.LAST_CHUNK).toByte()
+                    FrameCodec.writeHeader(
+                        out = framed,
+                        version = version,
+                        type = PacketType.DATA,
+                        flags = flags,
+                        messageId = messageId,
+                        chunkIndex = 0,
+                        totalChunks = 1,
+                        payloadLen = payloadLen
+                    )
+                    FrameTrace.emit {
+                        "TX type=DATA len=${payloadLen}B chunk=0/1 id=$messageId LAST"
+                    }
+                    if (connection is NoiseSecureRawConnection) {
+                        connection.writeWindow(framed, 0, framed.size)
+                    } else {
+                        connection.write(framed)
+                    }
+                } else {
+                    val envelope = framed.copyOfRange(ProtocolConstants.HEADER_SIZE, framed.size)
+                    for (frame in chunker.chunkEnvelope(envelope, messageId)) {
+                        writeFrame(connection, frame)
+                    }
+                }
             } else {
                 val hasMetadata = when (message) {
                     is P2pMessage.Text -> message.metadata.isNotEmpty()
@@ -73,10 +100,9 @@ internal class DefaultP2pProtocol(
                 if (hasMetadata && sessionState.secure) {
                     throw P2pError.UnsupportedFeature(ProtocolFeatures.APP_MESSAGE_ENVELOPE_V1)
                 }
-                chunker.chunk(message)
-            }
-            for (frame in frames) {
-                writeFrame(connection, frame)
+                for (frame in chunker.chunk(message)) {
+                    writeFrame(connection, frame)
+                }
             }
             envelopeSequence?.let(sessionState::commitOutboundSequence)
         } finally {

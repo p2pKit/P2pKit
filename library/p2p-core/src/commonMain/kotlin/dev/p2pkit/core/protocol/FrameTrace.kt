@@ -75,12 +75,17 @@ public object FrameTrace {
         }
     }
 
-    /** Emit one frame line. The [line] lambda is built only when [enabled]. */
-    internal fun emit(line: () -> String) {
+    /** Emit one frame line. Inlined so disabled call sites allocate no lambda or string. */
+    internal inline fun emit(line: () -> String) {
+        if (!enabled) return
+        emitMessage(line())
+    }
+
+    internal fun emitMessage(rendered: String) {
         val current = state.load()
         if (!current.enabled) return
         try {
-            current.sink(line())
+            current.sink(rendered)
         } catch (_: Throwable) {
             // Trace is diagnostic-only. Disable the failed sink so it cannot
             // fail a send, receive loop, or repeatedly consume exception work.

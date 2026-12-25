@@ -24,9 +24,11 @@ internal object AppMessageEnvelope {
         messageId: MessageId,
         sequence: Long,
         senderPeerId: String,
-        recipientPeerId: String
+        recipientPeerId: String,
+        headerReserveBytes: Int = 0
     ): ByteArray {
         require(sequence >= 0) { "Application message sequence must be non-negative" }
+        require(headerReserveBytes >= 0) { "headerReserveBytes must be non-negative" }
         val content: ByteArray
         val type: Int
         val metadata: Map<String, String>
@@ -54,8 +56,8 @@ internal object AppMessageEnvelope {
         val entries = canonicalMetadata(metadata)
         val metadataWireBytes = entries.sumOf { 2 + it.first.size + 4 + it.second.size }
         val total = FIXED_BYTES + sender.size + recipient.size + metadataWireBytes + content.size
-        val output = ByteArray(total)
-        val writer = Writer(output)
+        val output = ByteArray(headerReserveBytes + total)
+        val writer = Writer(output, headerReserveBytes)
         writer.bytes(MAGIC)
         writer.u8(VERSION)
         writer.u8(type)
@@ -246,8 +248,8 @@ internal object AppMessageEnvelope {
         return left.size - right.size
     }
 
-    private class Writer(private val output: ByteArray) {
-        var position: Int = 0
+    private class Writer(private val output: ByteArray, startOffset: Int = 0) {
+        var position: Int = startOffset
             private set
         fun u8(value: Int) { output[position++] = value.toByte() }
         fun u16(value: Int) {

@@ -38,7 +38,11 @@ internal class AndroidRawConnection(
     outboundRoute = outboundRoute,
     watchPath = watchPath,
     logConn = { message -> Log.d(TAG, message) },
-    logFrame = { direction, label, byteCount -> Log.frame(TAG, "$label $direction ${byteCount}B") },
+    logFrame = { direction, label, byteCount ->
+        if (Log.enabled && Log.traceFrames) {
+            Log.frame(TAG, "$label $direction ${byteCount}B")
+        }
+    },
 ) {
     private companion object {
         const val TAG = "P2pKitLanConn"
