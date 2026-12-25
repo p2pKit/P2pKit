@@ -122,7 +122,9 @@ internal class MacLanSocket(
                     }
                 },
                 writeNow = { bytes, offset, length ->
-                    val count = api.write(owned.value(), bytes, offset, length)
+                    // Clamp to P2P_LAN_SOCKET_MAX_BYTES (65536) because ReadySocketIo permits 256 KiB chunks.
+                    val bounded = minOf(length, 65536)
+                    val count = api.write(owned.value(), bytes, offset, bounded)
                     if (count < 0) {
                         if (!errors.retry(-count)) throw macSocketError("nonblocking write", -count)
                         null

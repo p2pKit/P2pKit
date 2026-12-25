@@ -49,6 +49,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -59,11 +61,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.RawSink
 import kotlinx.io.RawSource
 import kotlin.concurrent.Volatile
@@ -177,6 +181,7 @@ internal class FileTransferDispatcher(
         var offerTimer: Job? = null,
         var idleTimer: Job? = null,
         var overallTimer: Job? = null,
+        var receiveWorker: ReceiveChunkWorker? = null,
         var idleGeneration: Long = 0L,
         @Volatile
         var idleActivityGen: Long = 0L,
@@ -184,6 +189,109 @@ internal class FileTransferDispatcher(
         var lastIdleActivityMillis: Long = 0L,
         val acceptanceCommitted: CompletableDeferred<Boolean> = CompletableDeferred()
     )
+
+    private class ReceiveChunkWork(
+        val frame: Frame,
+        val reply: CompletableDeferred<BoundedOperationResult<Long?>>
+    )
+
+    /**
+     * Persistent single-writer worker for one active incoming transfer. Eliminates per-chunk
+     * CoroutineScope/SupervisorJob/timer launches while preserving synchronous backpressure,
+     * callback-cancellation classification, and hung-sink permit retention on timeout.
+     */
+    private class ReceiveChunkWorker(
+        private val session: IncomingFileSession,
+        dispatcher: CoroutineDispatcher,
+        private val gate: Semaphore
+    ) {
+        private val channel = Channel<ReceiveChunkWork>(
+            capacity = 1,
+            onUndeliveredElement = { it.reply.complete(BoundedOperationResult.Success(null)) }
+        )
+        private val workerOwner = SupervisorJob()
+        @Volatile
+        private var closed: Boolean = false
+        @Volatile
+        private var activeReply: CompletableDeferred<BoundedOperationResult<Long?>>? = null
+
+        init {
+            CoroutineScope(workerOwner + dispatcher).launch {
+                try {
+                    for (work in channel) {
+                        var acquired = false
+                        try {
+                            gate.acquire()
+                            acquired = true
+                            val outcome: BoundedOperationResult<Long?> = try {
+                                BoundedOperationResult.Success(session.acceptData(work.frame))
+                            } catch (e: CancellationException) {
+                                if (!isActive) throw e
+                                BoundedOperationResult.Failure(e)
+                            } catch (e: Throwable) {
+                                BoundedOperationResult.Failure(e)
+                            }
+                            work.reply.complete(outcome)
+                        } finally {
+                            work.reply.complete(BoundedOperationResult.Success(null))
+                            if (acquired) gate.release()
+                        }
+                    }
+                } finally {
+                    workerOwner.cancel()
+                }
+            }
+        }
+
+        suspend fun execute(
+            frame: Frame,
+            timeoutMillis: Long,
+            deadlineDispatcher: CoroutineDispatcher
+        ): BoundedOperationResult<Long?> {
+            val work = ReceiveChunkWork(frame, CompletableDeferred())
+            activeReply = work.reply
+            if (closed) {
+                if (activeReply === work.reply) activeReply = null
+                return BoundedOperationResult.Success(null)
+            }
+            try {
+                channel.send(work)
+            } catch (_: ClosedSendChannelException) {
+                if (activeReply === work.reply) activeReply = null
+                return BoundedOperationResult.Success(null)
+            }
+            val settled = try {
+                withContext(deadlineDispatcher) {
+                    withTimeoutOrNull(timeoutMillis) {
+                        work.reply.await()
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                close()
+                throw cancelled
+            } finally {
+                if (activeReply === work.reply) activeReply = null
+            }
+            if (settled != null) return settled
+            val timedOut = BoundedOperationResult.TimedOut(
+                timeoutMillis,
+                IllegalStateException("file receive write did not finish within ${timeoutMillis}ms")
+            )
+            return if (work.reply.complete(timedOut)) {
+                close()
+                timedOut
+            } else {
+                work.reply.await()
+            }
+        }
+
+        fun close() {
+            closed = true
+            channel.close()
+            workerOwner.cancel()
+            activeReply?.complete(BoundedOperationResult.Success(null))
+        }
+    }
 
     private data class TerminalIncomingTransaction(
         val offer: SecureFileOffer,
@@ -228,7 +336,7 @@ internal class FileTransferDispatcher(
         if (sizeBytes > config.maxFileSizeBytes) {
             throw P2pError.PayloadTooLarge(config.maxFileSizeBytes, sizeBytes)
         }
-        requireSupportedChunkCount(sizeBytes)
+        requireSupportedChunkCount(sizeBytes, secure = false)
 
         val payload = FileOfferPayload(name = name, sizeBytes = sizeBytes, mimeType = mimeType)
         try {
@@ -401,7 +509,7 @@ internal class FileTransferDispatcher(
         if (sizeBytes > config.maxFileSizeBytes) {
             throw P2pError.PayloadTooLarge(config.maxFileSizeBytes, sizeBytes)
         }
-        requireSupportedChunkCount(sizeBytes)
+        requireSupportedChunkCount(sizeBytes, secure = true)
         val base = FileOfferPayload(name, sizeBytes, mimeType)
         try {
             FileOfferPayload.validate(base)
@@ -1004,16 +1112,25 @@ internal class FileTransferDispatcher(
             IncomingPhase.ACCEPTED -> Unit
         }
         try {
-            val total = when (
-                val result = runBoundedIndependentOperation(
-                    timeoutMillis = config.acceptedIdleTimeoutMillis,
-                    preserveCancellation = false,
-                    operationDispatcher = independentOperationDispatcher,
-                    deadlineDispatcher = operationDeadlineDispatcher,
-                    operationGate = applicationOperationGate
+            val worker = lock.withLock {
+                if (incoming[frame.messageId] !== entry ||
+                    (entry.phase != IncomingPhase.ACCEPTED && entry.phase != IncomingPhase.ACCEPTING)
                 ) {
-                    entry.session.acceptData(frame)
+                    null
+                } else {
+                    entry.receiveWorker ?: ReceiveChunkWorker(
+                        session = entry.session,
+                        dispatcher = independentOperationDispatcher,
+                        gate = applicationOperationGate
+                    ).also { entry.receiveWorker = it }
                 }
+            } ?: return
+            val total = when (
+                val result = worker.execute(
+                    frame = frame,
+                    timeoutMillis = config.acceptedIdleTimeoutMillis,
+                    deadlineDispatcher = operationDeadlineDispatcher
+                )
             ) {
                 is BoundedOperationResult.Success -> result.value
                 is BoundedOperationResult.Failure -> throw classifyCallbackCancellation(
@@ -1025,6 +1142,10 @@ internal class FileTransferDispatcher(
                     "file receive write failed"
                 )
                 is BoundedOperationResult.TimedOut -> {
+                    // Detach the stalled worker before timeout cleanup so teardown never joins a hung sink.
+                    lock.withLock {
+                        if (entry.receiveWorker === worker) entry.receiveWorker = null
+                    }
                     timeoutAcceptedIncoming(entry, requiredIdleGeneration = null, kind = "idle")
                     return
                 }
@@ -1480,10 +1601,11 @@ internal class FileTransferDispatcher(
             if (expectedDigest != null) openPreparedSourceWithinDeadline(handle)
             if (!armOutgoingIdleDeadline(entry)) return
             if (handle.sizeBytes > 0L) handle.setState(FileTransferState.Sending(0f))
+            val chunkSizeBytes = effectiveChunkSizeBytes(secure = expectedDigest != null)
             streamFileDataDirect(
                 rawSource = handle.sourceOrThrow(),
                 sizeBytes = handle.sizeBytes,
-                chunkSizeBytes = config.chunkSizeBytes,
+                chunkSizeBytes = chunkSizeBytes,
                 requireExactSize = expectedDigest != null
             ) { framedBuffer, payloadOffset, payloadLength, chunkIndex, totalChunks, isLast ->
                 hasher?.update(framedBuffer, payloadOffset, payloadLength)
@@ -1562,7 +1684,7 @@ internal class FileTransferDispatcher(
                         SecureFileFinish(
                             handle.transferId,
                             handle.sizeBytes,
-                            chunkCount(handle.sizeBytes),
+                            chunkCount(handle.sizeBytes, secure = true),
                             actualDigest,
                             checkNotNull(handle.offerHash)
                         )
@@ -1763,10 +1885,17 @@ internal class FileTransferDispatcher(
         }
     }
 
-    private fun chunkCount(sizeBytes: Long): Int = if (sizeBytes == 0L) {
+    private fun effectiveChunkSizeBytes(secure: Boolean): Int =
+        if (secure && config.chunkSizeBytes == DEFAULT_CONFIG_CHUNK_SIZE_BYTES) {
+            SECURE_NOISE_ALIGNED_CHUNK_BYTES
+        } else {
+            config.chunkSizeBytes
+        }
+
+    private fun chunkCount(sizeBytes: Long, secure: Boolean = false): Int = if (sizeBytes == 0L) {
         0
     } else {
-        (1L + (sizeBytes - 1L) / config.chunkSizeBytes.toLong()).toInt()
+        (1L + (sizeBytes - 1L) / effectiveChunkSizeBytes(secure).toLong()).toInt()
     }
 
     private suspend fun armOutgoingOverallDeadline(entry: OutgoingEntry): Boolean {
@@ -2049,6 +2178,8 @@ internal class FileTransferDispatcher(
                     current.overallTimer?.cancel()
                     current.idleTimer = null
                     current.overallTimer = null
+                    current.receiveWorker?.close()
+                    current.receiveWorker = null
                     IncomingFinalization.Started(current)
                 }
                 IncomingPhase.FINALIZING -> IncomingFinalization.AlreadyStarted
@@ -2983,22 +3114,22 @@ internal class FileTransferDispatcher(
         return job
     }
 
-    private fun requireSupportedChunkCount(sizeBytes: Long) {
-        if (!hasSupportedChunkCount(sizeBytes)) {
+    private fun requireSupportedChunkCount(sizeBytes: Long, secure: Boolean = false) {
+        if (!hasSupportedChunkCount(sizeBytes, secure)) {
             throw fileFailure(
                 kind = FileTransferFailureKind.INVALID_METADATA,
                 phase = FileTransferPhase.OFFER,
                 retryability = Retryability.NOT_RETRYABLE,
                 transferId = null,
                 reason = "Transfer requires more than ${Int.MAX_VALUE} chunks " +
-                    "for chunkSizeBytes=${config.chunkSizeBytes}"
+                    "for chunkSizeBytes=${effectiveChunkSizeBytes(secure)}"
             )
         }
     }
 
-    private fun hasSupportedChunkCount(sizeBytes: Long): Boolean {
+    private fun hasSupportedChunkCount(sizeBytes: Long, secure: Boolean = false): Boolean {
         if (sizeBytes == 0L) return true
-        val count = 1L + (sizeBytes - 1L) / config.chunkSizeBytes.toLong()
+        val count = 1L + (sizeBytes - 1L) / effectiveChunkSizeBytes(secure).toLong()
         return count <= Int.MAX_VALUE.toLong()
     }
 
@@ -3023,9 +3154,11 @@ internal class FileTransferDispatcher(
         offerTimer?.cancel()
         idleTimer?.cancel()
         overallTimer?.cancel()
+        receiveWorker?.close()
         offerTimer = null
         idleTimer = null
         overallTimer = null
+        receiveWorker = null
         return jobs
     }
 
@@ -3130,6 +3263,16 @@ private const val MAX_TRANSFER_ID_ATTEMPTS: Int = 128
  * wire-reason limit; safe protocol reasons are selected/validated separately.
  */
 private const val MAX_TRANSFER_FAILURE_REASON_CHARS: Int = 512
+
+/** Default public chunk size from [FileTransferConfig.chunkSizeBytes]. */
+private const val DEFAULT_CONFIG_CHUNK_SIZE_BYTES: Int = 64 * 1024
+
+/**
+ * 65,500-byte payload + 36-byte PP2K header = 65,536 bytes = exactly 4 full 16 KiB Noise records,
+ * eliminating the 36-byte 5th AEAD record per chunk under default secure file transfer settings.
+ */
+private const val SECURE_NOISE_ALIGNED_CHUNK_BYTES: Int =
+    4 * 16_384 - ProtocolConstants.HEADER_SIZE
 
 /** Referential generation marker for dispatcher writes. */
 private class FileTransferWriteEpoch

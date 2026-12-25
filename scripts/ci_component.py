@@ -115,6 +115,7 @@ def commands(component):
         return [
             ('wrapper', bash + ['scripts/check-gradle-wrapper.sh']),
             ('layout', bash + ['scripts/tests/check-repository-layout.sh']),
+            ('kotlin-style', bash + ['scripts/tests/check-kotlin-style.sh']),
             ('links', bash + ['scripts/tests/check-markdown-links.sh']),
             ('release-metadata', bash + ['scripts/check-release-metadata.sh']),
             ('ios-launcher-controls', bash + ['scripts/tests/run-ios-app-test.sh']),

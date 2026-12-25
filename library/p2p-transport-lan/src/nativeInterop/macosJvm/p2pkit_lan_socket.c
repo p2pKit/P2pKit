@@ -26,39 +26,54 @@ typedef struct {
     bool closing;
 } owned_socket;
 
+#define P2P_LAN_SLOT_BITS 10u
+#define P2P_LAN_SLOT_MASK ((1u << P2P_LAN_SLOT_BITS) - 1u)
+#define P2P_LAN_MAX_GENERATION (UINT64_MAX >> P2P_LAN_SLOT_BITS)
+
+_Static_assert(P2P_LAN_SOCKET_MAX_HANDLES == (1u << P2P_LAN_SLOT_BITS),
+    "P2P_LAN_SLOT_BITS must exactly cover P2P_LAN_SOCKET_MAX_HANDLES");
+
 static pthread_mutex_t registry_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t registry_changed = PTHREAD_COND_INITIALIZER;
 static owned_socket registry[P2P_LAN_SOCKET_MAX_HANDLES];
-static uint64_t next_token = 1;
+static uint64_t next_generation = 1;
+static uint32_t next_slot_hint = 0;
 
 uint32_t p2p_lan_socket_abi(void) { return P2P_LAN_SOCKET_ABI; }
 
 static int32_t own(int fd, uint64_t *handle) {
     int32_t result = EMFILE;
     pthread_mutex_lock(&registry_lock);
-    for (uint32_t i = 0; i < P2P_LAN_SOCKET_MAX_HANDLES && next_token != 0; ++i) {
-        if (registry[i].token == 0) {
-            registry[i] = (owned_socket){ .token = next_token++, .fd = fd };
-            *handle = registry[i].token;
-            result = 0;
-            break;
+    if (next_generation != 0 && next_generation <= P2P_LAN_MAX_GENERATION) {
+        for (uint32_t offset = 0; offset < P2P_LAN_SOCKET_MAX_HANDLES; ++offset) {
+            uint32_t i = (next_slot_hint + offset) & P2P_LAN_SLOT_MASK;
+            if (registry[i].token == 0) {
+                uint64_t token = (next_generation++ << P2P_LAN_SLOT_BITS) | (uint64_t)i;
+                registry[i] = (owned_socket){ .token = token, .fd = fd };
+                next_slot_hint = (i + 1u) & P2P_LAN_SLOT_MASK;
+                *handle = token;
+                result = 0;
+                break;
+            }
         }
     }
     pthread_mutex_unlock(&registry_lock);
     return result;
 }
 
-static owned_socket *acquire(uint64_t token) {
-    owned_socket *found = NULL;
-    pthread_mutex_lock(&registry_lock);
-    for (uint32_t i = 0; token != 0 && i < P2P_LAN_SOCKET_MAX_HANDLES; ++i) {
-        owned_socket *slot = &registry[i];
-        if (slot->token == token && !slot->closing && slot->users != UINT32_MAX) {
-            slot->users++;
-            found = slot;
-            break;
-        }
+static owned_socket *acquire_locked(uint64_t token) {
+    if (token == 0) return NULL;
+    owned_socket *slot = &registry[(uint32_t)(token & P2P_LAN_SLOT_MASK)];
+    if (slot->token == token && !slot->closing && slot->users != UINT32_MAX) {
+        slot->users++;
+        return slot;
     }
+    return NULL;
+}
+
+static owned_socket *acquire(uint64_t token) {
+    pthread_mutex_lock(&registry_lock);
+    owned_socket *found = acquire_locked(token);
     pthread_mutex_unlock(&registry_lock);
     return found;
 }
@@ -321,8 +336,9 @@ int32_t p2p_lan_socket_poll(uint64_t handle, int32_t writable, int32_t timeout_m
 int32_t p2p_lan_socket_close(uint64_t handle) {
     pthread_mutex_lock(&registry_lock);
     owned_socket *slot = NULL;
-    for (uint32_t i = 0; handle != 0 && i < P2P_LAN_SOCKET_MAX_HANDLES; ++i) {
-        if (registry[i].token == handle && !registry[i].closing) { slot = &registry[i]; break; }
+    if (handle != 0) {
+        owned_socket *candidate = &registry[(uint32_t)(handle & P2P_LAN_SLOT_MASK)];
+        if (candidate->token == handle && !candidate->closing) slot = candidate;
     }
     if (slot == NULL) { pthread_mutex_unlock(&registry_lock); return EBADF; }
     slot->closing = true;
@@ -373,18 +389,23 @@ int32_t p2p_lan_socket_poll_many(uint64_t wake, const uint64_t *handles, const i
     if (count > P2P_LAN_SOCKET_MAX_HANDLES || handles == NULL || operations == NULL || ready == NULL) return EINVAL;
     memset(ready, 0, count * sizeof(*ready));
     for (uint32_t i = 0; i < count; ++i) if (operations[i] < 1 || operations[i] > 3) return EINVAL;
-    owned_socket *signal = acquire(wake);
-    if (signal == NULL) return EBADF;
     owned_socket *leases[P2P_LAN_SOCKET_MAX_HANDLES] = {0};
     struct pollfd rows[P2P_LAN_SOCKET_MAX_HANDLES + 1] = {0};
-    rows[0] = (struct pollfd){ .fd = signal->fd, .events = POLLIN };
     int timeout = 1000;
+    pthread_mutex_lock(&registry_lock);
+    owned_socket *signal = acquire_locked(wake);
+    if (signal == NULL) {
+        pthread_mutex_unlock(&registry_lock);
+        return EBADF;
+    }
+    rows[0] = (struct pollfd){ .fd = signal->fd, .events = POLLIN };
     for (uint32_t i = 0; i < count; ++i) {
-        leases[i] = acquire(handles[i]);
+        leases[i] = acquire_locked(handles[i]);
         rows[i + 1].fd = leases[i] == NULL ? -1 : leases[i]->fd;
         rows[i + 1].events = (short)(((operations[i] & 1) ? POLLIN : 0) | ((operations[i] & 2) ? POLLOUT : 0));
         if (leases[i] == NULL) { ready[i] = operations[i]; timeout = 0; }
     }
+    pthread_mutex_unlock(&registry_lock);
 #ifdef P2P_LAN_SOCKET_TESTING
     p2p_lan_test_poll_leased();
 #endif
@@ -407,7 +428,13 @@ int32_t p2p_lan_socket_poll_many(uint64_t wake, const uint64_t *handles, const i
         if (events & POLLOUT) ready[i] |= 2;
         if (events & (POLLERR | POLLHUP | POLLNVAL)) ready[i] = operations[i];
     }
-    for (uint32_t i = 0; i < count; ++i) if (leases[i] != NULL) release(leases[i]);
-    release(signal);
+    pthread_mutex_lock(&registry_lock);
+    bool drained_any = false;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (leases[i] != NULL && --leases[i]->users == 0) drained_any = true;
+    }
+    if (--signal->users == 0) drained_any = true;
+    if (drained_any) pthread_cond_broadcast(&registry_changed);
+    pthread_mutex_unlock(&registry_lock);
     return result;
 }

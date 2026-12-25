@@ -16,7 +16,7 @@ import kotlin.random.Random
  * [ProtocolConstants.MAX_PAYLOAD_BYTES] (4 MiB in v0.1).
  */
 internal class Chunker(
-    private val chunkSize: Int = ProtocolConstants.DEFAULT_CHUNK_SIZE,
+    internal val chunkSize: Int = ProtocolConstants.DEFAULT_CHUNK_SIZE,
     private val maxPayloadBytes: Long = ProtocolConstants.MAX_PAYLOAD_BYTES,
     private val random: Random = Random.Default
 ) {

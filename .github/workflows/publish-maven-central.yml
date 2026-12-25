@@ -86,7 +86,7 @@ jobs:
 
   publish-release:
     needs: [freeze-applications, verify-release]
-    # Run on ubuntu-24.04 via ios-linux/darwinkit v1.2.0 (zero macOS runners).
+    # Run on ubuntu-24.04 via ios-linux/darwinkit v1.2.2 (zero macOS runners).
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     environment:
@@ -123,11 +123,11 @@ jobs:
       - name: Install reviewed publication CLI platform tools
         run: bash scripts/setup-ci-component.sh consumers
 
-      - name: Check out pinned DarwinKit v1.2.0 scripts for Linux Apple publication
+      - name: Check out pinned DarwinKit v1.2.2 scripts for Linux Apple publication
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ios-linux/darwinkit
-          ref: 12cacef89cb3ef9c804b5773d6836f0b8bf0e2f8
+          ref: 634034c08763f3de3c4d60ad5fc700d63289be6c
           path: _darwinkit_src
           persist-credentials: false
 
@@ -138,8 +138,8 @@ jobs:
           sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit
           echo "DARWINKIT_SRC_DIR=$RUNNER_TEMP/darwinkit-src" >> "$GITHUB_ENV"
 
-      - name: Install DarwinKit v1.2.0 toolchain on ubuntu-24.04
-        uses: ios-linux/darwinkit/actions/setup-toolchain@12cacef89cb3ef9c804b5773d6836f0b8bf0e2f8
+      - name: Install DarwinKit v1.2.2 toolchain on ubuntu-24.04
+        uses: ios-linux/darwinkit/actions/setup-toolchain@634034c08763f3de3c4d60ad5fc700d63289be6c
         with:
           install_xtool: 'true'
           install_x86sim: 'false'

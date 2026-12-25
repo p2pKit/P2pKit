@@ -1,8 +1,12 @@
 package dev.p2pkit.core
 
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 
 /** Authenticated admission, never a substitute for proof of possession of the transport key. */
 public enum class PeerAdmission {
@@ -74,39 +78,72 @@ public class BoundedReconnect(
  * This is a policy allowance, not a process RSS bound (OS buffers, thread stacks and application
  * object graphs are not measured). Failed reservations allocate no payload and never wait.
  */
+@OptIn(ExperimentalAtomicApi::class, ExperimentalForInheritanceCoroutinesApi::class)
 public class PayloadBudget(public val capacityBytes: Long) {
     init {
         require(capacityBytes > 0)
     }
 
-    private val retained = MutableStateFlow(0L)
-    public val retainedBytes: StateFlow<Long> = retained.asStateFlow()
+    // Lock-free atomic counter for zero-contention reserve/release hot paths; only serialize
+    // updates to subscriberFlow when active StateFlow collectors are actually subscribed.
+    private val retainedAtomic = AtomicLong(0L)
+    private val subscriberFlow = MutableStateFlow(0L)
+    private val activeSubscribers = AtomicInt(0)
+    private val pendingSync = AtomicInt(0)
+
+    public val retainedBytes: StateFlow<Long> = object : StateFlow<Long> {
+        override val value: Long get() = retainedAtomic.load()
+        override val replayCache: List<Long> get() = listOf(retainedAtomic.load())
+        override suspend fun collect(collector: FlowCollector<Long>): Nothing {
+            activeSubscribers.fetchAndAdd(1)
+            try {
+                syncSubscriberFlow()
+                subscriberFlow.collect(collector)
+            } finally {
+                activeSubscribers.fetchAndAdd(-1)
+            }
+        }
+    }
 
     public fun tryReserve(bytes: Long): PayloadLease? {
         require(bytes >= 0)
         while (true) {
-            val current = retained.value
+            val current = retainedAtomic.load()
             if (bytes > capacityBytes - current) return null
-            if (retained.compareAndSet(current, current + bytes)) return PayloadLease(bytes, this)
+            if (retainedAtomic.compareAndSet(current, current + bytes)) {
+                if (activeSubscribers.load() > 0) syncSubscriberFlow()
+                return PayloadLease(bytes, this)
+            }
         }
     }
 
     internal fun release(bytes: Long) {
         while (true) {
-            val current = retained.value
+            val current = retainedAtomic.load()
             check(current >= bytes) { "Payload accounting underflow" }
-            if (retained.compareAndSet(current, current - bytes)) return
+            if (retainedAtomic.compareAndSet(current, current - bytes)) {
+                if (activeSubscribers.load() > 0) syncSubscriberFlow()
+                return
+            }
         }
+    }
+
+    private fun syncSubscriberFlow() {
+        // Single-drainer MPSC handoff guarantees out-of-order writers cannot overwrite a newer total.
+        if (pendingSync.fetchAndAdd(1) != 0) return
+        do {
+            subscriberFlow.value = retainedAtomic.load()
+        } while (pendingSync.addAndFetch(-1) > 0)
     }
 }
 
 /** Idempotent release and downward-only ownership resizing; never holds the actual payload. */
-@OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+@OptIn(ExperimentalAtomicApi::class)
 public class PayloadLease internal constructor(
     bytes: Long,
     private val budget: PayloadBudget,
 ) {
-    private val retained = kotlin.concurrent.atomics.AtomicLong(bytes)
+    private val retained = AtomicLong(bytes)
     public val bytes: Long get() = retained.load().coerceAtLeast(0)
 
     /** Release unused encoding/scratch allowance after it becomes an actual retained payload. */

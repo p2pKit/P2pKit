@@ -69,7 +69,7 @@ class LimitsTest(unittest.TestCase):
 
     def test_out_of_bounds_supporting_link_rejected(self):
         with self.assertRaisesRegex(ValueError, 'out of bounds'):
-            limits.check(document=self.text.replace('SessionProfile.kt#L25-L49', 'SessionProfile.kt#L99999'))
+            limits.check(document=re.sub(r'SessionProfile\.kt#L[0-9]+-L[0-9]+', 'SessionProfile.kt#L99999', self.text))
 
 
 if __name__ == '__main__':

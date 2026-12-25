@@ -80,6 +80,15 @@ class ComponentTests(unittest.TestCase):
         self.assertEqual(dict(C.commands('source'))['check-rpc-scalable-io-test.py'],
                          [C.sys.executable, '-B', 'scripts/tests/check-rpc-scalable-io-test.py', '-v'])
 
+    def test_source_runs_kotlin_style_gate_and_evidence_admits_it(self):
+        self.assertEqual(dict(C.commands('source'))['kotlin-style'],
+                         ['bash', 'scripts/tests/check-kotlin-style.sh'])
+        evidence_spec = importlib.util.spec_from_file_location('kotlin_style_evidence', ROOT / 'scripts/ci_evidence.py')
+        evidence = importlib.util.module_from_spec(evidence_spec)
+        with patch.object(C.sys, 'path', [str(ROOT / 'scripts'), *C.sys.path]):
+            evidence_spec.loader.exec_module(evidence)
+        self.assertIn('kotlin-style', evidence.TASK_NAMES)
+
     def test_mobile_mac_preparation_controls_are_once_source_routed_and_evidence_admitted(self):
         names = ('rpc-capacity-evidence-test.py', 'run-rpc-capacity-lab-test.py',
                  'rpc-capacity-macos-stage-test.py', 'rpc-mobile-capacity-test.py',

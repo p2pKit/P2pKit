@@ -285,6 +285,13 @@ internal class AndroidLanDataTransport(
                 withContext(io.setup) {
                     val destination = if (policy == null) InetSocketAddress(endpoint.host, endpoint.port)
                     else InetSocketAddress(policy.androidNumeric(endpoint.host), endpoint.port)
+                    if (socket.channel != null) {
+                        runCatching {
+                            if (socket.receiveBufferSize < TARGET_SOCKET_BUFFER_BYTES) {
+                                socket.receiveBufferSize = TARGET_SOCKET_BUFFER_BYTES
+                            }
+                        }
+                    }
                     socket.connect(destination, timeout)
                     socket.tcpNoDelay = true
                     if (policy != null &&
@@ -409,6 +416,13 @@ internal class AndroidLanDataTransport(
                     if (socket.channel != null) context.network?.bindSocket(socket)
                     if (context.network == null || policy != null) {
                         socket.bind(InetSocketAddress(context.localAddress.inetAddress(), 0))
+                    }
+                }
+                if (socket.channel != null) {
+                    runCatching {
+                        if (socket.receiveBufferSize < TARGET_SOCKET_BUFFER_BYTES) {
+                            socket.receiveBufferSize = TARGET_SOCKET_BUFFER_BYTES
+                        }
                     }
                 }
                 socket.connect(route.endpoint.socketAddress(), routeTimeoutMillis(deadline))
@@ -703,6 +717,13 @@ internal class AndroidLanDataTransport(
         }
         return try {
             socket.reuseAddress = true
+            if (socket.channel != null) {
+                runCatching {
+                    if (socket.receiveBufferSize < TARGET_SOCKET_BUFFER_BYTES) {
+                        socket.receiveBufferSize = TARGET_SOCKET_BUFFER_BYTES
+                    }
+                }
+            }
             val address = if (policy == null) InetSocketAddress(port) else {
                 InetSocketAddress(checkNotNull(selected).localAddress, port)
             }

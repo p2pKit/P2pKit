@@ -171,13 +171,15 @@ internal open class SocketRawConnection(
                 } catch (cancelled: CancellationException) {
                     // A cancelled partial stream write is not a completed frame. Retire its exact socket.
                     closeSocketOnce()
+                    awaitSocketClosed()
                     _state.value = ConnectionState.Closed
                     throw cancelled
                 } catch (e: IOException) {
                     if (!writeState.compareAndSet(WRITE_INFLIGHT, WRITE_DONE)) {
-                        // The watchdog won: this IOException is its
-                        // socket.close() surfacing inside the parked write.
-                        // Report the timeout, not the raw close error.
+                        // The watchdog won: wait for socket.close() to finish before surfacing the timeout
+                        // so callers observing the exception always see a closed socket/channel.
+                        closeSocketOnce()
+                        awaitSocketClosed()
                         _state.value = ConnectionState.Closed
                         throw IOException(
                             "socket write timed out after ${writeTimeoutMillis}ms (peer not reading)",
@@ -186,6 +188,7 @@ internal open class SocketRawConnection(
                     }
                     logConn("$label write error: ${e.message}")
                     closeSocketOnce()
+                    awaitSocketClosed()
                     _state.value = ConnectionState.Closed
                     throw e
                 }
@@ -193,6 +196,8 @@ internal open class SocketRawConnection(
                     // The write call returned, but the watchdog had already
                     // fired and closed the socket under us — the bytes may
                     // never reach the peer. This must surface as a failure.
+                    closeSocketOnce()
+                    awaitSocketClosed()
                     _state.value = ConnectionState.Closed
                     throw IOException(
                         "socket write timed out after ${writeTimeoutMillis}ms (peer not reading)"
@@ -227,7 +232,7 @@ internal open class SocketRawConnection(
                 val remainingMillis = ((deadline - System.nanoTime() + 999_999L) / 1_000_000L).coerceAtLeast(1L)
                 delay(remainingMillis)
                 val shouldTimeout = synchronized(watchdogLock) {
-                    writeDeadlineNanos != 0L && writeGeneration == generation && System.nanoTime() >= deadline
+                    writeDeadlineNanos != 0L && writeGeneration == generation && System.nanoTime() - deadline >= 0L
                 }
                 if (shouldTimeout) {
                     if (writeState.compareAndSet(WRITE_INFLIGHT, WRITE_TIMED_OUT)) {
@@ -327,6 +332,7 @@ internal open class SocketRawConnection(
             // this, the loop set Closed without closing the socket and close()
             // early-returned on Closed — leaking the fd until GC.
             closeSocketOnce()
+            awaitSocketClosed()
             _state.value = ConnectionState.Closed
             logConn("$label read loop ended -> Closed")
         }
@@ -343,13 +349,17 @@ internal open class SocketRawConnection(
         // close() cannot be preempted by an already-cancelled caller scope.
         closeSocketOnce()
         connScope.cancel()
+        awaitSocketClosed()
+        closeFailure?.let { throw it }
+        afterSocketClosed?.invoke()
+    }
+
+    private fun awaitSocketClosed() {
         var interrupted = false
         while (true) {
             try { closeFinished.await(); break } catch (_: InterruptedException) { interrupted = true }
         }
         if (interrupted) Thread.currentThread().interrupt()
-        closeFailure?.let { throw it }
-        afterSocketClosed?.invoke()
     }
 
     private fun requireAllowedPath() {

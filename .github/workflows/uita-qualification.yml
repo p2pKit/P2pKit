@@ -23,11 +23,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Check out pinned ui-test-actions v5.8.3 SDK
+      - name: Check out pinned ui-test-actions v5.9.0 SDK
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ui-test-actions/ui-test-actions
-          ref: b0e34eebf6c77f0c501a9a637739b1de0032e3bd
+          ref: 08b217d7d09cf1504d99a7dc920212b2a0a669c5
           path: _uita_sdk
           persist-credentials: false
       - name: Move ui-test-actions SDK out of workspace
@@ -102,8 +102,8 @@ jobs:
               --output-dir "$work/out"
             printf '%s\n' "$?" > "$work/observer.exit"
           ) > "$work/observer.log" 2>&1 &
-      - name: Run ui-test-actions v5.8.3 session (Linux Desktop)
-        uses: ui-test-actions/ui-test-actions@b0e34eebf6c77f0c501a9a637739b1de0032e3bd
+      - name: Run ui-test-actions v5.9.0 session (Linux Desktop)
+        uses: ui-test-actions/ui-test-actions@08b217d7d09cf1504d99a7dc920212b2a0a669c5
         with:
           target: linux
           transport: local
@@ -152,11 +152,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Check out pinned ui-test-actions v5.8.3 SDK
+      - name: Check out pinned ui-test-actions v5.9.0 SDK
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ui-test-actions/ui-test-actions
-          ref: b0e34eebf6c77f0c501a9a637739b1de0032e3bd
+          ref: 08b217d7d09cf1504d99a7dc920212b2a0a669c5
           path: _uita_sdk
           persist-credentials: false
       - name: Move ui-test-actions SDK out of workspace
@@ -232,8 +232,8 @@ jobs:
               --output-dir "$work/out"
             printf '%s\n' "$?" > "$work/observer.exit"
           ) > "$work/observer.log" 2>&1 &
-      - name: Run ui-test-actions v5.8.3 session (Windows Desktop)
-        uses: ui-test-actions/ui-test-actions@b0e34eebf6c77f0c501a9a637739b1de0032e3bd
+      - name: Run ui-test-actions v5.9.0 session (Windows Desktop)
+        uses: ui-test-actions/ui-test-actions@08b217d7d09cf1504d99a7dc920212b2a0a669c5
         with:
           target: windows
           transport: local
@@ -281,11 +281,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Check out pinned ui-test-actions v5.8.3 SDK
+      - name: Check out pinned ui-test-actions v5.9.0 SDK
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ui-test-actions/ui-test-actions
-          ref: b0e34eebf6c77f0c501a9a637739b1de0032e3bd
+          ref: 08b217d7d09cf1504d99a7dc920212b2a0a669c5
           path: _uita_sdk
           persist-credentials: false
       - name: Move ui-test-actions SDK out of workspace
@@ -382,8 +382,8 @@ jobs:
               --adb-serial emulator-5554
             printf '%s\n' "$?" > "$work/observer.exit"
           ) > "$work/observer.log" 2>&1 &
-      - name: Run ui-test-actions v5.8.3 session (Android Emulator)
-        uses: ui-test-actions/ui-test-actions@b0e34eebf6c77f0c501a9a637739b1de0032e3bd
+      - name: Run ui-test-actions v5.9.0 session (Android Emulator)
+        uses: ui-test-actions/ui-test-actions@08b217d7d09cf1504d99a7dc920212b2a0a669c5
         with:
           target: android
           device: emulator-5554
@@ -407,6 +407,12 @@ jobs:
           echo "=== REPORT ==="
           cat "$work/out/uita-report.json" || true
           test "$(cat "$work/observer.exit")" = "0"
+      - name: Capture Android logcat
+        if: always()
+        run: |
+          if [[ -d "$RUNNER_TEMP/uita-android" ]]; then
+            adb -s emulator-5554 logcat -d -v time > "$RUNNER_TEMP/uita-android/app.log" 2>&1 || true
+          fi
       - name: Scrub token
         if: always()
         run: rm -f "$RUNNER_TEMP/uita-android/token"
@@ -418,6 +424,7 @@ jobs:
             ${{ runner.temp }}/uita-android/out
             ${{ runner.temp }}/uita-android/observer.log
             ${{ runner.temp }}/uita-android/peer.log
+            ${{ runner.temp }}/uita-android/app.log
           if-no-files-found: warn
           retention-days: 14
 
@@ -440,18 +447,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Check out pinned DarwinKit v1.2.0 scripts
+      - name: Check out pinned DarwinKit v1.2.2 scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ios-linux/darwinkit
-          ref: 12cacef89cb3ef9c804b5773d6836f0b8bf0e2f8
+          ref: 634034c08763f3de3c4d60ad5fc700d63289be6c
           path: _darwinkit_src
           persist-credentials: false
-      - name: Check out pinned ui-test-actions v5.8.3 SDK
+      - name: Check out pinned ui-test-actions v5.9.0 SDK
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ui-test-actions/ui-test-actions
-          ref: b0e34eebf6c77f0c501a9a637739b1de0032e3bd
+          ref: 08b217d7d09cf1504d99a7dc920212b2a0a669c5
           path: _uita_sdk
           persist-credentials: false
       - name: Move external checkouts out of workspace
@@ -480,8 +487,8 @@ jobs:
       - name: Prepare /mnt/x86sim and /mnt/darwinkit directories for runner user
         run: |
           sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit /mnt/x86sim /mnt/x86sim/data /mnt/x86sim/cache /mnt/x86sim/data/applesim
-      - name: Install DarwinKit v1.2.0 toolchain on ubuntu-24.04
-        uses: ios-linux/darwinkit/actions/setup-toolchain@12cacef89cb3ef9c804b5773d6836f0b8bf0e2f8
+      - name: Install DarwinKit v1.2.2 toolchain on ubuntu-24.04
+        uses: ios-linux/darwinkit/actions/setup-toolchain@634034c08763f3de3c4d60ad5fc700d63289be6c
         with:
           install_xtool: 'true'
           install_x86sim: 'true'
@@ -564,8 +571,8 @@ jobs:
               --output-dir "$work/out"
             printf '%s\n' "$?" > "$work/observer.exit"
           ) > "$work/observer.log" 2>&1 &
-      - name: Run ui-test-actions v5.8.3 session (iOS x86sim on Linux)
-        uses: ui-test-actions/ui-test-actions@b0e34eebf6c77f0c501a9a637739b1de0032e3bd
+      - name: Run ui-test-actions v5.9.0 session (iOS x86sim on Linux)
+        uses: ui-test-actions/ui-test-actions@08b217d7d09cf1504d99a7dc920212b2a0a669c5
         with:
           target: ios
           ios-backend: x86sim

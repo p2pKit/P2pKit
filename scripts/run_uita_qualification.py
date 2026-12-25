@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Same-job ui-test-actions v5.8.3 LiveUI qualification observer for P2pKit samples.
+"""Same-job ui-test-actions v5.9.0 LiveUI qualification observer for P2pKit samples.
 
 Drives real end-to-end UI flows across:
   - desktop-linux   (Compose Desktop on ubuntu-24.04 via AT-SPI2 / Xvfb)
@@ -803,6 +803,44 @@ class UiDriver:
             if self.find_node(exact=label, roles=("button",)) is None:
                 return
 
+    def ensure_ios_text_visible(self, text: str, timeout: float = 20.0) -> None:
+        """Wait for text on iOS and scroll its AX node into the visible safe-area viewport."""
+        self.wait_for_text(text, timeout=timeout, auto_scroll=True)
+        for _ in range(8):
+            node = self.find_node(contains=text)
+            if node is None:
+                self.scroll_down()
+                continue
+            center = node_center(node)
+            if center is None:
+                break
+            if center[1] < 110:
+                self.scroll_up()
+            elif center[1] > 740:
+                self.scroll_down()
+            else:
+                break
+        time.sleep(0.3)
+
+    def wait_for_desktop_stopped(self, timeout: float = 25.0) -> None:
+        """Wait until Desktop SetupScreen finishes Stopping... and re-enables the Start button."""
+        deadline = time.monotonic() + timeout
+        last_sample: List[str] = []
+        while time.monotonic() < deadline:
+            boxes = self.ocr_boxes()
+            last_sample = [b["text"] for b in boxes][:30]
+            all_lower = " ".join(b["text"].lower() for b in boxes)
+            still_stopping = ("stopping" in all_lower) or ("stop the room" in all_lower)
+            has_start_button = any(
+                (b["button"] or b["standalone"])
+                and re.sub(r"^[^A-Za-z0-9]+|[^A-Za-z0-9]+$", "", b["text"]).strip().lower() == "start"
+                for b in boxes
+            )
+            if has_start_button and not still_stopping:
+                return
+            time.sleep(0.5)
+        raise TimeoutError(f"Desktop did not finish stopping cleanly within {timeout}s; ocr_sample={last_sample}")
+
 
 def run_desktop_flow(drv: UiDriver, peer_cli: PeerClient, peer_info: Dict[str, Any]) -> None:
     if drv.target == "desktop-windows":
@@ -966,7 +1004,7 @@ def run_desktop_flow(drv: UiDriver, peer_cli: PeerClient, peer_info: Dict[str, A
         drv.ui.action("pointer.click", {"x": hdr["x1"] + 335, "y": hdr["cy"]})
         time.sleep(0.4)
     drv.click_label("Stop kit", contains=True)
-    drv.wait_for_text("Start", timeout=20.0)
+    drv.wait_for_desktop_stopped(timeout=25.0)
     drv.snap("10-stopped")
     drv.record("clean-stop-teardown", True, "Returned to Setup screen cleanly")
 
@@ -1144,15 +1182,24 @@ def run_ios_x86sim_flow(drv: UiDriver, peer_cli: PeerClient, peer_info: Dict[str
     drv.snap("02-running")
     drv.record("start-kit", True, {"portLabel": port_text})
 
+    def dial_ios_manual_peer(phase_label: str) -> Dict[str, Any]:
+        conn_res: Optional[Dict[str, Any]] = None
+        for strategy in ("native", "touch", "pointer"):
+            drv.tap_ios_button_reliably("Dial manual peer", strategy=strategy)
+            try:
+                conn_res = peer_cli.call("wait_connected", timeout=10.0)
+                if conn_res.get("ok"):
+                    return conn_res
+            except TimeoutError:
+                conn_res = None
+        raise RuntimeError(f"iOS {phase_label} failed after native/touch/pointer retries: {conn_res}")
+
     # 2. Manual Host / Port / Pairing QR connect to live secure-v2 peer
     drv.type_into("Host", str(peer_info["host"]), contains=True)
     drv.type_into("Port", str(peer_info["port"]), contains=False)
     drv.type_into("Peer pairing QR", str(peer_info["pairingQr"]), contains=True)
     drv.dismiss_ios_keyboard()
-    drv.tap_ios_button_reliably("Dial manual peer")
-    conn_res = peer_cli.call("wait_connected", timeout=25.0)
-    if not conn_res.get("ok"):
-        raise RuntimeError(f"iOS manual connect failed: {conn_res}")
+    conn_res = dial_ios_manual_peer("manual connect")
     drv.snap("03-connected")
     drv.record("manual-connect-pairing", True, conn_res)
 
@@ -1181,7 +1228,7 @@ def run_ios_x86sim_flow(drv: UiDriver, peer_cli: PeerClient, peer_info: Dict[str
         )
     )
     t_rej.start()
-    drv.wait_for_text("uita-reject.bin", timeout=20.0, auto_scroll=True)
+    drv.ensure_ios_text_visible("uita-reject.bin", timeout=20.0)
     drv.snap("05-offer-reject")
     drv.tap_ios_button_reliably("Reject", wait_disappear=True)
     t_rej.join(timeout=25.0)
@@ -1209,10 +1256,7 @@ def run_ios_x86sim_flow(drv: UiDriver, peer_cli: PeerClient, peer_info: Dict[str
     peer_cli.call("disconnect")
     time.sleep(1.5)
     drv.snap("07-disconnected")
-    drv.tap_ios_button_reliably("Dial manual peer")
-    reconn = peer_cli.call("wait_connected", timeout=25.0)
-    if not reconn.get("ok"):
-        raise RuntimeError(f"iOS reconnect failed: {reconn}")
+    reconn = dial_ios_manual_peer("reconnect")
     peer_cli.call("send_text", text="recovered-after-disconnect")
     drv.wait_for_text("recovered-after-disconnect", timeout=20.0, auto_scroll=True)
     drv.snap("08-reconnected")
@@ -1248,6 +1292,7 @@ def main() -> int:
         "error": None,
     }
     ui: Optional[Any] = None
+    drv: Optional[UiDriver] = None
     peer_cli = PeerClient(Path(args.peer_control_dir))
     try:
         peer_info = peer_cli.wait_ready(timeout=45.0)
@@ -1288,6 +1333,8 @@ def main() -> int:
         print(f"[UITA:{args.target}] FATAL: {report['error']}", file=sys.stderr, flush=True)
         return 1
     finally:
+        if drv is not None:
+            report["steps"] = drv.steps
         try:
             peer_cli.call("quit", timeout=5.0)
         except Exception:

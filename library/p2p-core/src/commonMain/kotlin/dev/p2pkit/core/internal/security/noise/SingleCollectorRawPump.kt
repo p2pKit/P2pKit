@@ -26,9 +26,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
-private const val RAW_PUMP_CHANNEL_CAPACITY: Int = 4
-private const val RAW_PUMP_SEGMENT_BYTES: Int = 16_384
-private const val RAW_PUMP_POOL_CAPACITY: Int = RAW_PUMP_CHANNEL_CAPACITY + 2
+private const val RESTRICTED_RAW_PUMP_CHANNEL_CAPACITY: Int = 4
+private const val RESTRICTED_RAW_PUMP_SEGMENT_BYTES: Int = 16_384
+private const val UNRESTRICTED_RAW_PUMP_CHANNEL_CAPACITY: Int = 8
+private const val UNRESTRICTED_RAW_PUMP_SEGMENT_BYTES: Int = 72 * 1024
 
 private class PooledSegment(
     val bytes: ByteArray,
@@ -54,10 +55,20 @@ internal class SingleCollectorRawPump(
     private val bufferAllowance = payloadBudget?.reserveOrThrow(224L * 1024)
     private val buffersDetached = MutableStateFlow(false)
 
+    private val channelCapacity: Int = if (payloadBudget != null) {
+        RESTRICTED_RAW_PUMP_CHANNEL_CAPACITY
+    } else {
+        UNRESTRICTED_RAW_PUMP_CHANNEL_CAPACITY
+    }
+    private val segmentBytes: Int = if (payloadBudget != null) {
+        RESTRICTED_RAW_PUMP_SEGMENT_BYTES
+    } else {
+        UNRESTRICTED_RAW_PUMP_SEGMENT_BYTES
+    }
     private val ownerJob = SupervisorJob(parentScope.coroutineContext[Job])
     private val ownerScope = CoroutineScope(parentScope.coroutineContext + ownerJob)
-    private val chunks = Channel<PooledSegment>(capacity = RAW_PUMP_CHANNEL_CAPACITY)
-    private val segmentPool = Channel<ByteArray>(capacity = RAW_PUMP_POOL_CAPACITY)
+    private val chunks = Channel<PooledSegment>(capacity = channelCapacity)
+    private val segmentPool = Channel<ByteArray>(capacity = channelCapacity + 2)
     private val readMutex = Mutex()
     private val rawCloseMutex = Mutex()
     private val rawCloseScope = CoroutineScope(SupervisorJob() + blockingCleanupDispatcher())
@@ -74,9 +85,9 @@ internal class SingleCollectorRawPump(
             rawConnection.read().collect { bytes ->
                 var offset = 0
                 while (offset < bytes.size) {
-                    val end = minOf(offset + RAW_PUMP_SEGMENT_BYTES, bytes.size)
+                    val end = minOf(offset + segmentBytes, bytes.size)
                     val len = end - offset
-                    val buffer = segmentPool.tryReceive().getOrNull() ?: ByteArray(RAW_PUMP_SEGMENT_BYTES)
+                    val buffer = segmentPool.tryReceive().getOrNull() ?: ByteArray(segmentBytes)
                     bytes.copyInto(buffer, destinationOffset = 0, startIndex = offset, endIndex = end)
                     chunks.send(PooledSegment(buffer, len))
                     offset = end

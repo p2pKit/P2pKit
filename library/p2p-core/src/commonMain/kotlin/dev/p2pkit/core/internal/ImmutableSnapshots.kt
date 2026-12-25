@@ -13,10 +13,13 @@ internal fun <E> immutableListSnapshot(source: Iterable<E>): List<E> =
     ImmutableSnapshotList(source.toList())
 
 internal fun <E> immutableSetSnapshot(source: Iterable<E>): Set<E> =
-    ImmutableSnapshotSet(source.toList().distinct())
+    ImmutableSnapshotSet(LinkedHashSet<E>().apply { addAll(source) })
 
-internal fun <K, V> immutableMapSnapshot(source: Map<K, V>): Map<K, V> =
-    ImmutableSnapshotMap(source.entries.map { ImmutableSnapshotEntry(it.key, it.value) })
+internal fun <K, V> immutableMapSnapshot(source: Map<K, V>): Map<K, V> {
+    val copy = LinkedHashMap<K, V>(source.size)
+    copy.putAll(source)
+    return ImmutableSnapshotMap(copy)
+}
 
 private class ImmutableSnapshotList<E>(
     private val elements: List<E>
@@ -26,17 +29,26 @@ private class ImmutableSnapshotList<E>(
 }
 
 private class ImmutableSnapshotSet<E>(
-    private val elements: List<E>
+    private val backing: LinkedHashSet<E>
 ) : AbstractSet<E>() {
-    override val size: Int get() = elements.size
-    override fun contains(element: E): Boolean = elements.contains(element)
-    override fun iterator(): Iterator<E> = SnapshotIterator(elements)
+    override val size: Int get() = backing.size
+    override fun contains(element: E): Boolean = backing.contains(element)
+    override fun iterator(): Iterator<E> = SnapshotIterator(backing.iterator())
 }
 
 private class ImmutableSnapshotMap<K, V>(
-    entries: List<Map.Entry<K, V>>
+    private val backing: LinkedHashMap<K, V>
 ) : AbstractMap<K, V>() {
-    override val entries: Set<Map.Entry<K, V>> = ImmutableSnapshotSet(entries)
+    override val size: Int get() = backing.size
+    override fun containsKey(key: K): Boolean = backing.containsKey(key)
+    override fun get(key: K): V? = backing[key]
+    override val entries: Set<Map.Entry<K, V>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val copied = LinkedHashSet<Map.Entry<K, V>>(backing.size)
+        for ((key, value) in backing) {
+            copied.add(ImmutableSnapshotEntry(key, value))
+        }
+        ImmutableSnapshotSet(copied)
+    }
 }
 
 private class ImmutableSnapshotEntry<K, V>(
@@ -52,14 +64,8 @@ private class ImmutableSnapshotEntry<K, V>(
 }
 
 private class SnapshotIterator<E>(
-    private val elements: List<E>
+    private val delegate: Iterator<E>
 ) : Iterator<E> {
-    private var index: Int = 0
-
-    override fun hasNext(): Boolean = index < elements.size
-
-    override fun next(): E {
-        if (!hasNext()) throw NoSuchElementException()
-        return elements[index++]
-    }
+    override fun hasNext(): Boolean = delegate.hasNext()
+    override fun next(): E = delegate.next()
 }

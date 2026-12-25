@@ -72,6 +72,41 @@ class RpcCodecTest {
             "{\"a\\x\":1}",
         )
         for (input in rejectedKeys) assertFailsWith<RpcFailure>(input) { JsonPreflight(input).validate() }
+        for (input in rejected + rejectedKeys) {
+            assertFailsWith<RpcFailure>(input) { JsonBytePreflight(input.encodeToByteArray()).validate() }
+        }
+    }
+
+    @Test
+    fun jsonBytePreflightMatchesStrictUtf8AndMultiKeyObjectRules() {
+        val valid = listOf(
+            "{}",
+            "{\"only\":1}",
+            "{\"a\":1,\"b\":2,\"c\":3}",
+            "{\"utf8\":\"caf\u00e9 \u2603 \uD83D\uDE00\",\"\u00e9\":true,\"\uD83D\uDE00\":null}",
+            "{\"plain\":1,\"esc\\b\\f\\n\\r\\t\\\"\\\\\\/\":2,\"\\uD83D\\uDE00\":3}",
+            (0 until 128).joinToString(prefix = "{", postfix = "}") { "\"k$it\":$it" },
+        )
+        for (input in valid) {
+            JsonPreflight(input).validate()
+            JsonBytePreflight(input.encodeToByteArray()).validate()
+        }
+        val tooManyKeys = (0 until 129).joinToString(prefix = "{", postfix = "}") { "\"k$it\":$it" }
+        assertFailsWith<RpcFailure> { JsonPreflight(tooManyKeys).validate() }
+        assertFailsWith<RpcFailure> { JsonBytePreflight(tooManyKeys.encodeToByteArray()).validate() }
+
+        val invalidUtf8: List<ByteArray> = listOf(
+            byteArrayOf('"'.code.toByte(), 0x80.toByte(), '"'.code.toByte()),
+            byteArrayOf('"'.code.toByte(), 0xC0.toByte(), 0xAF.toByte(), '"'.code.toByte()),
+            byteArrayOf('"'.code.toByte(), 0xED.toByte(), 0xA0.toByte(), 0x80.toByte(), '"'.code.toByte()),
+            byteArrayOf(
+                '"'.code.toByte(), 0xF4.toByte(), 0x90.toByte(), 0x80.toByte(), 0x80.toByte(), '"'.code.toByte()
+            ),
+            byteArrayOf('"'.code.toByte(), 0xE2.toByte(), 0x82.toByte(), '"'.code.toByte()),
+        )
+        for (raw in invalidUtf8) {
+            assertFailsWith<RpcFailure> { JsonBytePreflight(raw).validate() }
+        }
     }
 
     @Test
