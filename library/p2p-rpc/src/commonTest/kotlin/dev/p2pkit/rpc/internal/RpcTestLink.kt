@@ -17,6 +17,9 @@ internal class RpcTestLink(index: Int = 0, override val admission: PeerAdmission
     override val transportState = MutableStateFlow(ConnectionState.Connected)
     override val generation = MutableStateFlow(SessionConnectionInfo(1))
     override val failure = MutableStateFlow<RpcFailureKind?>(null)
+    override fun recordFailure(kind: RpcFailureKind) {
+        failure.compareAndSet(null, kind)
+    }
     val sent = mutableListOf<WireMessage>()
     val queued = mutableListOf<SendTicket>()
     var paused = false

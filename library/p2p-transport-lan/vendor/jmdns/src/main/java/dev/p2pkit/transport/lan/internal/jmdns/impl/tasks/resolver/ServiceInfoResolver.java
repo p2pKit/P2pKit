@@ -39,10 +39,16 @@ import dev.p2pkit.transport.lan.internal.jmdns.impl.constants.DNSRecordType;
 public class ServiceInfoResolver extends DNSResolverTask {
 
     private final ServiceInfoImpl serviceInfo;
+    private final boolean         forceQuery;
 
     public ServiceInfoResolver(JmDNSImpl jmDNSImpl, ServiceInfoImpl info) {
+        this(jmDNSImpl, info, false);
+    }
+
+    public ServiceInfoResolver(JmDNSImpl jmDNSImpl, ServiceInfoImpl info, boolean forceQuery) {
         super(jmDNSImpl);
         serviceInfo = info;
+        this.forceQuery = forceQuery;
     }
 
     @Override
@@ -91,7 +97,7 @@ public class ServiceInfoResolver extends DNSResolverTask {
     @Override
     protected DNSOutgoing addAnswers(DNSOutgoing out) throws IOException {
         DNSOutgoing newOut = out;
-        if (!serviceInfo.hasData()) {
+        if (!forceQuery && !serviceInfo.hasData()) {
             long now = System.currentTimeMillis();
             newOut = this.addAnswer(newOut, (DNSRecord) this.getDns().getCache().getDNSEntry(serviceInfo.getQualifiedName(), DNSRecordType.TYPE_SRV, DNSRecordClass.CLASS_IN), now);
             newOut = this.addAnswer(newOut, (DNSRecord) this.getDns().getCache().getDNSEntry(serviceInfo.getQualifiedName(), DNSRecordType.TYPE_TXT, DNSRecordClass.CLASS_IN), now);
@@ -114,7 +120,7 @@ public class ServiceInfoResolver extends DNSResolverTask {
     @Override
     protected DNSOutgoing addQuestions(DNSOutgoing out) throws IOException {
         DNSOutgoing newOut = out;
-        if (!serviceInfo.hasData()) {
+        if (forceQuery || !serviceInfo.hasData()) {
             newOut = this.addQuestion(newOut, DNSQuestion.newQuestion(serviceInfo.getQualifiedName(), DNSRecordType.TYPE_SRV, DNSRecordClass.CLASS_IN, DNSRecordClass.NOT_UNIQUE));
             newOut = this.addQuestion(newOut, DNSQuestion.newQuestion(serviceInfo.getQualifiedName(), DNSRecordType.TYPE_TXT, DNSRecordClass.CLASS_IN, DNSRecordClass.NOT_UNIQUE));
             if (!serviceInfo.getServer().isEmpty()) {

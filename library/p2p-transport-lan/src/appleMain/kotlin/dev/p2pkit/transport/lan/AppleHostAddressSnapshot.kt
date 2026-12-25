@@ -103,7 +103,8 @@ private fun selectAppleHostAddress(
         !candidate.interfaceIsRunning ||
         candidate.interfaceIsLoopback ||
         candidate.interfaceIsPointToPoint ||
-        !candidate.interfaceSupportsMulticast
+        !candidate.interfaceSupportsMulticast ||
+        isExcludedAppleManualInterface(candidate.interfaceName)
     ) {
         return null
     }
@@ -114,6 +115,15 @@ private fun selectAppleHostAddress(
         else -> null
     }
 }
+
+internal fun isExcludedAppleManualInterface(name: String): Boolean {
+    val normalized = name.lowercase()
+    return EXCLUDED_APPLE_MANUAL_INTERFACE_PREFIXES.any(normalized::startsWith)
+}
+
+private val EXCLUDED_APPLE_MANUAL_INTERFACE_PREFIXES: List<String> = listOf(
+    "awdl", "llw", "anpi", "pdp_ip", "utun", "ipsec"
+)
 
 private fun selectIpv4HostAddress(
     candidate: AppleInterfaceAddressCandidate

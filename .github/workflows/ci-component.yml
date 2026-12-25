@@ -68,31 +68,43 @@ jobs:
           set -euo pipefail
           mkdir -p "$GRADLE_USER_HOME/init.d"
           cat > "$GRADLE_USER_HOME/init.d/ci-maven-central-mirror.gradle" <<'GRADLE'
-          // Prepend Google's Maven Central mirror before mavenCentral() on Linux CI
-          // to avoid shared-runner HTTP 429 rate limits. Strict SHA-256 verification
-          // metadata and dependency lockfiles still verify every artifact byte-for-byte.
-          def prependCentralMirror = { repos ->
+          // Insert Google's Maven Central mirror immediately before mavenCentral() on Linux CI
+          // to avoid shared-runner HTTP 429 rate limits without preempting earlier scoped/local
+          // repositories (such as isolated consumer staged repos or google()). Strict SHA-256
+          // verification metadata and dependency lockfiles still verify every artifact byte-for-byte.
+          def insertCentralMirror = { repos ->
               def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
-              if (repos.any { it.hasProperty('url') && it.url?.toString()?.startsWith('https://repo.maven.apache.org/maven2') }) {
-                  if (!repos.any { it.hasProperty('url') && it.url?.toString()?.startsWith(mirrorUrl) }) {
-                      def m = repos.maven {
-                          name = 'GoogleMavenCentralMirror'
-                          url = uri(mirrorUrl)
-                      }
-                      repos.remove(m)
-                      repos.addFirst(m)
+              def centralIndex = repos.findIndexOf {
+                  it.name == 'MavenRepo' && it.hasProperty('url') &&
+                      it.url?.toString()?.startsWith('https://repo.maven.apache.org/maven2')
+              }
+              if (centralIndex >= 0 && !repos.any { it.hasProperty('url') && it.url?.toString()?.startsWith(mirrorUrl) }) {
+                  def isolatePublishedGroups = repos.any {
+                      it.name == 'publishedGradleMetadata' || it.name == 'publishedPomOnly'
                   }
+                  def m = repos.maven {
+                      name = 'GoogleMavenCentralMirror'
+                      url = uri(mirrorUrl)
+                      if (isolatePublishedGroups) {
+                          content {
+                              excludeGroup('io.github.p2pkit')
+                              excludeGroup('io.github.apdelrahman1911')
+                          }
+                      }
+                  }
+                  repos.remove(m)
+                  repos.add(centralIndex, m)
               }
           }
           beforeSettings { s ->
-              prependCentralMirror(s.pluginManagement.repositories)
-              prependCentralMirror(s.buildscript.repositories)
-              prependCentralMirror(s.dependencyResolutionManagement.repositories)
+              insertCentralMirror(s.pluginManagement.repositories)
+              insertCentralMirror(s.buildscript.repositories)
+              insertCentralMirror(s.dependencyResolutionManagement.repositories)
           }
           gradle.settingsEvaluated { s ->
-              prependCentralMirror(s.pluginManagement.repositories)
-              prependCentralMirror(s.buildscript.repositories)
-              prependCentralMirror(s.dependencyResolutionManagement.repositories)
+              insertCentralMirror(s.pluginManagement.repositories)
+              insertCentralMirror(s.buildscript.repositories)
+              insertCentralMirror(s.dependencyResolutionManagement.repositories)
           }
           GRADLE
       - name: Check out pinned DarwinKit v1.2.0 scripts for Linux Apple qualification

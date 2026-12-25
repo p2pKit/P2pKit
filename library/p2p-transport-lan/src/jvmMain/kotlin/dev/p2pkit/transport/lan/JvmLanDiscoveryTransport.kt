@@ -18,6 +18,7 @@ import java.io.IOException
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.util.concurrent.atomic.AtomicLong
 
 /** One callback generation installed in JmDNS by the lifecycle coordinator. */
@@ -325,6 +326,9 @@ internal class JvmLanDiscoveryTransport(
     /** Service-instance ownership admitted only after full record validation. */
     private val serviceAdmissions = JvmServiceAdmissions()
 
+    @Volatile
+    private var boundTarget: JvmLanBindTarget? = null
+
     private val testLifecycleLock = Any()
     private var testAdvertising: Boolean = false
     private var testListenerLease: JvmListenerLease? = null
@@ -459,8 +463,8 @@ internal class JvmLanDiscoveryTransport(
                     )
                 }
                 if (!lease.isActive()) return
-                // Trigger asynchronous resolution; we react in serviceResolved.
-                runCatching { handle.requestServiceInfo(event.type, event.name, true) }
+                // Trigger non-blocking asynchronous resolution; we react in serviceResolved.
+                runCatching { handle.requestServiceInfoAsync(event.type, event.name, true, false) }
             }
 
             override fun serviceRemoved(event: ServiceEvent) {
@@ -490,10 +494,15 @@ internal class JvmLanDiscoveryTransport(
                     )
                 }
                 val info = event.info
+                val rawCandidates = info?.inetAddresses?.toList().orEmpty()
+                val scopedCandidates = scopeWireLinkLocalCandidates(
+                    rawCandidates,
+                    runCatching { handle.boundNetworkInterface }.getOrNull()
+                )
                 processResolvedService(
                     event.name,
                     info,
-                    info?.inetAddresses?.toList().orEmpty(),
+                    scopedCandidates,
                     lease
                 )
             }
@@ -541,7 +550,9 @@ internal class JvmLanDiscoveryTransport(
                     .distinct().take(LanConstants.MAX_DIAL_CANDIDATES)
             } else selectDiscoveryHosts(
                 candidates = candidates,
-                localAddresses = testDiscoveryBackend?.localInterfaceAddresses() ?: localJvmLanInterfaceAddresses(),
+                localAddresses = testDiscoveryBackend?.localInterfaceAddresses()
+                    ?: boundTarget?.localAddresses
+                    ?: localJvmLanInterfaceAddresses(),
                 allowTestLoopback = allowTestLoopbackCandidates
             )
             if (hosts.isEmpty()) {
@@ -621,7 +632,7 @@ internal class JvmLanDiscoveryTransport(
             ) ?: info.name
             if (pid == registration.localPeerId.value) return@forEach
             withContext(Dispatchers.IO) {
-                runCatching { handle.requestServiceInfo(info.type, info.name, true) }
+                runCatching { handle.requestServiceInfoAsync(info.type, info.name, true, true) }
             }
         }
     }
@@ -653,6 +664,7 @@ internal class JvmLanDiscoveryTransport(
                     // lookup on the startup path.
                     JmDNS.create(selected.address, selected.address.hostAddress)
                 }
+                boundTarget = selected
                 runCatching {
                     JvmLanDiag.log(
                         "bind",
@@ -663,7 +675,13 @@ internal class JvmLanDiscoveryTransport(
                 return JmdnsHandleBinding(selected, fresh)
             }
 
-            override fun closeHandleBlocking(handle: JmDNS) = handle.close()
+            override fun closeHandleBlocking(handle: JmDNS) {
+                try {
+                    handle.close()
+                } finally {
+                    boundTarget = null
+                }
+            }
 
             override fun createServiceToken(localPeer: LocalPeerInfo): Any =
                 buildJmdnsServiceInfo(registration, localPeer)
@@ -823,12 +841,45 @@ internal fun selectRoutableHosts(
     }
     return admitted
         .sortedWith(compareBy<IndexedValue<InetAddress>>(
-            { if (it.value is Inet4Address) 0 else 1 },
+            { lanCandidatePreferenceRank(it.value) },
             { it.index }
         ))
         .mapNotNull { it.value.hostAddress }
         .distinct()
         .take(LanConstants.MAX_DIAL_CANDIDATES)
+}
+
+internal fun scopeWireLinkLocalCandidates(
+    candidates: List<InetAddress>,
+    boundInterface: NetworkInterface?
+): List<InetAddress> {
+    if (boundInterface == null) return candidates
+    val scopeIndex = boundInterface.index
+    return candidates.map { candidate ->
+        if (candidate is Inet6Address && candidate.isLinkLocalAddress && candidate.scopeId == 0) {
+            runCatching { Inet6Address.getByAddress(null, candidate.address, boundInterface) }
+                .recoverCatching {
+                    if (scopeIndex > 0) {
+                        Inet6Address.getByAddress(null, candidate.address, scopeIndex)
+                    } else {
+                        candidate
+                    }
+                }
+                .getOrDefault(candidate)
+        } else {
+            candidate
+        }
+    }
+}
+
+private fun lanCandidatePreferenceRank(address: InetAddress): Int = when (address) {
+    is Inet4Address -> when {
+        address.isSiteLocalAddress -> 0
+        !address.isLinkLocalAddress -> 1
+        else -> 2
+    }
+    is Inet6Address -> if (!address.isLinkLocalAddress) 3 else 4
+    else -> 5
 }
 
 internal fun selectRoutableHost(candidates: List<InetAddress>): String? =

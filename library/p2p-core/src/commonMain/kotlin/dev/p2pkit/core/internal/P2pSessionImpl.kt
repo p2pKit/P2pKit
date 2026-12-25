@@ -323,12 +323,12 @@ internal class P2pSessionImpl(
         epochScope.launch { routeEvents(events, epoch) }.invokeOnCompletion {
             epoch.epochToken.eventsFinished.complete(Unit)
         }
-        epochScope.launch { keepAliveLoop(epochConnection) }
+        epochScope.launch { keepAliveLoop(epochConnection, epoch) }
         // Keep liveness enforcement independent of outbound writes. A peer
         // that stops draining its socket can park another holder of
         // sendMutex; the PONG deadline must still be evaluated while that
         // writer is suspended.
-        epochScope.launch { pongDeadlineWatchdog() }
+        epochScope.launch { pongDeadlineWatchdog(epoch) }
         epochScope.launch { observeSecureTerminalFailure(epochConnection, epoch) }
         epochScope.launch { observeRawState(epochConnection, epoch) }
     }
@@ -432,7 +432,7 @@ internal class P2pSessionImpl(
                             if (delayedSecureFailure != null) {
                                 transitionForSecureFailure(delayedSecureFailure, epoch)
                             } else {
-                                onConnectionLost("raw connection -> $rawState")
+                                onConnectionLost("raw connection -> $rawState", expectedEpoch = epoch)
                             }
                         }
                     }
@@ -1087,10 +1087,14 @@ internal class P2pSessionImpl(
             is BoundedOperationResult.Success -> observed.value
             else -> observed.sessionCleanupIssue(resource)
         }
-        // Racing rearm/terminal observers share the first observation without
-        // overwriting the eventual resource result or retrying a timed-out close.
-        token.rawCloseObservation.complete(issue)
-        return token.rawCloseObservation.await()
+        // Only latch an actually settled observation into the shared deferred;
+        // a caller-specific budget expiry must not poison sibling observers
+        // that still have remaining allowance to observe settlement.
+        if (observed is BoundedOperationResult.Success) {
+            token.rawCloseObservation.complete(issue)
+            return token.rawCloseObservation.await()
+        }
+        return issue
     }
 
     private suspend fun closeDetachedConnection(connection: RawConnection, label: String) {
@@ -1491,7 +1495,7 @@ internal class P2pSessionImpl(
                             // CLOSE frame is the single remote-side clean-close
                             // authority (AUDIT-2026-07 SES-1); see
                             // [markCleanlyClosed].
-                            markCleanlyClosed()
+                            markCleanlyClosed(epoch)
                             return
                         }
                         is ProtocolEvent.PeerError -> {
@@ -1649,7 +1653,7 @@ internal class P2pSessionImpl(
         }
     }
 
-    private suspend fun keepAliveLoop(epochConnection: RawConnection) {
+    private suspend fun keepAliveLoop(epochConnection: RawConnection, epoch: ConnectionEpoch) {
         while (scope.isActive && _state.value == ConnectionState.Connected) {
             delay(keepAlive.pingIntervalMillis)
             if (!scope.isActive || _state.value != ConnectionState.Connected) return
@@ -1663,16 +1667,23 @@ internal class P2pSessionImpl(
                     "Session $id: no PONG received for $sincePongBeforeSend ms " +
                         "(timeout=${keepAlive.timeoutMillis} ms; checked before PING send)"
                 )
-                onConnectionLost("keep-alive timeout")
+                onConnectionLost("keep-alive timeout", expectedEpoch = epoch)
                 return
             }
             try {
-                sendMutex.withLock { protocol.sendPing(epochConnection) }
+                sendMutex.withLock {
+                    if (epoch.epochToken.rawCloseStarted.isCompleted) return
+                    protocol.sendPing(epochConnection)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (epoch.epochToken.rawCloseStarted.isCompleted) return
                 logger.warn("Session $id: failed to send PING", e)
-                onConnectionLost("PING send failed: ${e.message ?: e::class.simpleName}")
+                onConnectionLost(
+                    "PING send failed: ${e.message ?: e::class.simpleName}",
+                    expectedEpoch = epoch
+                )
                 return
             }
             val sinceLastPong = monotonicClock() - lastPongAt.value
@@ -1681,7 +1692,7 @@ internal class P2pSessionImpl(
                     "Session $id: no PONG received for $sinceLastPong ms " +
                         "(timeout=${keepAlive.timeoutMillis} ms)"
                 )
-                onConnectionLost("keep-alive timeout")
+                onConnectionLost("keep-alive timeout", expectedEpoch = epoch)
                 return
             }
         }
@@ -1699,7 +1710,7 @@ internal class P2pSessionImpl(
      * The coroutine is a child of the epoch job, so rearm and terminal cleanup
      * cancel it with the rest of that epoch.
      */
-    private suspend fun pongDeadlineWatchdog() {
+    private suspend fun pongDeadlineWatchdog(epoch: ConnectionEpoch) {
         while (scope.isActive && _state.value == ConnectionState.Connected) {
             val sinceLastPong = monotonicClock() - lastPongAt.value
             if (sinceLastPong >= keepAlive.timeoutMillis) {
@@ -1707,7 +1718,7 @@ internal class P2pSessionImpl(
                     "Session $id: no PONG received for $sinceLastPong ms " +
                         "(timeout=${keepAlive.timeoutMillis} ms; deadline watchdog)"
                 )
-                onConnectionLost("keep-alive timeout")
+                onConnectionLost("keep-alive timeout", expectedEpoch = epoch)
                 return
             }
             delay(keepAlive.timeoutMillis - sinceLastPong)
@@ -1744,13 +1755,19 @@ internal class P2pSessionImpl(
      * [connectionLock] and, with its default `allowFromClosing = false`, never
      * overrides a local `Closing` or a prior `Closed` / `Failed` outcome.
      */
-    private suspend fun markCleanlyClosed() {
+    private suspend fun markCleanlyClosed(epoch: ConnectionEpoch) {
         val proceed = connectionLock.withLock {
-            _state.value == ConnectionState.Connected ||
-                _state.value == ConnectionState.Reconnecting
+            epochToken === epoch.epochToken && (
+                _state.value == ConnectionState.Connected ||
+                    _state.value == ConnectionState.Reconnecting
+                )
         }
         if (proceed) {
-            transitionToTerminal(ConnectionState.Closed, "remote CLOSE frame (clean close)")
+            transitionToTerminal(
+                ConnectionState.Closed,
+                "remote CLOSE frame (clean close)",
+                expectedEpoch = epoch
+            )
         }
     }
 

@@ -375,7 +375,8 @@ internal fun collectNonLoopbackAddresses(): List<String> {
     val candidates = mutableListOf<NetworkAddressCandidate>()
     for (nif in interfaces) {
         val active = try {
-            nif.isUp && !nif.isLoopback && !nif.isVirtual
+            nif.isUp && !nif.isLoopback && !nif.isVirtual && !nif.isPointToPoint &&
+                !isExcludedDesktopProvisioningInterface(nif.name.orEmpty(), nif.displayName.orEmpty())
         } catch (e: SocketException) {
             continue
         }
@@ -391,6 +392,25 @@ internal fun collectNonLoopbackAddresses(): List<String> {
     }
     return selectUsableNetworkAddresses(candidates)
 }
+
+internal fun isExcludedDesktopProvisioningInterface(name: String, displayName: String = ""): Boolean {
+    val normalizedName = name.lowercase()
+    if (EXCLUDED_DESKTOP_INTERFACE_PREFIXES.any(normalizedName::startsWith)) return true
+    val normalizedDisplay = displayName.lowercase()
+    return EXCLUDED_DESKTOP_DISPLAY_MARKERS.any(normalizedDisplay::contains)
+}
+
+private val EXCLUDED_DESKTOP_INTERFACE_PREFIXES: List<String> = listOf(
+    "utun", "tun", "tap", "ppp", "ipsec", "awdl", "llw", "anpi",
+    "docker", "br-", "virbr", "veth", "podman", "cni", "flannel", "calico",
+    "vboxnet", "vmnet", "wg", "tailscale", "zt", "lo"
+)
+
+private val EXCLUDED_DESKTOP_DISPLAY_MARKERS: List<String> = listOf(
+    "vethernet", "hyper-v virtual ethernet", "hyper-v virtual switch",
+    "wsl", "docker", "vmware virtual ethernet", "virtualbox host-only",
+    "tailscale", "wireguard", "tap-windows", "wintun", "loopback"
+)
 
 internal fun toNetworkAddressCandidate(addr: InetAddress): NetworkAddressCandidate? {
     if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isMulticastAddress) return null

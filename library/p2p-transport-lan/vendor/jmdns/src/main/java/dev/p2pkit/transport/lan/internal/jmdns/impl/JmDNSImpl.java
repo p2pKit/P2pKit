@@ -25,6 +25,7 @@ import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.MulticastSocket;
+import java.net.NetworkInterface;
 import java.net.SocketAddress;
 import java.net.SocketException;
 import java.util.AbstractMap;
@@ -587,6 +588,9 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
                 SocketAddress multicastAddr = new InetSocketAddress(_group, DNSConstants.MDNS_PORT);
                 candidate.setNetworkInterface(hostInfo.getInterface());
                 candidate.joinGroup(multicastAddr, hostInfo.getInterface());
+            } else if (hostInfo.getInetAddress() != null && !hostInfo.getInetAddress().isAnyLocalAddress()
+                    && !hostInfo.getInetAddress().isLoopbackAddress()) {
+                throw new IOException("No network interface resolved for requested bind address");
             } else {
                 candidate.joinGroup(_group);
             }
@@ -624,7 +628,16 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
     private void disposeSocket(MulticastSocket socket, List<Throwable> failures) {
         if (!socket.isClosed()) {
             try {
-                socket.leaveGroup(_group);
+                NetworkInterface networkInterface = _localHost != null ? _localHost.getInterface() : null;
+                if (networkInterface != null && _group != null) {
+                    socket.leaveGroup(new InetSocketAddress(_group, DNSConstants.MDNS_PORT), networkInterface);
+                } else if (_group != null) {
+                    socket.leaveGroup(_group);
+                }
+            } catch (IOException failure) {
+                // Interface loss (ENODEV/EADDRNOTAVAIL) makes leaveGroup fail on a dying link;
+                // socket.close() below releases the OS descriptor and multicast membership.
+                logger.debug("Ignoring multicast leaveGroup failure during socket disposal", failure);
             } catch (Throwable failure) {
                 failures.add(failure);
             }
@@ -1053,6 +1066,11 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
         return _socket.getInterface();
     }
 
+    @Override
+    public NetworkInterface getBoundNetworkInterface() {
+        return _localHost != null ? _localHost.getInterface() : null;
+    }
+
     /**
      * {@inheritDoc}
      */
@@ -1088,13 +1106,22 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
     }
 
     ServiceInfoImpl resolveServiceInfo(String type, String name, String subtype, boolean persistent) {
+        return resolveServiceInfo(type, name, subtype, persistent, false);
+    }
+
+    ServiceInfoImpl resolveServiceInfo(String type, String name, String subtype, boolean persistent,
+            boolean forceQuery) {
         if (!isTerminalRequested()) {
             this.cleanCache();
             this.registerServiceType(type);
             ensureServiceCollector(type);
         }
         final ServiceInfoImpl info = this.getServiceInfoFromCache(type, name, subtype, persistent);
-        this.startServiceInfoResolver(info);
+        if (forceQuery) {
+            this.startServiceInfoResolver(info, true);
+        } else {
+            this.startServiceInfoResolver(info);
+        }
         return info;
     }
 
@@ -1233,6 +1260,11 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
     public void requestServiceInfo(String type, String name, boolean persistent, long timeout) {
         final ServiceInfoImpl info = this.resolveServiceInfo(type, name, "", persistent);
         this.waitForInfoData(info, timeout);
+    }
+
+    @Override
+    public void requestServiceInfoAsync(String type, String name, boolean persistent, boolean forceQuery) {
+        this.resolveServiceInfo(type, name, "", persistent, forceQuery);
     }
 
     void handleServiceResolved(ServiceEvent event) {
@@ -1625,19 +1657,21 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
             collision = false;
 
             // Check for collision in cache
-            for (DNSEntry dnsEntry : this.getCache().getDNSEntryList(info.getKey())) {
-                if (DNSRecordType.TYPE_SRV.equals(dnsEntry.getRecordType()) && !dnsEntry.isExpired(now)) {
-                    final DNSRecord.Service s = (DNSRecord.Service) dnsEntry;
-                    if (s.getPort() != info.getPort() || !s.getServer().equals(_localHost.getName())) {
-                        logger.debug("makeServiceNameUnique() JmDNS.makeServiceNameUnique srv collision:{} s.server={} {} equals:{}",
-                                dnsEntry,
-                                s.getServer(),
-                                _localHost.getName(),
-                                s.getServer().equals(_localHost.getName())
-                        );
-                        info.setName(NameRegister.Factory.getRegistry().incrementName(_localHost.getInetAddress(), info.getName(), NameRegister.NameType.SERVICE));
-                        collision = true;
-                        break;
+            if (!info.isNoAutoRename()) {
+                for (DNSEntry dnsEntry : this.getCache().getDNSEntryList(info.getKey())) {
+                    if (DNSRecordType.TYPE_SRV.equals(dnsEntry.getRecordType()) && !dnsEntry.isExpired(now)) {
+                        final DNSRecord.Service s = (DNSRecord.Service) dnsEntry;
+                        if (s.getPort() != info.getPort() || !s.getServer().equals(_localHost.getName())) {
+                            logger.debug("makeServiceNameUnique() JmDNS.makeServiceNameUnique srv collision:{} s.server={} {} equals:{}",
+                                    dnsEntry,
+                                    s.getServer(),
+                                    _localHost.getName(),
+                                    s.getServer().equals(_localHost.getName())
+                            );
+                            info.setName(NameRegister.Factory.getRegistry().incrementName(_localHost.getInetAddress(), info.getName(), NameRegister.NameType.SERVICE));
+                            collision = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -1668,7 +1702,23 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
             return;
         }
         try {
-            _listeners.add(listener);
+            synchronized (_listeners) {
+                if (listener instanceof ServiceInfoImpl) {
+                    String key = ((ServiceInfoImpl) listener).getKey();
+                    for (Iterator<DNSListener> it = _listeners.iterator(); it.hasNext();) {
+                        DNSListener existing = it.next();
+                        if (existing instanceof ServiceInfoImpl && existing != listener) {
+                            ServiceInfoImpl existingInfo = (ServiceInfoImpl) existing;
+                            // Only evict already-resolved listeners so an in-flight waitForInfoData
+                            // resolver on another thread is never orphaned before TXT/SRV/A arrive.
+                            if (existingInfo.hasData() && key.equals(existingInfo.getKey())) {
+                                it.remove();
+                            }
+                        }
+                    }
+                }
+                _listeners.add(listener);
+            }
         } finally {
             endProducerMutation();
         }
@@ -2339,6 +2389,15 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
     @Override
     public void startServiceInfoResolver(ServiceInfoImpl info) {
         _taskStarter.startServiceInfoResolver(info);
+    }
+
+    @Override
+    public void startServiceInfoResolver(ServiceInfoImpl info, boolean forceQuery) {
+        if (!forceQuery) {
+            startServiceInfoResolver(info);
+            return;
+        }
+        _taskStarter.startServiceInfoResolver(info, true);
     }
 
     /*

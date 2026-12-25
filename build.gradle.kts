@@ -678,6 +678,7 @@ tasks.cyclonedxBom {
                 "patches/418-teardown-budget.patch",
                 "patches/503-cache-bounds.patch",
                 "patches/516-txt-readiness.patch",
+                "patches/597-rebind-async-resolve.patch",
             )
         ) {
             "Unexpected embedded JmDNS followup patch order or membership"

@@ -14,6 +14,8 @@ import kotlinx.serialization.json.Json
  * nested extension values remain forward-compatible and are left to the JSON
  * decoder, but every top-level field (known or unknown) must be unique.
  */
+internal const val MAX_WIRE_JSON_NESTING_DEPTH: Int = 32
+
 internal fun rejectDuplicateTopLevelJsonFields(jsonText: String, payloadName: String) {
     val containers = mutableListOf<Char>()
     val fields = mutableSetOf<String>()
@@ -21,11 +23,19 @@ internal fun rejectDuplicateTopLevelJsonFields(jsonText: String, payloadName: St
     while (index < jsonText.length) {
         when (val character = jsonText[index]) {
             '{', '[' -> {
+                if (containers.size >= MAX_WIRE_JSON_NESTING_DEPTH) {
+                    throw IllegalArgumentException(
+                        "$payloadName exceeds maximum JSON nesting depth ($MAX_WIRE_JSON_NESTING_DEPTH)"
+                    )
+                }
                 containers += character
                 index++
             }
             '}', ']' -> {
-                if (containers.isNotEmpty()) containers.removeAt(containers.lastIndex)
+                val expectedOpen = if (character == '}') '{' else '['
+                if (containers.isEmpty() || containers.removeAt(containers.lastIndex) != expectedOpen) {
+                    throw IllegalArgumentException("$payloadName contains mismatched JSON delimiters")
+                }
                 index++
             }
             '"' -> {
@@ -44,6 +54,9 @@ internal fun rejectDuplicateTopLevelJsonFields(jsonText: String, payloadName: St
             }
             else -> index++
         }
+    }
+    if (containers.isNotEmpty()) {
+        throw IllegalArgumentException("$payloadName contains unclosed JSON containers")
     }
 }
 

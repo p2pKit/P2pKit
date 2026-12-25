@@ -168,7 +168,12 @@ private class ConnectivityManagerNetworkPathMonitor(context: Context) : AndroidN
 
     override fun unregister() {
         val cb = callback ?: return
-        connectivity.unregisterNetworkCallback(cb)
+        try {
+            connectivity.unregisterNetworkCallback(cb)
+        } catch (_: IllegalArgumentException) {
+            // ConnectivityManager throws IllegalArgumentException when the callback
+            // was already unregistered (e.g., across system-server restart).
+        }
         callback = null
     }
 }

@@ -66,8 +66,16 @@ def check_policy(inputs)
         "Retain genuine component evidence, including failures", "Retain exact inspected Android package",
         "Retain exact inspected desktop package", darwinkit_cleanup]
     raise "preparation/execution order changed or extra steps added" unless steps.map { |s| s["name"] } == expected_names
+    mirror_step = one_step(job, central_mirror)
     raise "Maven Central mirror step must stay scoped to Linux Gradle lanes" unless
-        one_step(job, central_mirror)["if"] == "${{ runner.os == 'Linux' && inputs.component != 'source' && inputs.component != 'security' }}"
+        mirror_step["if"] == "${{ runner.os == 'Linux' && inputs.component != 'source' && inputs.component != 'security' }}"
+    mirror_run = mirror_step.fetch("run")
+    raise "Maven Central mirror must not prepend ahead of local/scoped repositories" if mirror_run.include?("addFirst(")
+    raise "Maven Central mirror must insert immediately before MavenRepo and exclude published groups in isolated consumers" unless
+        mirror_run.include?("it.name == 'MavenRepo'") &&
+        mirror_run.include?("repos.add(centralIndex, m)") &&
+        mirror_run.include?("excludeGroup('io.github.p2pkit')") &&
+        mirror_run.include?("excludeGroup('io.github.apdelrahman1911')")
     darwinkit_common.each do |name|
         raise "DarwinKit setup step must stay strictly scoped to Linux Apple components" unless
             one_step(job, name)["if"] == DARWINKIT_COMPONENTS_IF
@@ -155,6 +163,16 @@ mutations["incomplete Windows supplier identifier"] = ->(v) do
     one_step(v[:worker]["jobs"]["run"], DAEMON)["with"]["java-version"].sub!("21.0.12+101.0.LTS", "21.0.12+101.0")
 end
 mutations["shared home"] = ->(v) { one_step(v[:worker]["jobs"]["run"], HOME)["run"] = HOME_COMMAND.sub("$RUNNER_TEMP", "$HOME") }
+mutations["mirror prepends ahead of staged repos"] = ->(v) do
+    one_step(v[:worker]["jobs"]["run"], "Configure Maven Central read-through mirror for Linux Gradle lanes")["run"].sub!(
+        "repos.add(centralIndex, m)", "repos.addFirst(m)"
+    )
+end
+mutations["mirror drops isolated group exclusion"] = ->(v) do
+    one_step(v[:worker]["jobs"]["run"], "Configure Maven Central read-through mirror for Linux Gradle lanes")["run"].sub!(
+        "excludeGroup('io.github.p2pkit')", ""
+    )
+end
 mutations["cache write on PR"] = ->(v) { one_step(v[:worker]["jobs"]["run"], CACHE)["with"]["cache-read-only"] = false }
 EXCLUDES.lines.map(&:strip).each do |exclusion|
     mutations["missing cache exclusion #{exclusion}"] = ->(v) { one_step(v[:worker]["jobs"]["run"], CACHE)["with"]["gradle-home-cache-excludes"].sub!(exclusion + "\n", "") }

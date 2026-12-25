@@ -45,28 +45,39 @@ jobs:
           set -euo pipefail
           mkdir -p "$HOME/.gradle/init.d"
           cat > "$HOME/.gradle/init.d/ci-maven-central-mirror.gradle" <<'GRADLE'
-          def prependCentralMirror = { repos ->
+          def insertCentralMirror = { repos ->
               def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
-              if (repos.any { it.hasProperty('url') && it.url?.toString()?.startsWith('https://repo.maven.apache.org/maven2') }) {
-                  if (!repos.any { it.hasProperty('url') && it.url?.toString()?.startsWith(mirrorUrl) }) {
-                      def m = repos.maven {
-                          name = 'GoogleMavenCentralMirror'
-                          url = uri(mirrorUrl)
-                      }
-                      repos.remove(m)
-                      repos.addFirst(m)
+              def centralIndex = repos.findIndexOf {
+                  it.name == 'MavenRepo' && it.hasProperty('url') &&
+                      it.url?.toString()?.startsWith('https://repo.maven.apache.org/maven2')
+              }
+              if (centralIndex >= 0 && !repos.any { it.hasProperty('url') && it.url?.toString()?.startsWith(mirrorUrl) }) {
+                  def isolatePublishedGroups = repos.any {
+                      it.name == 'publishedGradleMetadata' || it.name == 'publishedPomOnly'
                   }
+                  def m = repos.maven {
+                      name = 'GoogleMavenCentralMirror'
+                      url = uri(mirrorUrl)
+                      if (isolatePublishedGroups) {
+                          content {
+                              excludeGroup('io.github.p2pkit')
+                              excludeGroup('io.github.apdelrahman1911')
+                          }
+                      }
+                  }
+                  repos.remove(m)
+                  repos.add(centralIndex, m)
               }
           }
           beforeSettings { s ->
-              prependCentralMirror(s.pluginManagement.repositories)
-              prependCentralMirror(s.buildscript.repositories)
-              prependCentralMirror(s.dependencyResolutionManagement.repositories)
+              insertCentralMirror(s.pluginManagement.repositories)
+              insertCentralMirror(s.buildscript.repositories)
+              insertCentralMirror(s.dependencyResolutionManagement.repositories)
           }
           gradle.settingsEvaluated { s ->
-              prependCentralMirror(s.pluginManagement.repositories)
-              prependCentralMirror(s.buildscript.repositories)
-              prependCentralMirror(s.dependencyResolutionManagement.repositories)
+              insertCentralMirror(s.pluginManagement.repositories)
+              insertCentralMirror(s.buildscript.repositories)
+              insertCentralMirror(s.dependencyResolutionManagement.repositories)
           }
           GRADLE
       - name: Run hostile-wire and storage fault-injection suite

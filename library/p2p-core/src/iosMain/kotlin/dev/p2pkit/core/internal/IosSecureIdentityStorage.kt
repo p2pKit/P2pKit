@@ -16,22 +16,26 @@ import dev.p2pkit.core.security.IdentityStateMarkerCodec
 import dev.p2pkit.core.security.SHA256_SIZE_BYTES
 import dev.p2pkit.core.security.constantTimeEquals
 import dev.p2pkit.core.security.localIdentityError
+import dev.p2pkit.core.transfer.darwinFullSync
 import kotlinx.coroutines.CancellationException
-import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
-import platform.CoreFoundation.CFDataCreate
+import platform.CoreFoundation.CFDataAppendBytes
+import platform.CoreFoundation.CFDataCreateMutable
 import platform.CoreFoundation.CFDataGetBytes
 import platform.CoreFoundation.CFDataGetLength
+import platform.CoreFoundation.CFDataGetMutableBytePtr
 import platform.CoreFoundation.CFDataGetTypeID
 import platform.CoreFoundation.CFDataRef
+import platform.CoreFoundation.CFMutableDataRef
 import platform.CoreFoundation.CFDictionaryCreateMutable
 import platform.CoreFoundation.CFDictionaryRef
 import platform.CoreFoundation.CFDictionarySetValue
@@ -49,6 +53,7 @@ import platform.CoreFoundation.kCFTypeDictionaryValueCallBacks
 import platform.Foundation.NSApplicationSupportDirectory
 import platform.Foundation.NSData
 import platform.Foundation.NSDataWritingAtomic
+import platform.Foundation.NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication
 import platform.Foundation.NSError
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSLock
@@ -83,7 +88,6 @@ import platform.Security.kSecValueData
 import platform.posix.O_RDONLY
 import platform.posix.close
 import platform.posix.errno
-import platform.posix.fsync
 import platform.posix.memcpy
 import platform.posix.open
 
@@ -565,7 +569,7 @@ internal class SecurityFrameworkIdentityKeychain(
             CFRelease(dictionary)
             throw keychainContractError("Could not encode the Keychain account")
         }
-        var dataRef: CFDataRef? = null
+        var dataRef: CFMutableDataRef? = null
         try {
             CFDictionarySetValue(dictionary, kSecClass, kSecClassGenericPassword)
             CFDictionarySetValue(dictionary, kSecAttrService, serviceRef)
@@ -586,25 +590,35 @@ internal class SecurityFrameworkIdentityKeychain(
             }
             return block(dictionary)
         } finally {
-            dataRef?.let(::CFRelease)
+            dataRef?.let { ref ->
+                wipeAndReleaseMutableCfData(ref)
+            }
             CFRelease(accountRef)
             CFRelease(serviceRef)
             CFRelease(dictionary)
         }
     }
 
-    private fun createCfData(bytes: ByteArray): CFDataRef {
-        if (bytes.isEmpty()) {
-            return CFDataCreate(kCFAllocatorDefault, null, 0)
-                ?: throw keychainContractError("Could not allocate empty Keychain data")
+    private fun createCfData(bytes: ByteArray): CFMutableDataRef {
+        val mutable = CFDataCreateMutable(kCFAllocatorDefault, bytes.size.toLong())
+            ?: throw keychainContractError("Could not allocate Keychain identity data")
+        if (bytes.isNotEmpty()) {
+            bytes.usePinned { pinned ->
+                CFDataAppendBytes(mutable, pinned.addressOf(0).reinterpret(), bytes.size.toLong())
+            }
         }
-        return bytes.usePinned { pinned ->
-            CFDataCreate(
-                allocator = kCFAllocatorDefault,
-                bytes = pinned.addressOf(0).reinterpret(),
-                length = bytes.size.toLong()
-            )
-        } ?: throw keychainContractError("Could not allocate Keychain identity data")
+        return mutable
+    }
+
+    private fun wipeAndReleaseMutableCfData(data: CFMutableDataRef) {
+        val len = CFDataGetLength(data)
+        if (len > 0L) {
+            val ptr = CFDataGetMutableBytePtr(data)
+            if (ptr != null) {
+                platform.posix.memset(ptr, 0, len.convert())
+            }
+        }
+        CFRelease(data)
     }
 
     private fun copyCfData(data: CFDataRef): ByteArray {
@@ -732,8 +746,25 @@ internal class FoundationIdentityMarkerStore(
         memScoped {
             val error = alloc<ObjCObjectVar<NSError?>>()
             error.value = null
-            if (!data.writeToFile(path, NSDataWritingAtomic, error.ptr)) {
-                throw fileFailure("write", "Failed to atomically write iOS identity marker", error.value)
+            // Align marker file protection with Keychain's AfterFirstUnlockThisDeviceOnly
+            // so apps using default NSFileProtectionComplete do not fail identity load while locked.
+            val protectedOptions = NSDataWritingAtomic or
+                NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication
+            if (!data.writeToFile(path, protectedOptions, error.ptr)) {
+                val primaryError = error.value
+                if (shouldRetryWithoutFileProtection(primaryError)) {
+                    val fallbackError = alloc<ObjCObjectVar<NSError?>>()
+                    fallbackError.value = null
+                    if (!data.writeToFile(path, NSDataWritingAtomic, fallbackError.ptr)) {
+                        throw fileFailure(
+                            "write",
+                            "Failed to atomically write iOS identity marker",
+                            fallbackError.value ?: primaryError
+                        )
+                    }
+                } else {
+                    throw fileFailure("write", "Failed to atomically write iOS identity marker", primaryError)
+                }
             }
         }
         val url = NSURL.fileURLWithPath(path)
@@ -839,14 +870,19 @@ internal class FoundationIdentityMarkerStore(
     }
 
     private fun synchronizePath(path: String, operation: String) {
-        val descriptor = open(path, O_RDONLY)
-        if (descriptor < 0) {
-            throw posixFailure(operation, "Failed to open iOS identity state for synchronization", errno)
+        var descriptor: Int
+        while (true) {
+            descriptor = open(path, O_RDONLY)
+            if (descriptor >= 0) break
+            val code = errno
+            if (code == platform.posix.EINTR) continue
+            throw posixFailure(operation, "Failed to open iOS identity state for synchronization", code)
         }
         var primaryFailure: Throwable? = null
         try {
-            if (fsync(descriptor) != 0) {
-                throw posixFailure(operation, "Failed to durably synchronize iOS identity state", errno)
+            val syncErr = darwinFullSync(descriptor)
+            if (syncErr != 0) {
+                throw posixFailure(operation, "Failed to durably synchronize iOS identity state", syncErr)
             }
         } catch (error: Throwable) {
             primaryFailure = error
@@ -955,4 +991,56 @@ private fun NSData.toByteArrayCopy(): ByteArray {
             }
         }
     }
+}
+
+private const val POSIX_ERROR_DOMAIN: String = "NSPOSIXErrorDomain"
+private const val COCOA_ERROR_DOMAIN: String = "NSCocoaErrorDomain"
+private const val UNDERLYING_ERROR_KEY: String = "NSUnderlyingError"
+
+// Darwin XNU errnos that indicate definite non-protection storage/path failures:
+// ENOENT=2, EIO=5, ENOTDIR=20, EISDIR=21, ENOSPC=28, EROFS=30, ENAMETOOLONG=63, EDQUOT=69.
+private val DEFINITE_STORAGE_FAILURE_POSIX_CODES: Set<Long> = setOf(
+    2L,
+    5L,
+    20L,
+    21L,
+    28L,
+    30L,
+    63L,
+    69L,
+)
+
+// Apple FoundationErrors.h codes that indicate definite non-protection storage failures:
+// NSFileNoSuchFileError=4, NSFileWriteOutOfSpaceError=640, NSFileWriteVolumeReadOnlyError=642.
+private val DEFINITE_STORAGE_FAILURE_COCOA_CODES: Set<Long> = setOf(
+    4L,
+    640L,
+    642L,
+)
+
+private fun extractUnderlyingError(userInfo: Map<Any?, *>?): NSError? =
+    userInfo?.get(UNDERLYING_ERROR_KEY) as? NSError
+
+/**
+ * Decide whether a failed protected atomic marker write should retry with plain
+ * [NSDataWritingAtomic]. Marker files hold only public namespace/fingerprint
+ * metadata (never private keys). Definite storage/path failures fail closed
+ * immediately; protection-class or simulator filesystem rejections retry with
+ * atomic write, which still fails closed on real permission/container errors.
+ */
+internal fun shouldRetryWithoutFileProtection(error: NSError?): Boolean {
+    var current: NSError? = error
+    repeat(8) {
+        val candidate = current ?: return true
+        when (candidate.domain) {
+            POSIX_ERROR_DOMAIN -> if (candidate.code in DEFINITE_STORAGE_FAILURE_POSIX_CODES) {
+                return false
+            }
+            COCOA_ERROR_DOMAIN -> if (candidate.code in DEFINITE_STORAGE_FAILURE_COCOA_CODES) {
+                return false
+            }
+        }
+        current = extractUnderlyingError(candidate.userInfo)
+    }
+    return true
 }

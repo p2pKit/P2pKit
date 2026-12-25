@@ -14,11 +14,14 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.cinterop.ExperimentalForeignApi
+import platform.Foundation.NSError
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSTemporaryDirectory
 
@@ -313,6 +316,60 @@ class IosSecureIdentityStorageTest {
             assertNull(store.readResetPending(namespace))
         } finally {
             NSFileManager.defaultManager.removeItemAtPath(root, null)
+        }
+    }
+
+    @Test
+    fun fileProtectionFallbackClassifierRetriesProtectionErrorsAndFailsClosedOnStorageFailures() {
+        assertTrue(shouldRetryWithoutFileProtection(null))
+        // Protection-class / unsupported / simulator errors (EPERM=1, EINVAL=22, ENOTTY=25,
+        // ENOTSUP=45, ENOSYS=78, EOPNOTSUPP=102, Linux EOPNOTSUPP=95).
+        for (code in listOf(1L, 22L, 25L, 45L, 78L, 95L, 102L)) {
+            val direct = NSError.errorWithDomain(
+                domain = "NSPOSIXErrorDomain",
+                code = code,
+                userInfo = null
+            )
+            assertTrue(shouldRetryWithoutFileProtection(direct))
+            val wrapped = NSError.errorWithDomain(
+                domain = "NSCocoaErrorDomain",
+                code = 513L,
+                userInfo = mapOf<Any?, Any?>("NSUnderlyingError" to direct)
+            )
+            assertTrue(shouldRetryWithoutFileProtection(wrapped))
+        }
+        for (cocoaCode in listOf(512L, 513L, 3328L)) {
+            val cocoaError = NSError.errorWithDomain(
+                domain = "NSCocoaErrorDomain",
+                code = cocoaCode,
+                userInfo = null
+            )
+            assertTrue(shouldRetryWithoutFileProtection(cocoaError))
+        }
+
+        // Definite storage/path errors fail closed without retry:
+        // ENOENT=2, EIO=5, ENOTDIR=20, EISDIR=21, ENOSPC=28, EROFS=30, ENAMETOOLONG=63, EDQUOT=69.
+        for (code in listOf(2L, 5L, 20L, 21L, 28L, 30L, 63L, 69L)) {
+            val storageError = NSError.errorWithDomain(
+                domain = "NSPOSIXErrorDomain",
+                code = code,
+                userInfo = null
+            )
+            assertFalse(shouldRetryWithoutFileProtection(storageError))
+            val wrapped = NSError.errorWithDomain(
+                domain = "NSCocoaErrorDomain",
+                code = 512L,
+                userInfo = mapOf<Any?, Any?>("NSUnderlyingError" to storageError)
+            )
+            assertFalse(shouldRetryWithoutFileProtection(wrapped))
+        }
+        for (cocoaStorageCode in listOf(4L, 640L, 642L)) {
+            val cocoaStorage = NSError.errorWithDomain(
+                domain = "NSCocoaErrorDomain",
+                code = cocoaStorageCode,
+                userInfo = null
+            )
+            assertFalse(shouldRetryWithoutFileProtection(cocoaStorage))
         }
     }
 

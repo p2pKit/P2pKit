@@ -323,6 +323,29 @@ public abstract class JmDNS implements Closeable {
     public abstract void requestServiceInfo(String type, String name, boolean persistent, long timeout);
 
     /**
+     * Request service information asynchronously without blocking the caller.
+     *
+     * @param type
+     *            full qualified service type, such as <code>_http._tcp.local.</code>.
+     * @param name
+     *            unqualified service name, such as <code>foobar</code>.
+     * @param persistent
+     *            if <code>true</code> ServiceListener.serviceResolved will be called whenever new information is received.
+     * @param forceQuery
+     *            if <code>true</code> transmit fresh SRV/TXT/A/AAAA queries even when cached data already exists.
+     */
+    public abstract void requestServiceInfoAsync(String type, String name, boolean persistent, boolean forceQuery);
+
+    /**
+     * Return the network interface bound by this JmDNS instance, if known.
+     *
+     * @return bound network interface or null
+     */
+    public java.net.NetworkInterface getBoundNetworkInterface() {
+        return null;
+    }
+
+    /**
      * Listen for service types.
      *
      * @param listener

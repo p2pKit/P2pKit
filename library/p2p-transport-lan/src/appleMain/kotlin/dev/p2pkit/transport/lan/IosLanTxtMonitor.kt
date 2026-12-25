@@ -163,9 +163,11 @@ internal class IosLanTxtMonitor(
                 it.current != null && (it.current === expected || it.replacement === expected)
             }
             if (expected != null) {
-                if (owners[expected.service.key] !== expected || expected.ambiguous) return@locked null
+                if (owners[expected.service.key] !== expected ||
+                    (expected.ambiguous && service != null)
+                ) return@locked null
                 owners.remove(expected.service.key)
-                invalidateLocked(expected, withdraw = true)
+                invalidateLocked(expected, withdraw = !expected.ambiguous)
                 closing += expected
             }
             if (service == null) return@locked null

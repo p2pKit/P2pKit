@@ -20,42 +20,57 @@ internal class RpcNotifications(
     private val onDrop: () -> Unit,
 ) {
     private class Queued(val message: WireMessage, val allowance: PayloadLease)
-    private val entries = Semaphore(16) // includes the active slow subscriber, not just buffered entries
+    private val entries = Semaphore(16) // includes active slow subscribers, not just buffered entries
     private val bytes = PayloadBudget(128L * 1024)
     private val flows = descriptors.mapValues { MutableSharedFlow<Any?>(replay = 0) }
-    private val queue = Channel<Queued>(16, onUndeliveredElement = {
-        it.message.release(); it.allowance.release(); entries.release()
-    })
-
-    private val worker = scope.launch {
-        try {
-            for (item in queue) {
-                try {
-                    val descriptor = checkNotNull(descriptors[item.message.key])
-                    @Suppress("UNCHECKED_CAST")
-                    val decoded = RpcBodyCodec.decode(descriptor.payload as KSerializer<Any?>,
-                        checkNotNull(item.message.body), descriptor.limitBytes, budget)
-                    flows.getValue(item.message.key).emit(decoded)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) { onDrop() } finally {
-                    item.message.release()
-                    item.allowance.release()
-                    entries.release()
+    // Isolate per-topic delivery queues and workers so a slow collector on one topic
+    // cannot head-of-line block unrelated topics while preserving global 16-entry / 128 KiB bounds.
+    private val queues = descriptors.mapValues {
+        Channel<Queued>(16, onUndeliveredElement = {
+            it.message.release(); it.allowance.release(); entries.release()
+        })
+    }
+    private val workers = descriptors.map { (key, descriptor) ->
+        val topicQueue = queues.getValue(key)
+        val topicFlow = flows.getValue(key)
+        scope.launch {
+            try {
+                for (item in topicQueue) {
+                    try {
+                        @Suppress("UNCHECKED_CAST")
+                        val decoded = RpcBodyCodec.decode(
+                            descriptor.payload as KSerializer<Any?>,
+                            checkNotNull(item.message.body),
+                            descriptor.limitBytes,
+                            budget,
+                        )
+                        topicFlow.emit(decoded)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        onDrop()
+                    } finally {
+                        item.message.release()
+                        item.allowance.release()
+                        entries.release()
+                    }
                 }
+            } finally {
+                topicQueue.cancel()
             }
-        } finally { queue.cancel() }
+        }
     }
 
     fun offer(message: WireMessage) {
         val descriptor = descriptors[message.key]
-        if (descriptor == null || message.body == null || message.body.size > descriptor.limitBytes ||
-            !entries.tryAcquire()
+        val topicQueue = queues[message.key]
+        if (descriptor == null || topicQueue == null || message.body == null ||
+            message.body.size > descriptor.limitBytes || !entries.tryAcquire()
         ) { onDrop(); return }
         val allowance = bytes.tryReserve(message.body.size.toLong())
         if (allowance == null) { entries.release(); onDrop(); return }
         val queued = Queued(message.retained(), allowance)
-        if (queue.trySend(queued).isFailure) {
+        if (topicQueue.trySend(queued).isFailure) {
             queued.message.release()
             allowance.release()
             entries.release()
@@ -70,7 +85,7 @@ internal class RpcNotifications(
     }
 
     fun close() {
-        queue.cancel()
-        worker.cancel()
+        queues.values.forEach { it.cancel() }
+        workers.forEach { it.cancel() }
     }
 }

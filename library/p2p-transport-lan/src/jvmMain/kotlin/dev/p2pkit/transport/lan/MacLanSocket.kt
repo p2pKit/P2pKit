@@ -357,8 +357,9 @@ internal class MacLanServerSocket(
         try {
             while (true) {
                 // Wait for an incoming connection BEFORE allocating a MacLanSocket holder
-                // so an idle listener does not churn objects at 10 Hz.
-                val ready = api.poll(owned.value(), 0, 1_000)
+                // so an idle listener does not churn objects. Keep timeout within the
+                // native p2p_lan_socket_poll() ceiling (0..100 ms) so close() drains promptly.
+                val ready = api.poll(owned.value(), 0, 100)
                 if (ready < 0) {
                     if (errors.interrupted(-ready)) continue
                     throw macSocketError("accept poll", -ready)

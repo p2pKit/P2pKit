@@ -75,19 +75,34 @@ internal class MacBonjourBrowser(
                 while (drained < 16) {
                     val event = browser.poll() ?: break
                     check(event.kind == 1 || event.kind == 2)
-                    if (event.name != registration.localPeerId.value) acceptBrowse(event)
+                    if (event.name != registration.localPeerId.value &&
+                        validDiscoveryPeerIdOrNull(event.name) != null
+                    ) {
+                        acceptBrowse(event)
+                    }
                     drained++
                 }
                 val now = clock()
-                // Timeout/invalid TXT explicitly withdraws previous admission; no stale dial endpoint is retained.
+                // Timeout/invalid TXT/per-peer resolve error explicitly withdraws only that peer;
+                // a single hostile advertisement never tears down the shared browser.
                 entries.forEach { (name, entry) ->
                     val query = entry.query
                     if (query != null) {
-                        val event = query.poll()
-                        if (event != null || now - entry.attempted >= RESOLVE_NANOS) {
+                        var queryFailed = false
+                        val event = try {
+                            query.poll()
+                        } catch (_: Exception) {
+                            queryFailed = true
+                            null
+                        }
+                        if (queryFailed || event != null || now - entry.attempted >= RESOLVE_NANOS) {
                             query.close()
                             entry.query = null
-                            val valid = event?.takeIf { validateMacBonjourRecord(it, registration, policy) != null }
+                            val valid = if (queryFailed) {
+                                null
+                            } else {
+                                event?.takeIf { validateMacBonjourRecord(it, registration, policy) != null }
+                            }
                             entry.validated = if (valid != null) now else null
                             publish(name, valid)
                         }
@@ -104,7 +119,14 @@ internal class MacBonjourBrowser(
                     entry.attempted = now
                     val query = MacBonjourRef(api, index)
                     entry.query = query // Ownership before allocation or exception.
-                    query.open(3, registration.protocolVersion, name)
+                    try {
+                        query.open(3, registration.protocolVersion, name)
+                    } catch (_: Exception) {
+                        query.close()
+                        entry.query = null
+                        entry.validated = null
+                        publish(name, null)
+                    }
                 }
                 Thread.sleep(25)
             }

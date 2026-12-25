@@ -79,7 +79,9 @@ internal class AndroidDurableFileDestination(
     private val openStream: (File) -> FileOutputStream = DEFAULT_ANDROID_OPEN_STREAM,
     private val chmod: (String, Int) -> Unit = DEFAULT_ANDROID_CHMOD,
     private val rename: (String, String) -> Unit = Os::rename,
-    private val openDirectory: (String) -> FileDescriptor = { Os.open(it, OsConstants.O_RDONLY, 0) },
+    private val openDirectory: (String) -> FileDescriptor = { path ->
+        Os.open(path, OsConstants.O_RDONLY, 0)
+    },
     private val fsyncDirectory: (FileDescriptor) -> Unit = Os::fsync,
     private val closeDirectory: (FileDescriptor) -> Unit = Os::close,
     stagingDirectory: File? = null,
@@ -312,7 +314,10 @@ internal fun createAndOpenAndroidStagingFile(
     closeDescriptor: (FileDescriptor) -> Unit = Os::close,
     wrapDescriptor: (FileDescriptor) -> FileOutputStream = { FileOutputStream(it) },
     nextRandomToken: () -> String = ::randomStagingHexToken,
-    isAlreadyExists: (Throwable) -> Boolean = { it is ErrnoException && it.errno == OsConstants.EEXIST }
+    isAlreadyExists: (Throwable) -> Boolean = { error ->
+        val errno = (error as? ErrnoException) ?: (error.cause as? ErrnoException)
+        errno?.errno == OsConstants.EEXIST
+    }
 ): Pair<File, FileOutputStream> {
     val prefix = tempPrefix(targetName)
     repeat(MAX_STAGING_OPEN_ATTEMPTS) {

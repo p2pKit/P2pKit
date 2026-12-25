@@ -4,6 +4,7 @@ import dev.p2pkit.core.ExperimentalP2pApi
 import dev.p2pkit.core.FeatureState
 import dev.p2pkit.core.P2pKit
 import dev.p2pkit.core.P2pSessionProfile
+import dev.p2pkit.core.P2pState
 import dev.p2pkit.core.PayloadBudget
 import dev.p2pkit.core.Peer
 import dev.p2pkit.core.PeerAdmission
@@ -83,7 +84,14 @@ public class RpcClient private constructor(
 
     init {
         engine.onNotification = { notifications.offer(it) }
-        trust.onRevoke = { if (selected.value == it) engine.close() }
+        trust.onRevoke = { pin ->
+            if (selected.value == pin) engine.close()
+            for (session in kit.sessions.value) {
+                if (session.peerIdentity.fingerprint == pin) {
+                    try { session.close() } catch (_: Exception) { /* Core retains cleanup. */ }
+                }
+            }
+        }
         trust.onStorageFailure = { close() }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try { awaitCancellation() } finally {
@@ -103,13 +111,21 @@ public class RpcClient private constructor(
     @Throws(Exception::class)
     public suspend fun connect(host: RpcSelectedHost): Unit = connectionLock.withLock {
         if (!trust.isTrusted(host.fingerprint)) throw RpcFailure(RpcFailureKind.Unauthorized, RpcFailurePhase.Trust)
-        val link = open(host, enrolling = false)
+        val link = try {
+            open(host, enrolling = false)
+        } catch (failure: Throwable) {
+            selected.value = null
+            throw failure
+        }
         try {
             if (engine.awaitReady().admission != PeerAdmission.Trusted) {
                 throw RpcFailure(RpcFailureKind.Unauthorized, RpcFailurePhase.Negotiation)
             }
-        } catch (failure: Exception) {
-            try { link.close() } catch (_: Exception) { /* Do not overwrite the original failure/cancellation. */ }
+        } catch (failure: Throwable) {
+            withContext(NonCancellable) {
+                try { link.close() } catch (_: Exception) { /* Do not overwrite the original failure/cancellation. */ }
+                if (selected.value == host.fingerprint) selected.value = null
+            }
             throw failure
         }
     }
@@ -124,7 +140,7 @@ public class RpcClient private constructor(
             val host = RpcSelectedHost(pin, invitation.endpoint)
             enroll(pin, timeout, WireKind.PairRequest, { open(host, enrolling = true) }) {
                 val proof = invitation.proof()
-                try { OwnedBytes.copy(proof, budget) } finally { proof.fill(0) }
+                try { OwnedBytes.copy(proof, budget, wipeOnRelease = true) } finally { proof.fill(0) }
             }
             host
         }
@@ -153,13 +169,21 @@ public class RpcClient private constructor(
     @Throws(Exception::class)
     public suspend fun connect(host: RpcDiscoveredHost): Unit = connectionLock.withLock {
         if (!trust.isTrusted(host.fingerprint)) throw RpcFailure(RpcFailureKind.Unauthorized, RpcFailurePhase.Trust)
-        val link = openDiscovered(host, false)
+        val link = try {
+            openDiscovered(host, false)
+        } catch (failure: Throwable) {
+            selected.value = null
+            throw failure
+        }
         try {
             if (engine.awaitReady().admission != PeerAdmission.Trusted) {
                 throw RpcFailure(RpcFailureKind.Unauthorized, RpcFailurePhase.Negotiation)
             }
-        } catch (failure: Exception) {
-            try { link.close() } catch (_: Exception) { /* Preserve failure; core retains cleanup. */ }
+        } catch (failure: Throwable) {
+            withContext(NonCancellable) {
+                try { link.close() } catch (_: Exception) { /* Preserve failure; core retains cleanup. */ }
+                if (selected.value == host.fingerprint) selected.value = null
+            }
             throw failure
         }
     }
@@ -219,7 +243,15 @@ public class RpcClient private constructor(
             throw RpcFailure(RpcFailureKind.NotConnected, RpcFailurePhase.Admission)
         }
         // The restricted transport resolves only policy-checked numeric hints; no manual endpoint/route fallback.
-        attach(kit.connect(current.peer, host.fingerprint))
+        val session = try {
+            kit.connect(current.peer, host.fingerprint)
+        } catch (failure: Exception) {
+            if (closed.value || kit.state.value == P2pState.Stopped) {
+                throw RpcFailure(RpcFailureKind.Closed, RpcFailurePhase.Admission)
+            }
+            throw failure
+        }
+        attach(session, enrolling)
     }
 
     @OptIn(ExperimentalP2pApi::class)
@@ -227,27 +259,51 @@ public class RpcClient private constructor(
         if (!lan.allows(host.endpoint.address)) throw RpcFailure(RpcFailureKind.Unauthorized, RpcFailurePhase.Admission)
         preflightOpen(host.fingerprint, enrolling)
         val peer = kit.networkProvisioning.createManualPeer(host.endpoint.address, host.endpoint.port, host.fingerprint)
-        attach(kit.connect(peer))
+        val session = try {
+            kit.connect(peer)
+        } catch (failure: Exception) {
+            if (closed.value || kit.state.value == P2pState.Stopped) {
+                throw RpcFailure(RpcFailureKind.Closed, RpcFailurePhase.Admission)
+            }
+            throw failure
+        }
+        attach(session, enrolling)
     }
 
     private suspend fun preflightOpen(pin: PeerFingerprint, enrolling: Boolean) {
-        if (closed.value) throw RpcFailure(RpcFailureKind.Closed, RpcFailurePhase.Admission)
+        if (closed.value || kit.state.value == P2pState.Stopped) {
+            throw RpcFailure(RpcFailureKind.Closed, RpcFailurePhase.Admission)
+        }
         if (!permissions.hasRequiredPermissions()) throw RpcFailure(
             RpcFailureKind.PermissionMissing, RpcFailurePhase.Admission,
         )
         engine.close() // Explicit replacement never replays outstanding calls.
         selected.value = pin
         enrollmentPin.value = if (enrolling) pin else null
+        if (closed.value) {
+            selected.value = null
+            enrollmentPin.value = null
+            throw RpcFailure(RpcFailureKind.Closed, RpcFailurePhase.Admission)
+        }
     }
 
-    private suspend fun attach(session: dev.p2pkit.core.P2pSession): SessionRpcLink {
+    private suspend fun attach(session: dev.p2pkit.core.P2pSession, enrolling: Boolean): SessionRpcLink {
         val link = SessionRpcLink(session, scope, budget, notificationBudget, clock)
         try {
+            val pin = session.peerIdentity.fingerprint
+            if (closed.value || kit.state.value == P2pState.Stopped) {
+                throw RpcFailure(RpcFailureKind.Closed, RpcFailurePhase.Admission)
+            }
+            if (pin == null || (!trust.isTrusted(pin) && (!enrolling || enrollmentPin.value != pin))) {
+                throw RpcFailure(RpcFailureKind.Unauthorized, RpcFailurePhase.Trust)
+            }
             link.start(onMessage = { engine.onMessage(link, it) }, onClosed = { engine.detach(link) })
             engine.attach(link)
             return link
-        } catch (failure: Exception) {
-            try { link.close() } catch (_: Exception) { /* Kit retains cleanup; preserve the original cause. */ }
+        } catch (failure: Throwable) {
+            withContext(NonCancellable) {
+                try { link.close() } catch (_: Exception) { /* Kit retains cleanup; preserve the original cause. */ }
+            }
             throw failure
         }
     }

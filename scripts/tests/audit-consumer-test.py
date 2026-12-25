@@ -214,7 +214,7 @@ GROUP = __GROUP__
 VERSION = __VERSION__
 KOTLIN_VERSION = __KOTLIN_VERSION__
 COROUTINES_VERSION = __COROUTINES_VERSION__
-PRIVATE_JMDNS_VERSION = "3.6.3-p2pkit.410.8"
+PRIVATE_JMDNS_VERSION = "3.6.3-p2pkit.410.9"
 EXTERNAL_SHA256 = __EXTERNAL_SHA256__
 OWNERSHIP_FIELDS = __OWNERSHIP_FIELDS__
 CONSUMER_REPORT_BYTES = __CONSUMER_REPORT_BYTES__
@@ -1633,7 +1633,7 @@ class ConsumerGateTest(unittest.TestCase):
                         .replace(GROUP.replace(".", "/"), expected_group.replace(".", "/")))
             if version in ("0.8.0-rc2", "0.8.0-rc3", "0.8.0-rc4", "0.8.0-rc5", "0.8.0-rc6"):
                 # Independent fixture identity from all five immutable tag resources.
-                boundary = boundary.replace("3.6.3-p2pkit.410.8", "3.6.3-p2pkit.410.6")
+                boundary = boundary.replace("3.6.3-p2pkit.410.9", "3.6.3-p2pkit.410.6")
             if version == "0.8.0-rc2":
                 # Immutable published producer metadata, not the new consumer compiler.
                 boundary = boundary.replace(KOTLIN_VERSION, "2.4.10")
@@ -1641,11 +1641,12 @@ class ConsumerGateTest(unittest.TestCase):
                 boundary = boundary.replace(KOTLIN_VERSION, "2.4.20")
             elif version == "0.8.0-rc7":
                 # Immutable published rc7 producer, independent of the newer current-source repair.
-                boundary = boundary.replace("3.6.3-p2pkit.410.8", "3.6.3-p2pkit.410.7")
+                boundary = boundary.replace("3.6.3-p2pkit.410.9", "3.6.3-p2pkit.410.7")
                 boundary = boundary.replace(KOTLIN_VERSION, "2.4.20")
             elif version in ("0.8.0-rc8", "0.8.0-rc10", "0.8.0-rc11", "0.8.0-rc12", "0.8.0-rc13", "0.8.0-rc15",
                              "0.8.0-rc16"):
                 # Published producer metadata remains independent of a future consumer catalog.
+                boundary = boundary.replace("3.6.3-p2pkit.410.9", "3.6.3-p2pkit.410.8")
                 boundary = boundary.replace(KOTLIN_VERSION, "2.4.20")
             path.write_text(boundary)
 
@@ -1977,9 +1978,9 @@ class ConsumerGateTest(unittest.TestCase):
     def test_latest_published_contract_cannot_downgrade_current_source_private_version(self):
         script = self.root / "scripts/check-published-consumers.sh"
         original = script.read_text()
-        self.assertIn('LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.8"', original)
-        script.write_text(original.replace('LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.8"',
-                                           'LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.7"'))
+        self.assertIn('LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.9"', original)
+        script.write_text(original.replace('LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.9"',
+                                           'LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.8"'))
         self.assert_rejected(self.run_gate(), "wrong producer-private JmDNS expectation")
         self.assertFalse(self.calls("xcrun"))
 

@@ -21,7 +21,7 @@ internal class MonotonicRpcClock : RpcClock {
 /** One handle per owner. A final release drops the byte-array reference as well as its allowance. */
 @OptIn(ExperimentalAtomicApi::class)
 internal class OwnedBytes private constructor(private val storage: Storage) {
-    private class Storage(bytes: ByteArray, val lease: PayloadLease) {
+    private class Storage(bytes: ByteArray, val lease: PayloadLease, val wipeOnRelease: Boolean) {
         val references = AtomicInt(1)
         val data = AtomicReference<ByteArray?>(bytes)
     }
@@ -49,7 +49,8 @@ internal class OwnedBytes private constructor(private val storage: Storage) {
             check(current > 0)
             if (storage.references.compareAndSet(current, current - 1)) {
                 if (current == 1) {
-                    storage.data.store(null)
+                    val dropped = storage.data.exchange(null)
+                    if (storage.wipeOnRelease) dropped?.fill(0)
                     storage.lease.release()
                 }
                 return
@@ -58,10 +59,11 @@ internal class OwnedBytes private constructor(private val storage: Storage) {
     }
 
     companion object {
-        fun take(bytes: ByteArray, lease: PayloadLease): OwnedBytes = OwnedBytes(Storage(bytes, lease))
-        fun copy(bytes: ByteArray, budget: PayloadBudget): OwnedBytes {
+        fun take(bytes: ByteArray, lease: PayloadLease, wipeOnRelease: Boolean = false): OwnedBytes =
+            OwnedBytes(Storage(bytes, lease, wipeOnRelease))
+        fun copy(bytes: ByteArray, budget: PayloadBudget, wipeOnRelease: Boolean = false): OwnedBytes {
             val lease = budget.reserve(bytes.size.toLong() + 256)
-            return try { take(bytes.copyOf(), lease) } catch (failure: Throwable) {
+            return try { take(bytes.copyOf(), lease, wipeOnRelease) } catch (failure: Throwable) {
                 lease.release()
                 throw failure
             }

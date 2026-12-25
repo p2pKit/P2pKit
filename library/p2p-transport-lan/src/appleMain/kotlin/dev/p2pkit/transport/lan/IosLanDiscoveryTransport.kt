@@ -250,17 +250,20 @@ internal class IosLanDiscoveryTransport(
             "starting: peerId=${localPeer.peerId.value.take(8)} " +
                 "app=${localPeer.appId.value} name=${localPeer.deviceName}"
         )
-        val descriptor = buildAdvertiseDescriptor(localPeer)
         // Listener may be null in the rebind rebuild window (or after a
-        // failed rebind); passing null into the non-null nw parameter would
-        // NPE-crash the process. Record intent — onAfterListenerRebind
-        // re-applies the descriptor once a fresh listener exists
-        // (AUDIT-2026-06 fix).
+        // failed rebind); check before building the descriptor because
+        // organization policy reads dataTransport.tcpPort (also null while
+        // unbound). Record intent — onAfterListenerRebind re-applies the
+        // descriptor once a fresh listener exists.
         val l = dataTransport.listener
-        if (l != null) {
+        if (l != null && (policy == null || dataTransport.tcpPort.value != null)) {
+            val descriptor = buildAdvertiseDescriptor(localPeer)
             nw_listener_set_advertise_descriptor(l, descriptor)
         } else {
-            IosLanDebug.log("advertise", "listener null (rebind window?) — descriptor deferred to rebind hook")
+            IosLanDebug.log(
+                "advertise",
+                "listener/port unavailable (rebind window?) — descriptor deferred to rebind hook"
+            )
         }
         advertising = true
         cachedLocalPeer = localPeer
@@ -602,10 +605,12 @@ internal class IosLanDiscoveryTransport(
             // Let the rebind's normal announcement complete first.
             delay(NUDGE_INITIAL_DELAY_MS)
             lock.withLock {
-                if (!advertising || cachedLocalPeer?.peerId != peer.peerId) {
+                if (!advertising || cachedLocalPeer?.peerId != peer.peerId ||
+                    dataTransport.listener !== listener
+                ) {
                     IosLanDebug.log(
                         "advertise",
-                        "rebind: nudge skipped — advertise state changed before goodbye"
+                        "rebind: nudge skipped — advertise state or listener changed before goodbye"
                     )
                     return@withLock
                 }
@@ -618,10 +623,13 @@ internal class IosLanDiscoveryTransport(
             // Wait for the goodbye to multicast before the fresh announce.
             delay(NUDGE_GAP_MS)
             lock.withLock {
-                if (!advertising || cachedLocalPeer?.peerId != peer.peerId) {
+                if (!advertising || cachedLocalPeer?.peerId != peer.peerId ||
+                    dataTransport.listener !== listener ||
+                    (policy != null && dataTransport.tcpPort.value == null)
+                ) {
                     IosLanDebug.log(
                         "advertise",
-                        "rebind: nudge — skipping re-register (state changed mid-nudge)"
+                        "rebind: nudge — skipping re-register (state or listener changed mid-nudge)"
                     )
                     return@withLock
                 }
@@ -666,7 +674,8 @@ internal class IosLanDiscoveryTransport(
         IosLanDebug.log(
             "browse",
             "browser params: cellular=PROHIBITED, " +
-                "include_peer_to_peer=true (AWDL discovery ENABLED)"
+                "include_peer_to_peer=${policy == null} " +
+                "(AWDL discovery ${if (policy == null) "ENABLED" else "DISABLED"})"
         )
 
         try {
@@ -920,6 +929,15 @@ internal class IosLanDiscoveryTransport(
         )
 
         if (oldOwner != null && (added || removed || txtChanged || interfacesChanged)) {
+            if (interfacesChanged && !added && !removed && !txtChanged &&
+                newService != null && oldOwner.service.key == newService.key
+            ) {
+                IosLanDebug.log(
+                    "browse",
+                    "result change: interface-only update for same service key; keeping live owner"
+                )
+                return
+            }
             txtMonitor.replace(oldOwner, if (removed && !added) null else newService)
         } else if ((added || txtChanged || interfacesChanged) && newService != null) {
             // No recognized old owner: duplicate logical identity is ambiguity, not last-wins.

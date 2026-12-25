@@ -13,14 +13,16 @@ internal data class JvmLanInterfaceSnapshot(
     val isPointToPoint: Boolean,
     val isVirtual: Boolean,
     val supportsMulticast: Boolean,
-    val addresses: List<LanInterfaceAddress>
+    val addresses: List<LanInterfaceAddress>,
+    val displayName: String = "",
 )
 
 /** One explicit JmDNS bind choice plus the topology that selected it. */
 internal data class JvmLanBindTarget(
     val interfaceName: String,
     val address: InetAddress,
-    val fingerprint: String
+    val fingerprint: String,
+    val localAddresses: List<LanInterfaceAddress> = emptyList(),
 ) {
     override fun toString(): String = "$interfaceName:${address.hostAddress} [$fingerprint]"
 }
@@ -73,10 +75,15 @@ internal fun selectJvmLanBindTarget(
         )
         .firstOrNull()
         ?: return null
+    val selectedLocalAddresses = eligibleInterfaces
+        .firstOrNull { it.name == selected.first }
+        ?.addresses
+        .orEmpty()
     return JvmLanBindTarget(
         interfaceName = selected.first,
         address = selected.second,
-        fingerprint = fingerprint
+        fingerprint = fingerprint,
+        localAddresses = selectedLocalAddresses,
     )
 }
 
@@ -94,7 +101,8 @@ internal fun readJvmLanInterfaceSnapshots(): List<JvmLanInterfaceSnapshot> = run
                 addresses = network.interfaceAddresses.mapNotNull { entry ->
                     val address = entry.address ?: return@mapNotNull null
                     LanInterfaceAddress(address, entry.networkPrefixLength.toInt())
-                }
+                },
+                displayName = network.displayName.orEmpty(),
             )
         }.getOrNull()
     }
@@ -124,11 +132,16 @@ private fun isEligibleJvmLanInterface(snapshot: JvmLanInterfaceSnapshot): Boolea
         !snapshot.isLoopback &&
         !snapshot.isPointToPoint &&
         !snapshot.isVirtual &&
-        !isJvmLanNoiseInterface(snapshot.name)
+        !isJvmLanNoiseInterface(snapshot.name, snapshot.displayName)
 
-private fun isJvmLanNoiseInterface(name: String): Boolean {
+private fun isJvmLanNoiseInterface(name: String, displayName: String = ""): Boolean {
     val normalized = name.lowercase()
-    return JVM_LAN_NOISE_PREFIXES.any(normalized::startsWith)
+    if (JVM_LAN_NOISE_PREFIXES.any(normalized::startsWith)) return true
+    if (displayName.isNotEmpty()) {
+        val displayLower = displayName.lowercase()
+        if (JVM_LAN_NOISE_DISPLAY_MARKERS.any(displayLower::contains)) return true
+    }
+    return false
 }
 
 private fun bindRank(address: InetAddress): Int = when (address) {
@@ -147,14 +160,52 @@ private val JVM_LAN_NOISE_PREFIXES: List<String> = listOf(
     "awdl",
     "llw",
     "bridge",
+    "br-",
+    "virbr",
     "ap",
     "gif",
     "stf",
     "anpi",
     "vboxnet",
     "docker",
+    "podman",
+    "cni",
+    "flannel",
+    "calico",
+    "cilium",
+    "kube",
+    "lxc",
+    "lxd",
+    "incus",
     "vmnet",
     "tun",
     "tap",
-    "veth"
+    "veth",
+    "wg",
+    "ppp",
+    "ipsec",
+    "vpn",
+    "tailscale",
+    "zt",
+    "ham",
+    "vir",
+)
+
+private val JVM_LAN_NOISE_DISPLAY_MARKERS: List<String> = listOf(
+    "vethernet",
+    "hyper-v virtual ethernet",
+    "hyper-v virtual switch",
+    "wsl",
+    "virtualbox host-only",
+    "vmware virtual ethernet",
+    "tap-windows",
+    "wintun",
+    "wireguard",
+    "tailscale",
+    "zerotier",
+    "docker",
+    "teredo",
+    "isatap",
+    "6to4",
+    "npcap",
 )

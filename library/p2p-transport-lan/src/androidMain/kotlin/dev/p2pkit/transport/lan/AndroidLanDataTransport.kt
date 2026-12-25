@@ -736,8 +736,13 @@ internal class AndroidLanDataTransport(
         // remote machine cannot be routed to a loopback destination.
         if (actual.isLoopbackAddress && remote.isLoopbackAddress) return true
         val state = networkState ?: return true
-        val selected = runCatching { state.selectedRoute()?.localAddress }.getOrNull() ?: return false
-        return selected.hostAddress == actual.hostAddress
+        val route = runCatching { state.selectedRoute() }.getOrNull() ?: return false
+        if (route.localAddress.hostAddress == actual.hostAddress) return true
+        if (actual.isLoopbackAddress || actual.isAnyLocalAddress || actual.isMulticastAddress) return false
+        // Allow dual-stack sibling addresses (e.g. IPv6 on the same selected LAN
+        // network whose primary JmDNS bind address is IPv4).
+        val actualKey = actual.lanNumericAddress()
+        return route.localAddresses.any { it.address.lanNumericAddress() == actualKey }
     }
 
     private fun wrapSocket(

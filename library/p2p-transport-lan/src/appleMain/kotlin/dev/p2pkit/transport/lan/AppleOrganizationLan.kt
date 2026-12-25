@@ -9,9 +9,13 @@ import kotlinx.cinterop.toKString
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import platform.Network.nw_connection_t
+import platform.Network.nw_interface_type_cellular
+import platform.Network.nw_interface_type_loopback
+import platform.Network.nw_interface_type_other
 import platform.Network.nw_parameters_t
 import platform.Network.nw_path_monitor_cancel
 import platform.Network.nw_path_monitor_create
+import platform.Network.nw_path_monitor_prohibit_interface_type
 import platform.Network.nw_path_monitor_set_queue
 import platform.Network.nw_path_monitor_set_update_handler
 import platform.Network.nw_path_monitor_start
@@ -37,6 +41,11 @@ internal suspend fun restrictAppleLanParameters(
                 continuation.resume(false)
                 return@suspendCancellableCoroutine
             }
+            // Prohibit cellular, other, and loopback so an offline org Wi-Fi VLAN is visible
+            // even when cellular carries the system internet default route.
+            nw_path_monitor_prohibit_interface_type(monitor, nw_interface_type_cellular)
+            nw_path_monitor_prohibit_interface_type(monitor, nw_interface_type_other)
+            nw_path_monitor_prohibit_interface_type(monitor, nw_interface_type_loopback)
             // Capture continuation/policy through an atomic slot cleared on settle or cancel
             // instead of mutating nw_path_monitor_set_update_handler after start/across threads.
             val pending = AtomicReference<((nw_path_t) -> Unit)?>(null)

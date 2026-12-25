@@ -16,6 +16,7 @@ import kotlinx.io.Buffer
 import kotlinx.io.IOException
 import kotlinx.io.RawSource
 import platform.posix.EINTR
+import platform.posix.O_NONBLOCK
 import platform.posix.O_RDONLY
 import platform.posix.SEEK_SET
 import platform.posix.S_IFMT
@@ -47,16 +48,20 @@ import platform.posix.stat
  *   is not a regular file
  */
 @Suppress("DEPRECATION")
+@Throws(Exception::class)
 public suspend fun P2pSession.sendFile(filePath: String): P2pFileTransfer {
     require(filePath.isNotBlank()) { "File path must not be blank" }
+    require('\u0000' !in filePath) { "File path must not contain NUL bytes" }
     val fileName = filePath.substringAfterLast('/')
     require(fileName.isNotEmpty() && fileName != "." && fileName != "..") {
         "File path must name a file: $filePath"
     }
-    val initialSize = statRegularFileSize(filePath)
     if (this !is P2pSessionImpl || !usesAuthenticatedFileTransfer) {
-        val fd = openReadOnlyRegularFile(filePath)
-        val source = PosixFdRawSource(fd)
+        val (initialSize, source) = withContext(blockingIoDispatcher()) {
+            val size = statRegularFileSize(filePath)
+            val fd = openReadOnlyRegularFile(filePath)
+            size to PosixFdRawSource(fd)
+        }
         return try {
             sendFile(fileName, initialSize, null, source)
         } catch (e: Throwable) {
@@ -64,7 +69,10 @@ public suspend fun P2pSession.sendFile(filePath: String): P2pFileTransfer {
             throw e
         }
     }
-    val prepared = withContext(blockingIoDispatcher()) { prepareIosFileSource(filePath) }
+    val prepared = withContext(blockingIoDispatcher()) {
+        statRegularFileSize(filePath)
+        prepareIosFileSource(filePath)
+    }
     return sendFile(name = fileName, mimeType = null, source = prepared)
 }
 
@@ -118,7 +126,9 @@ private fun statRegularFileSize(filePath: String): Long = memScoped {
 }
 
 private fun openReadOnlyRegularFile(filePath: String): Int {
-    val fd = open(filePath, O_RDONLY)
+    // O_NONBLOCK prevents blocking indefinitely if filePath was swapped for a FIFO/named pipe
+    // before fstat() verifies S_IFREG. On Darwin regular files, O_NONBLOCK has no effect on reads.
+    val fd = open(filePath, O_RDONLY or O_NONBLOCK)
     if (fd < 0) {
         throw IOException("Failed to open file $filePath (errno=$errno)")
     }

@@ -169,6 +169,11 @@ internal fun isSafeAndroidLanNetwork(
 internal fun selectAndroidNetworkBindAddress(addresses: List<InetAddress>): InetAddress? =
     addresses.firstOrNull { address ->
         address is Inet4Address &&
+            address.isSiteLocalAddress &&
+            !address.isLoopbackAddress &&
+            !address.isAnyLocalAddress
+    } ?: addresses.firstOrNull { address ->
+        address is Inet4Address &&
             !address.isLoopbackAddress &&
             !address.isAnyLocalAddress &&
             !address.isLinkLocalAddress
@@ -180,7 +185,12 @@ internal fun selectAndroidNetworkBindAddress(addresses: List<InetAddress>): Inet
         address is Inet6Address &&
             !address.isLoopbackAddress &&
             !address.isAnyLocalAddress &&
-            (!address.isLinkLocalAddress || address.scopeId != 0)
+            !address.isLinkLocalAddress
+    } ?: addresses.firstOrNull { address ->
+        address is Inet6Address &&
+            !address.isLoopbackAddress &&
+            !address.isAnyLocalAddress &&
+            address.scopeId != 0
     }
 
 /** Reject VPN/cellular overlays even if Android also reports an underlying LAN transport. */

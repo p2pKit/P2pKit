@@ -14,9 +14,14 @@ import dev.p2pkit.core.transport.PeerOrigin
 import dev.p2pkit.core.transport.RawConnection
 import dev.p2pkit.core.transport.TransportContext
 import dev.p2pkit.transport.lan.interop.p2pkit_lan_interface_fingerprint
+import dev.p2pkit.transport.lan.interop.p2pkit_nw_connection_copy_remote_source
 import dev.p2pkit.transport.lan.interop.p2pkit_nw_create_plain_tcp_parameters
 import dev.p2pkit.transport.lan.interop.p2pkit_nw_required_lan_interface_index
+import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.allocArray
+import kotlinx.cinterop.convert
+import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.toKString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -45,11 +50,9 @@ import platform.Foundation.NSLock
 import platform.Foundation.NSNotification
 import platform.Foundation.NSNotificationCenter
 import platform.Network.nw_connection_cancel
-import platform.Network.nw_connection_copy_endpoint
 import platform.Network.nw_connection_create
 import platform.Network.nw_connection_t
 import platform.Network.nw_endpoint_create_host
-import platform.Network.nw_endpoint_get_hostname
 import platform.Network.nw_endpoint_get_bonjour_service_name
 import platform.Network.nw_endpoint_t
 import platform.Network.nw_error_get_error_code
@@ -199,7 +202,7 @@ internal class IosLanDataTransport(
         }
         IosLanDebug.log(
             "data",
-            "TCP params built: cellular=PROHIBITED, include_peer_to_peer=true " +
+            "TCP params built: cellular=PROHIBITED, include_peer_to_peer=${policy == null} " +
                 "(listener + outbound)"
         )
         return p
@@ -1117,7 +1120,9 @@ internal class IosLanDataTransport(
             val usesOther = nw_path_uses_interface_type(path, nw_interface_type_other)
             val fingerprint = appleInterfaceFingerprint(
                 usesWifi = usesWifi,
-                usesCellular = usesCellular,
+                // Cellular signal/path churn must not trigger spurious LAN listener/browser rebinds;
+                // a Wi-Fi drop masked by cellular still flips usesWifi from true to false.
+                usesCellular = false,
                 usesWired = usesWired,
                 usesOther = usesOther
             )
@@ -1473,10 +1478,15 @@ internal class IosLanDataTransport(
     }
 }
 
-private fun appleInboundSource(connection: nw_connection_t): String? =
-    nw_connection_copy_endpoint(connection)
-        ?.let(::nw_endpoint_get_hostname)
-        ?.toKString()
+private fun appleInboundSource(connection: nw_connection_t): String? = memScoped {
+    val capacity = 128
+    val buffer = allocArray<ByteVar>(capacity)
+    if (p2pkit_nw_connection_copy_remote_source(connection, buffer, capacity.convert())) {
+        buffer.toKString().takeIf(String::isNotBlank)
+    } else {
+        null
+    }
+}
 
 internal fun applePathNeedsRebind(
     becameSatisfied: Boolean,

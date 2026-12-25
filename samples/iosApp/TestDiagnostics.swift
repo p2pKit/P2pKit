@@ -388,6 +388,10 @@ final class IOSTestDiagnosticStore: ObservableObject {
             at: logDirectory,
             withIntermediateDirectories: true
         )
+        var logDirURL = logDirectory
+        var backupValues = URLResourceValues()
+        backupValues.isExcludedFromBackup = true
+        try? logDirURL.setResourceValues(backupValues)
         record(TestDiagnosticRecord(
             category: "application",
             eventName: TestDiagnosticEventName.applicationStarted,

@@ -9,6 +9,7 @@ import dev.p2pkit.core.reserveOrThrow
 import dev.p2pkit.core.transport.RawConnection
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
@@ -44,6 +45,7 @@ internal class NoiseSecureRawConnection(
     private val writeMutex = Mutex()
     private val receiveMutex = Mutex()
     private val readClaimMutex = Mutex()
+    private val closeCompletion = CompletableDeferred<Throwable?>()
     @Volatile
     private var closed: Boolean = false
     @Volatile
@@ -276,12 +278,18 @@ internal class NoiseSecureRawConnection(
     ) {
         var cleanupFailure: Throwable? = null
         withContext(NonCancellable) {
+            var waitForOwner = false
             val ownsClose = lifecycleMutex.withLock {
                 // Raw retirement deliberately fails admitted writers. Their
                 // errors must not discard the receive-side classification that
                 // retirement is waiting for. Decide atomically with retirement,
                 // while ordinary write failures still close the entire stream.
-                if (closed || (preserveReadDuringRetirement && retiringTransport)) false else {
+                if (closed) {
+                    waitForOwner = !(preserveReadDuringRetirement && retiringTransport)
+                    false
+                } else if (preserveReadDuringRetirement && retiringTransport) {
+                    false
+                } else {
                     closed = true
                     mutableState.value = if (
                         primaryFailure == null || primaryFailure is CancellationException
@@ -298,32 +306,51 @@ internal class NoiseSecureRawConnection(
                 // write can release its directional mutex. Both the pump and
                 // the subsequent cipher cleanup are independently bounded.
                 try {
-                    withContext(Dispatchers.Default) {
-                        withTimeout(SECURE_V2_CLEANUP_TIMEOUT_MILLIS) {
-                            pump.close()
+                    try {
+                        withContext(Dispatchers.Default) {
+                            // SingleCollectorRawPump.close() bounds both raw close and
+                            // collector join independently at SECURE_V2_CLEANUP_TIMEOUT_MILLIS.
+                            withTimeout(2 * SECURE_V2_CLEANUP_TIMEOUT_MILLIS + 500L) {
+                                pump.close()
+                            }
                         }
+                    } catch (cause: Throwable) {
+                        cleanupFailure = normalizeCleanupFailure(
+                            cause,
+                            "Timed out closing the secure raw pump",
+                        )
                     }
-                } catch (cause: Throwable) {
-                    cleanupFailure = normalizeCleanupFailure(
-                        cause,
-                        "Timed out closing the secure raw pump",
-                    )
+                    try {
+                        withContext(Dispatchers.Default) {
+                            withTimeout(SECURE_V2_CLEANUP_TIMEOUT_MILLIS) {
+                                writeMutex.withLock { sendCipher.destroy() }
+                                receiveMutex.withLock { receiveCipher.destroy() }
+                            }
+                        }
+                    } catch (cause: Throwable) {
+                        val normalized = normalizeCleanupFailure(
+                            cause,
+                            "Timed out clearing secure cipher state",
+                        )
+                        cleanupFailure = cleanupFailure?.also {
+                            it.addSuppressed(normalized)
+                        } ?: normalized
+                    }
+                } finally {
+                    closeCompletion.complete(cleanupFailure)
                 }
-                try {
+            } else if (waitForOwner) {
+                cleanupFailure = try {
                     withContext(Dispatchers.Default) {
-                        withTimeout(SECURE_V2_CLEANUP_TIMEOUT_MILLIS) {
-                            writeMutex.withLock { sendCipher.destroy() }
-                            receiveMutex.withLock { receiveCipher.destroy() }
+                        withTimeout(3 * SECURE_V2_CLEANUP_TIMEOUT_MILLIS + 500L) {
+                            closeCompletion.await()
                         }
                     }
                 } catch (cause: Throwable) {
-                    val normalized = normalizeCleanupFailure(
+                    normalizeCleanupFailure(
                         cause,
-                        "Timed out clearing secure cipher state",
+                        "Timed out waiting for secure connection close",
                     )
-                    cleanupFailure = cleanupFailure?.also {
-                        it.addSuppressed(normalized)
-                    } ?: normalized
                 }
             }
         }

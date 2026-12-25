@@ -8,7 +8,9 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -103,6 +105,83 @@ static inline bool p2pkit_lan_numeric_equal(const char *left, const char *right)
         memcmp(&l6, &r6, sizeof(l6)) == 0;
 }
 
+#define P2PKIT_SOCKADDR_IN_ADDR_END (offsetof(struct sockaddr_in, sin_addr) + sizeof(struct in_addr))
+#define P2PKIT_SOCKADDR_IN6_ADDR_END (offsetof(struct sockaddr_in6, sin6_addr) + sizeof(struct in6_addr))
+
+/* Reject nonzero truncated BSD sockaddrs while tolerating sa_len == 0 from POSIX/simulator translation layers. */
+static inline bool p2pkit_lan_sockaddr_has_bytes(const struct sockaddr *address, size_t required) {
+    return address != NULL && (address->sa_len == 0 || address->sa_len >= required);
+}
+
+static inline void p2pkit_lan_normalize_ipv6_addr(
+    const struct in6_addr *src, uint32_t raw_scope_id, struct in6_addr *out_addr, uint32_t *out_scope_id
+) {
+    struct in6_addr normalized = *src;
+    uint32_t scope = raw_scope_id;
+    if (IN6_IS_ADDR_LINKLOCAL(&normalized)) {
+        if (scope == 0) {
+            scope = ((uint32_t)normalized.s6_addr[2] << 8) | (uint32_t)normalized.s6_addr[3];
+        }
+        normalized.s6_addr[2] = 0;
+        normalized.s6_addr[3] = 0;
+    }
+    *out_addr = normalized;
+    if (out_scope_id != NULL) *out_scope_id = scope;
+}
+
+/* Format an inbound/outbound NWConnection's remote endpoint as a numeric IP string
+ * (with %scope for scoped link-local IPv6, and host fallback only for host endpoints).
+ * Releases the copied endpoint immediately; never performs DNS. */
+static inline bool p2pkit_nw_connection_copy_remote_source(
+    nw_connection_t connection, char *output, size_t capacity
+) {
+    if (connection == NULL || output == NULL || capacity < INET6_ADDRSTRLEN + IFNAMSIZ + 2) return false;
+    __attribute__((objc_precise_lifetime)) nw_endpoint_t endpoint = nw_connection_copy_endpoint(connection);
+    bool copied = false;
+    if (endpoint != NULL) {
+        nw_endpoint_type_t type = nw_endpoint_get_type(endpoint);
+        if (type == nw_endpoint_type_address) {
+            const struct sockaddr *address = nw_endpoint_get_address(endpoint);
+            if (address != NULL) {
+                if (address->sa_family == AF_INET &&
+                    p2pkit_lan_sockaddr_has_bytes(address, P2PKIT_SOCKADDR_IN_ADDR_END)) {
+                    copied = inet_ntop(
+                        AF_INET, &((const struct sockaddr_in *)address)->sin_addr, output, capacity
+                    ) != NULL;
+                } else if (address->sa_family == AF_INET6 &&
+                    p2pkit_lan_sockaddr_has_bytes(address, P2PKIT_SOCKADDR_IN6_ADDR_END)) {
+                    const struct sockaddr_in6 *ipv6 = (const struct sockaddr_in6 *)address;
+                    uint32_t raw_scope = p2pkit_lan_sockaddr_has_bytes(address, sizeof(struct sockaddr_in6))
+                        ? ipv6->sin6_scope_id : 0;
+                    struct in6_addr normalized;
+                    uint32_t scope = 0;
+                    p2pkit_lan_normalize_ipv6_addr(&ipv6->sin6_addr, raw_scope, &normalized, &scope);
+                    if (inet_ntop(AF_INET6, &normalized, output, capacity) != NULL) {
+                        if (scope != 0) {
+                            size_t len = strnlen(output, capacity);
+                            int written = snprintf(output + len, capacity - len, "%%%u", scope);
+                            copied = written > 0 && (size_t)written < capacity - len;
+                        } else {
+                            copied = true;
+                        }
+                    }
+                }
+            }
+        } else if (type == nw_endpoint_type_host) {
+            const char *host = nw_endpoint_get_hostname(endpoint);
+            if (host != NULL && host[0] != '\0') {
+                size_t len = strnlen(host, capacity);
+                if (len < capacity) {
+                    memcpy(output, host, len + 1);
+                    copied = true;
+                }
+            }
+        }
+    }
+    p2pkit_nw_release_owned((nw_object_t)endpoint);
+    return copied;
+}
+
 /* Effective NWPath endpoints may be sockaddr-backed, not hostname-backed.
  * Normalize only literal IPv4/IPv6 values; never resolve DNS or a Bonjour name.
  * A scoped address is deliberately not stripped into an apparently unscoped one. */
@@ -112,12 +191,16 @@ static inline bool p2pkit_lan_endpoint_numeric(nw_endpoint_t endpoint, char *out
     if (type == nw_endpoint_type_address) {
         const struct sockaddr *address = nw_endpoint_get_address(endpoint);
         if (address == NULL) return false;
-        if (address->sa_family == AF_INET && address->sa_len >= sizeof(struct sockaddr_in)) {
+        if (address->sa_family == AF_INET &&
+            p2pkit_lan_sockaddr_has_bytes(address, P2PKIT_SOCKADDR_IN_ADDR_END)) {
             return inet_ntop(AF_INET, &((const struct sockaddr_in *)address)->sin_addr, output, capacity) != NULL;
         }
-        if (address->sa_family == AF_INET6 && address->sa_len >= sizeof(struct sockaddr_in6)) {
+        if (address->sa_family == AF_INET6 &&
+            p2pkit_lan_sockaddr_has_bytes(address, P2PKIT_SOCKADDR_IN6_ADDR_END)) {
             const struct sockaddr_in6 *ipv6 = (const struct sockaddr_in6 *)address;
-            return ipv6->sin6_scope_id == 0 && inet_ntop(AF_INET6, &ipv6->sin6_addr, output, capacity) != NULL;
+            uint32_t raw_scope = p2pkit_lan_sockaddr_has_bytes(address, sizeof(struct sockaddr_in6))
+                ? ipv6->sin6_scope_id : 0;
+            return raw_scope == 0 && inet_ntop(AF_INET6, &ipv6->sin6_addr, output, capacity) != NULL;
         }
         return false;
     }
@@ -160,17 +243,22 @@ static inline bool p2pkit_lan_copy_tcp_endpoint(nw_endpoint_t endpoint, p2pkit_l
     if (type == nw_endpoint_type_address) {
         const struct sockaddr *address = nw_endpoint_get_address(endpoint);
         if (address == NULL) return false;
-        if (address->sa_family == AF_INET && address->sa_len >= sizeof(struct sockaddr_in)) {
+        if (address->sa_family == AF_INET &&
+            p2pkit_lan_sockaddr_has_bytes(address, P2PKIT_SOCKADDR_IN_ADDR_END)) {
             const struct sockaddr_in *ipv4 = (const struct sockaddr_in *)address;
             value.address_length = 4;
             value.port = ntohs(ipv4->sin_port);
             memcpy(value.address, &ipv4->sin_addr, 4);
-        } else if (address->sa_family == AF_INET6 && address->sa_len >= sizeof(struct sockaddr_in6)) {
+        } else if (address->sa_family == AF_INET6 &&
+            p2pkit_lan_sockaddr_has_bytes(address, P2PKIT_SOCKADDR_IN6_ADDR_END)) {
             const struct sockaddr_in6 *ipv6 = (const struct sockaddr_in6 *)address;
+            uint32_t raw_scope = p2pkit_lan_sockaddr_has_bytes(address, sizeof(struct sockaddr_in6))
+                ? ipv6->sin6_scope_id : 0;
+            struct in6_addr normalized;
+            p2pkit_lan_normalize_ipv6_addr(&ipv6->sin6_addr, raw_scope, &normalized, &value.scope_id);
             value.address_length = 16;
             value.port = ntohs(ipv6->sin6_port);
-            value.scope_id = ipv6->sin6_scope_id;
-            memcpy(value.address, &ipv6->sin6_addr, 16);
+            memcpy(value.address, &normalized, 16);
         } else return false;
     } else if (type == nw_endpoint_type_host) {
         const char *host = nw_endpoint_get_hostname(endpoint);
@@ -284,9 +372,20 @@ static inline bool p2pkit_lan_selected_address_is_live(const char *name, const c
             (flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) != 0) continue;
         char numeric[INET6_ADDRSTRLEN];
         const void *bytes = NULL;
+        struct in6_addr normalized6;
         int family = entry->ifa_addr->sa_family;
-        if (family == AF_INET) bytes = &((struct sockaddr_in *)entry->ifa_addr)->sin_addr;
-        if (family == AF_INET6) bytes = &((struct sockaddr_in6 *)entry->ifa_addr)->sin6_addr;
+        if (family == AF_INET) {
+            if (!p2pkit_lan_sockaddr_has_bytes(entry->ifa_addr, P2PKIT_SOCKADDR_IN_ADDR_END)) continue;
+            bytes = &((struct sockaddr_in *)entry->ifa_addr)->sin_addr;
+        }
+        if (family == AF_INET6) {
+            if (!p2pkit_lan_sockaddr_has_bytes(entry->ifa_addr, P2PKIT_SOCKADDR_IN6_ADDR_END)) continue;
+            const struct sockaddr_in6 *ipv6 = (const struct sockaddr_in6 *)entry->ifa_addr;
+            uint32_t raw_scope = p2pkit_lan_sockaddr_has_bytes(entry->ifa_addr, sizeof(struct sockaddr_in6))
+                ? ipv6->sin6_scope_id : 0;
+            p2pkit_lan_normalize_ipv6_addr(&ipv6->sin6_addr, raw_scope, &normalized6, NULL);
+            bytes = &normalized6;
+        }
         if (bytes != NULL && inet_ntop(family, bytes, numeric, sizeof(numeric)) != NULL &&
             p2pkit_lan_numeric_equal(numeric, address)) found = true;
     }
@@ -427,13 +526,14 @@ static inline int p2pkit_lan_enumerate_interface_addresses(
         if (entry->ifa_addr == NULL || entry->ifa_name == NULL) continue;
 
         const uint8_t *bytes = NULL;
+        struct in6_addr normalized6;
         uint32_t length = 0;
         uint8_t version = 0;
         uint32_t scope_id = 0;
         bool is_interface_broadcast = false;
         sa_family_t family = entry->ifa_addr->sa_family;
         if (family == AF_INET) {
-            if (entry->ifa_addr->sa_len < sizeof(struct sockaddr_in)) continue;
+            if (!p2pkit_lan_sockaddr_has_bytes(entry->ifa_addr, P2PKIT_SOCKADDR_IN_ADDR_END)) continue;
             const struct sockaddr_in *address =
                 (const struct sockaddr_in *)entry->ifa_addr;
             bytes = (const uint8_t *)&address->sin_addr;
@@ -443,20 +543,22 @@ static inline int p2pkit_lan_enumerate_interface_addresses(
             if ((entry->ifa_flags & IFF_BROADCAST) != 0 &&
                 entry->ifa_broadaddr != NULL &&
                 entry->ifa_broadaddr->sa_family == AF_INET &&
-                entry->ifa_broadaddr->sa_len >= sizeof(struct sockaddr_in)) {
+                p2pkit_lan_sockaddr_has_bytes(entry->ifa_broadaddr, P2PKIT_SOCKADDR_IN_ADDR_END)) {
                 const struct sockaddr_in *broadcast =
                     (const struct sockaddr_in *)entry->ifa_broadaddr;
                 is_interface_broadcast =
                     memcmp(&address->sin_addr, &broadcast->sin_addr, sizeof(struct in_addr)) == 0;
             }
         } else if (family == AF_INET6) {
-            if (entry->ifa_addr->sa_len < sizeof(struct sockaddr_in6)) continue;
+            if (!p2pkit_lan_sockaddr_has_bytes(entry->ifa_addr, P2PKIT_SOCKADDR_IN6_ADDR_END)) continue;
             const struct sockaddr_in6 *address =
                 (const struct sockaddr_in6 *)entry->ifa_addr;
-            bytes = (const uint8_t *)&address->sin6_addr;
+            uint32_t raw_scope = p2pkit_lan_sockaddr_has_bytes(entry->ifa_addr, sizeof(struct sockaddr_in6))
+                ? address->sin6_scope_id : 0;
+            p2pkit_lan_normalize_ipv6_addr(&address->sin6_addr, raw_scope, &normalized6, &scope_id);
+            bytes = (const uint8_t *)&normalized6;
             length = (uint32_t)sizeof(struct in6_addr);
             version = 6;
-            scope_id = address->sin6_scope_id;
         } else {
             continue;
         }
@@ -482,10 +584,23 @@ static inline int p2pkit_lan_enumerate_interface_addresses(
     return 0;
 }
 
+static inline bool p2pkit_lan_is_non_lan_fingerprint_interface(const char *name) {
+    if (name == NULL) return true;
+    return strncmp(name, "pdp_ip", 6) == 0 ||
+        strncmp(name, "utun", 4) == 0 ||
+        strncmp(name, "ipsec", 5) == 0 ||
+        strncmp(name, "awdl", 4) == 0 ||
+        strncmp(name, "llw", 3) == 0 ||
+        strncmp(name, "gif", 3) == 0 ||
+        strncmp(name, "stf", 3) == 0 ||
+        strncmp(name, "anpi", 4) == 0;
+}
+
 /**
- * Order-independent fingerprint of live, non-loopback IPv4/IPv6 interface
+ * Order-independent fingerprint of live, non-loopback LAN IPv4/IPv6 interface
  * addresses. NWPath exposes interface *types* but not a stable signal for a
- * Wi-Fi-to-Wi-Fi DHCP/address rotation; this fills that gap for rebind logic.
+ * Wi-Fi-to-Wi-Fi DHCP/address rotation; this fills that gap for rebind logic
+ * while ignoring cellular, VPN, IPSec, and AWDL/LLW side-channel churn.
  */
 static inline uint64_t p2pkit_lan_interface_fingerprint(void) {
     struct ifaddrs *interfaces = NULL;
@@ -495,16 +610,26 @@ static inline uint64_t p2pkit_lan_interface_fingerprint(void) {
     uint64_t count = 0;
     for (struct ifaddrs *entry = interfaces; entry != NULL; entry = entry->ifa_next) {
         if (entry->ifa_addr == NULL || entry->ifa_name == NULL) continue;
-        if ((entry->ifa_flags & IFF_UP) == 0 || (entry->ifa_flags & IFF_LOOPBACK) != 0) continue;
+        unsigned int flags = entry->ifa_flags;
+        if ((flags & (IFF_UP | IFF_RUNNING | IFF_MULTICAST)) != (IFF_UP | IFF_RUNNING | IFF_MULTICAST) ||
+            (flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) != 0 ||
+            p2pkit_lan_is_non_lan_fingerprint_interface(entry->ifa_name)) continue;
 
         const uint8_t *bytes = NULL;
+        struct in6_addr normalized6;
         size_t length = 0;
         sa_family_t family = entry->ifa_addr->sa_family;
         if (family == AF_INET) {
+            if (!p2pkit_lan_sockaddr_has_bytes(entry->ifa_addr, P2PKIT_SOCKADDR_IN_ADDR_END)) continue;
             bytes = (const uint8_t *)&((const struct sockaddr_in *)entry->ifa_addr)->sin_addr;
             length = sizeof(struct in_addr);
         } else if (family == AF_INET6) {
-            bytes = (const uint8_t *)&((const struct sockaddr_in6 *)entry->ifa_addr)->sin6_addr;
+            if (!p2pkit_lan_sockaddr_has_bytes(entry->ifa_addr, P2PKIT_SOCKADDR_IN6_ADDR_END)) continue;
+            const struct sockaddr_in6 *ipv6 = (const struct sockaddr_in6 *)entry->ifa_addr;
+            uint32_t raw_scope = p2pkit_lan_sockaddr_has_bytes(entry->ifa_addr, sizeof(struct sockaddr_in6))
+                ? ipv6->sin6_scope_id : 0;
+            p2pkit_lan_normalize_ipv6_addr(&ipv6->sin6_addr, raw_scope, &normalized6, NULL);
+            bytes = (const uint8_t *)&normalized6;
             length = sizeof(struct in6_addr);
         } else {
             continue;

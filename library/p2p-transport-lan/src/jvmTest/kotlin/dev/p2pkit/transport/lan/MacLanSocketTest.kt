@@ -49,7 +49,10 @@ internal open class FakeMacLanCalls : MacLanCalls {
         written.addAll(bytes.copyOfRange(offset, offset + count).toList())
         return count
     }
-    override fun poll(handle: Long, writable: Int, timeout: Int): Int = 1
+    override fun poll(handle: Long, writable: Int, timeout: Int): Int {
+        require(timeout in 0..100) { "Native p2p_lan_socket_poll requires timeout in 0..100, got $timeout" }
+        return 1
+    }
     override fun close(handle: Long): Int { synchronized(closed) { closed += handle }; return closeError }
 }
 internal fun fakeMacErrnos(): MacLanErrnos = MacLanErrnos(intArrayOf(35, 35, 4, 36, 37, 57, 22, 9))

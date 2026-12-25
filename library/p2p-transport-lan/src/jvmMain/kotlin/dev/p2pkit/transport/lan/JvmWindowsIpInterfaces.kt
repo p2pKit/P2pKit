@@ -4,11 +4,11 @@ import java.net.InetAddress
 
 /** Optional installed observer; absence preserves the strict portable policy, failure refuses the scan. */
 internal fun readWindowsIpSocketSnapshot(): JvmLanSocketSnapshot? {
-    if (!System.getProperty("os.name").startsWith("Windows")) return null
+    if (!System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)) return null
     val boot = ModuleLayer.boot()
     val module = boot.findModule("dev.p2pkit.rpc.windows.loader").orElse(null) ?: return null
     check(
-        Runtime.version().feature() == 21 && module.isNamed &&
+        Runtime.version().feature() >= 21 && module.isNamed &&
             !module.descriptor.isAutomatic && module.layer === boot
     )
     val type = Class.forName(module, "dev.p2pkit.rpc.windows.loader.WindowsIpInterfaces")

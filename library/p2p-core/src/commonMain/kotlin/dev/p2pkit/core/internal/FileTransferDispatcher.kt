@@ -2083,14 +2083,19 @@ internal class FileTransferDispatcher(
         readLastActivityMillis: () -> Long,
         onIdleTimeout: suspend () -> Unit,
     ): Job = scope.launch(start = CoroutineStart.LAZY) {
+        // Capture generation BEFORE reading lastActivityMillis / entering delay so
+        // concurrent activity between computing `remaining` and sleeping cannot pin
+        // `observedGen` to the new generation while sleeping the older, shorter slice.
+        var observedGen = readGeneration()
         var remaining = timeoutMillis
         while (true) {
-            val observedGen = readGeneration()
             delay(remaining)
-            if (readGeneration() == observedGen) {
+            val currentGen = readGeneration()
+            if (currentGen == observedGen) {
                 onIdleTimeout()
                 return@launch
             }
+            observedGen = currentGen
             val elapsed = (monotonicClock() - readLastActivityMillis()).coerceAtLeast(0L)
             if (elapsed >= timeoutMillis) {
                 onIdleTimeout()

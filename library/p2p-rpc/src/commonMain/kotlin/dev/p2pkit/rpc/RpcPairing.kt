@@ -15,8 +15,9 @@ import dev.p2pkit.rpc.internal.secureRpcBytes
 import dev.p2pkit.rpc.internal.toHex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -92,25 +93,45 @@ public class RpcPairing internal constructor(
     }
     private val lock = Mutex()
     private var closed = false
-    private val entries = mutableMapOf<String, Entry>()
+    private val entries = linkedMapOf<String, Entry>()
     // Bounded rejection/expiry cooldown: a full table fails closed instead of evicting denied identities.
     private val nearbyCooldown = mutableMapOf<PeerFingerprint, Long>()
     private val requests = MutableStateFlow<List<RpcPairingRequest>>(emptyList())
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val sweeper: Job
     public val pending: StateFlow<List<RpcPairingRequest>> = requests.asStateFlow()
 
     init {
         gate.nearbyApproval.value = allowNearbyPairing
-        scope.launch {
+        sweeper = scope.launch {
             while (isActive) {
-                delay(250)
+                val waitMillis = lock.withLock {
+                    if (closed) return@launch
+                    val active = entries.values.filter { !it.approving }
+                    if (active.isEmpty()) null
+                    else {
+                        val nextExpiry = active.minOf { it.expiresAt }
+                        minOf((nextExpiry - clock.now()).coerceAtLeast(0L), 1_000L)
+                    }
+                }
+                if (waitMillis == null) {
+                    if (wake.receiveCatching().isClosed) return@launch
+                } else if (waitMillis > 0L) {
+                    withTimeoutOrNull(waitMillis) { wake.receiveCatching() }
+                }
                 val expired = lock.withLock {
+                    if (closed) return@launch
                     entries.values.filter { !it.approving && clock.now() >= it.expiresAt }.also { expired ->
                         expired.forEach { retire(it) }
                         publish()
                     }
                 }
                 expired.forEach { entry ->
-                    try { entry.link?.close() } catch (_: Exception) {
+                    try {
+                        entry.link?.close()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
                         // Core retains incomplete cleanup; expiry still destroys admission material.
                     }
                 }
@@ -122,14 +143,47 @@ public class RpcPairing internal constructor(
     public suspend fun createInvitation(expiresIn: Duration = 2.minutes): RpcInvitation {
         require(expiresIn.inWholeMilliseconds in 1..120_000)
         val target = endpoint()
-        return lock.withLock {
+        var preempted: Entry? = null
+        val invitation = lock.withLock {
             if (closed) throw RpcFailure(RpcFailureKind.Closed, RpcFailurePhase.Trust)
-            if (!trust.healthy || entries.size >= 4) throw RpcFailure(RpcFailureKind.Overloaded, RpcFailurePhase.Trust)
+            if (!trust.healthy) throw RpcFailure(RpcFailureKind.Overloaded, RpcFailurePhase.Trust)
+            if (entries.size >= 4) {
+                // Admin QR invitations preempt the oldest unauthenticated Nearby entry so LAN spam
+                // cannot DoS out-of-band pairing while preserving the 4-entry enrollment cap.
+                val victim = entries.values.firstOrNull {
+                    it.origin == RpcPairingOrigin.Nearby && !it.approving
+                } ?: throw RpcFailure(RpcFailureKind.Overloaded, RpcFailurePhase.Trust)
+                retire(victim)
+                preempted = victim
+            }
             val entry = Entry(newWireId(), secureRpcBytes(32), clock.now() + expiresIn.inWholeMilliseconds)
             entries[entry.id] = entry
             publish()
+            wake.trySend(Unit)
             RpcInvitation(hostQr, entry.id, entry.secret.copyOf(), target)
         }
+        preempted?.let { victim ->
+            victim.link?.let { link ->
+                try {
+                    val reply = WireMessage(WireKind.PairDenied, checkNotNull(victim.requestId), incarnation)
+                    val ticket = link.offer(reply, clock.now() + 1_000)
+                    withTimeoutOrNull(1_000) { ticket?.completion?.await() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Best-effort denial notice before close.
+                } finally {
+                    try {
+                        link.close()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Core retains incomplete cleanup.
+                    }
+                }
+            }
+        }
+        return invitation
     }
 
     internal suspend fun onRequest(link: RpcLink, message: WireMessage) {
@@ -236,6 +290,7 @@ public class RpcPairing internal constructor(
                 closed || !allowNearbyPairing || !trust.healthy || pin == null -> false
                 existing != null -> {
                     // A retry cannot renew expiry, change the approval target, or steal a live request.
+                    publish()
                     existing.link === link && existing.requestId == message.id && now < existing.expiresAt
                 }
                 entries.size >= 4 || nearbyCooldown.size + entries.size >= 128 || pin in nearbyCooldown -> false
@@ -245,6 +300,7 @@ public class RpcPairing internal constructor(
                     entry.requestId = message.id
                     entries[entry.id] = entry
                     publish()
+                    wake.trySend(Unit)
                     true
                 }
             }
@@ -302,6 +358,8 @@ public class RpcPairing internal constructor(
 
     internal suspend fun close() = lock.withLock {
         closed = true
+        wake.close()
+        sweeper.cancel()
         gate.nearbyApproval.value = false
         nearbyCooldown.clear()
         entries.values.forEach { it.secret.fill(0) }

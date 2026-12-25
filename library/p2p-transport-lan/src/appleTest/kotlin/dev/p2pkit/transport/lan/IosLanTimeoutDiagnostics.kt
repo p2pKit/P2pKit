@@ -398,6 +398,8 @@ internal class IosLanTimeoutDiagnostics(
         const val TIMESTAMP = "\\[(?:0|[1-9][0-9]{0,5})]"
         val FIXED_STAGE_EVENTS = mapOf(
             "[advertise] started" to StageEvent.ADVERTISE_STARTED,
+            "[advertise] listener/port unavailable (rebind window?) — descriptor deferred to rebind hook" to
+                StageEvent.ADVERTISE_DEFERRED,
             "[advertise] listener null (rebind window?) — descriptor deferred to rebind hook" to
                 StageEvent.ADVERTISE_DEFERRED,
             "[browse] emitPeer: copy_endpoint returned null — skip" to StageEvent.ENDPOINT_NULL,

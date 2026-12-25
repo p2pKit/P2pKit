@@ -33,7 +33,19 @@ internal class JvmSecureIdentityStoreAdapter(
             return validateAndReturn(decodeAndClear(namespace, existing), fingerprintDigest)
         }
 
-        val candidate = generate()
+        val candidate = try {
+            generate()
+        } catch (e: P2pError.LocalIdentityUnavailable) {
+            throw e
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            throw localIdentityError(
+                kind = LocalIdentityFailureKind.KEY_GENERATION_FAILED,
+                recovery = LocalIdentityRecovery.RETRY,
+                reason = "Failed to generate JVM secure identity key pair",
+                cause = e
+            )
+        }
         val candidateRecord = IdentityKeyRecordCodec.encode(namespace, candidate)
         val storeInput = candidateRecord.copyOf()
         var winner: ByteArray? = null
