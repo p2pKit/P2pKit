@@ -206,7 +206,7 @@ class IosLanTimeoutDiagnosticsTest {
         assertTrue(" results=1 added=1 removed=0 txtChanged=0 " in diagnostics.stageSnapshot(Phase.DISCOVERY))
         val events = listOf(
             "[0][advertise] started",
-            "[1][advertise] listener null (rebind window?) — descriptor deferred to rebind hook",
+            "[1][advertise] listener/port unavailable (rebind window?) — descriptor deferred to rebind hook",
             "[2][data] listener state -> ready errCode=-2147483648",
             "[3][data] listener state -> failed errCode=2147483647",
             "[4][browse] result change: added=true removed=true txtChanged=true " +

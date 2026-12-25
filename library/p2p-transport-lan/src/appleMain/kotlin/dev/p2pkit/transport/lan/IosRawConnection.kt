@@ -365,47 +365,47 @@ internal class IosRawConnection private constructor(
         while (!closed) {
             if (policy != null) requireAllowedPath()
             var halfClosed = false
-            val chunk: ByteArray? = suspendCancellableCoroutine { cont ->
-                cont.invokeOnCancellation {
-                    // Cancelling only the Kotlin continuation does not cancel
-                    // Network.framework's outstanding receive operation.
-                    cancelNow("read collector cancelled")
-                }
-                p2pkit_nw_connection_receive_default(
-                    connection = connection,
-                    min_incomplete_length = 1u,
-                    max_length = RECEIVE_MAX_LENGTH,
-                    completion = receiveCompletion@ { buffer, size, isComplete, error ->
-                        val out: ByteArray? = if (buffer != null && size.toInt() > 0) {
-                            buffer.reinterpret<uint8_tVar>().readBytes(size.toInt())
-                        } else {
-                            null
-                        }
-                        if (error != null) {
-                            IosLanDebug.log("conn", "read: completion ERROR — closing")
-                            closed = true
-                            _state.value = ConnectionState.Closed
-                            cancelOnce("read error")
-                            if (cont.isActive) cont.resume(null)
-                        } else if (isComplete && (out == null || out.isEmpty())) {
-                            IosLanDebug.log("conn", "read: EOF (isComplete + empty) — closing")
-                            closed = true
-                            _state.value = ConnectionState.Closed
-                            cancelOnce("read EOF")
-                            if (cont.isActive) cont.resume(null)
-                        } else {
-                            // Successful chunk — defer half-close cancellation until AFTER
-                            // policy.allowsAppleConnection() + emit(chunk) so Organization LAN
-                            // does not reject the peer's final chunk due to a concurrent cancel.
-                            if (isComplete) halfClosed = true
-                            if (cont.isActive) cont.resume(out ?: ByteArray(0))
-                        }
-                        return@receiveCompletion
-                    }
-                )
-            }
-            if (chunk == null) break
             try {
+                val chunk: ByteArray? = suspendCancellableCoroutine { cont ->
+                    cont.invokeOnCancellation {
+                        // Cancelling only the Kotlin continuation does not cancel
+                        // Network.framework's outstanding receive operation.
+                        cancelNow("read collector cancelled")
+                    }
+                    p2pkit_nw_connection_receive_default(
+                        connection = connection,
+                        min_incomplete_length = 1u,
+                        max_length = RECEIVE_MAX_LENGTH,
+                        completion = receiveCompletion@ { buffer, size, isComplete, error ->
+                            val out: ByteArray? = if (buffer != null && size.toInt() > 0) {
+                                buffer.reinterpret<uint8_tVar>().readBytes(size.toInt())
+                            } else {
+                                null
+                            }
+                            if (error != null) {
+                                IosLanDebug.log("conn", "read: completion ERROR — closing")
+                                closed = true
+                                _state.value = ConnectionState.Closed
+                                cancelOnce("read error")
+                                if (cont.isActive) cont.resume(null)
+                            } else if (isComplete && (out == null || out.isEmpty())) {
+                                IosLanDebug.log("conn", "read: EOF (isComplete + empty) — closing")
+                                closed = true
+                                _state.value = ConnectionState.Closed
+                                cancelOnce("read EOF")
+                                if (cont.isActive) cont.resume(null)
+                            } else {
+                                // Successful chunk — defer half-close cancellation until AFTER
+                                // policy.allowsAppleConnection() + emit(chunk) so Organization LAN
+                                // does not reject the peer's final chunk due to a concurrent cancel.
+                                if (isComplete) halfClosed = true
+                                if (cont.isActive) cont.resume(out ?: ByteArray(0))
+                            }
+                            return@receiveCompletion
+                        }
+                    )
+                }
+                if (chunk == null) break
                 if (chunk.isNotEmpty()) {
                     if (policy != null && !policy.allowsAppleConnection(connection)) {
                         cancelNow("organization receive path rejected")

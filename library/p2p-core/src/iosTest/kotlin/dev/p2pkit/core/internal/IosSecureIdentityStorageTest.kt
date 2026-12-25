@@ -9,7 +9,6 @@ import dev.p2pkit.core.security.EncodedIdentityKeyPair
 import dev.p2pkit.core.security.IdentityKeyRecordCodec
 import dev.p2pkit.core.security.IdentityNamespace
 import dev.p2pkit.core.security.IdentityStateMarkerCodec
-import dev.p2pkit.core.transfer.UNSUPPORTED_DARWIN_ERRNOS
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -321,42 +320,56 @@ class IosSecureIdentityStorageTest {
     }
 
     @Test
-    fun fileProtectionUnsupportedClassifierDistinguishesUnsupportedFromOperationalErrors() {
-        for (code in UNSUPPORTED_DARWIN_ERRNOS) {
+    fun fileProtectionFallbackClassifierRetriesProtectionErrorsAndFailsClosedOnStorageFailures() {
+        assertTrue(shouldRetryWithoutFileProtection(null))
+        // Protection-class / unsupported / simulator errors (EPERM=1, EINVAL=22, ENOTTY=25,
+        // ENOTSUP=45, ENOSYS=78, EOPNOTSUPP=102, Linux EOPNOTSUPP=95).
+        for (code in listOf(1L, 22L, 25L, 45L, 78L, 95L, 102L)) {
             val direct = NSError.errorWithDomain(
-                domain = "NSPOSIXErrorDomain",
-                code = code.toLong(),
-                userInfo = null
-            )
-            assertTrue(isFileProtectionUnsupportedError(direct))
-            val wrapped = NSError.errorWithDomain(
-                domain = "NSCocoaErrorDomain",
-                code = 512L,
-                userInfo = mapOf<Any?, Any?>("NSUnderlyingError" to direct)
-            )
-            assertTrue(isFileProtectionUnsupportedError(wrapped))
-        }
-        val cocoaUnsupported = NSError.errorWithDomain(
-            domain = "NSCocoaErrorDomain",
-            code = 3328L,
-            userInfo = null
-        )
-        assertTrue(isFileProtectionUnsupportedError(cocoaUnsupported))
-
-        // Darwin XNU operational errnos: EPERM=1, ENOENT=2, EIO=5, EACCES=13, ENOSPC=28, EROFS=30.
-        for (code in listOf(1L, 2L, 5L, 13L, 28L, 30L)) {
-            val operational = NSError.errorWithDomain(
                 domain = "NSPOSIXErrorDomain",
                 code = code,
                 userInfo = null
             )
-            assertFalse(isFileProtectionUnsupportedError(operational))
+            assertTrue(shouldRetryWithoutFileProtection(direct))
             val wrapped = NSError.errorWithDomain(
                 domain = "NSCocoaErrorDomain",
                 code = 513L,
-                userInfo = mapOf<Any?, Any?>("NSUnderlyingError" to operational)
+                userInfo = mapOf<Any?, Any?>("NSUnderlyingError" to direct)
             )
-            assertFalse(isFileProtectionUnsupportedError(wrapped))
+            assertTrue(shouldRetryWithoutFileProtection(wrapped))
+        }
+        for (cocoaCode in listOf(512L, 513L, 3328L)) {
+            val cocoaError = NSError.errorWithDomain(
+                domain = "NSCocoaErrorDomain",
+                code = cocoaCode,
+                userInfo = null
+            )
+            assertTrue(shouldRetryWithoutFileProtection(cocoaError))
+        }
+
+        // Definite storage/path errors fail closed without retry:
+        // ENOENT=2, EIO=5, ENOTDIR=20, EISDIR=21, ENOSPC=28, EROFS=30, ENAMETOOLONG=63, EDQUOT=69.
+        for (code in listOf(2L, 5L, 20L, 21L, 28L, 30L, 63L, 69L)) {
+            val storageError = NSError.errorWithDomain(
+                domain = "NSPOSIXErrorDomain",
+                code = code,
+                userInfo = null
+            )
+            assertFalse(shouldRetryWithoutFileProtection(storageError))
+            val wrapped = NSError.errorWithDomain(
+                domain = "NSCocoaErrorDomain",
+                code = 512L,
+                userInfo = mapOf<Any?, Any?>("NSUnderlyingError" to storageError)
+            )
+            assertFalse(shouldRetryWithoutFileProtection(wrapped))
+        }
+        for (cocoaStorageCode in listOf(4L, 640L, 642L)) {
+            val cocoaStorage = NSError.errorWithDomain(
+                domain = "NSCocoaErrorDomain",
+                code = cocoaStorageCode,
+                userInfo = null
+            )
+            assertFalse(shouldRetryWithoutFileProtection(cocoaStorage))
         }
     }
 

@@ -239,30 +239,28 @@ private enum class IosDestinationState {
 private const val IOS_SINK_BUFFER_BYTES: Int = 256 * 1024
 private const val IOS_HEX_CHARS: String = "0123456789abcdef"
 private const val DARWIN_F_FULLFSYNC: Int = 51
-private const val DARWIN_EINVAL: Int = 22
-private const val DARWIN_ENOTTY: Int = 25
-private const val DARWIN_ENOTSUP: Int = 45
-private const val DARWIN_ENOSYS: Int = 78
-private const val DARWIN_EOPNOTSUPP: Int = 102
-internal val UNSUPPORTED_DARWIN_ERRNOS: Set<Int> = setOf(
-    DARWIN_ENOTSUP,
-    DARWIN_EOPNOTSUPP,
-    DARWIN_EINVAL,
-    DARWIN_ENOTTY,
-    DARWIN_ENOSYS,
+private const val DARWIN_EIO: Int = 5
+private const val DARWIN_ENOSPC: Int = 28
+private const val DARWIN_EROFS: Int = 30
+private const val DARWIN_EDQUOT: Int = 69
+private val DEFINITE_FULLFSYNC_IO_ERRNOS: Set<Int> = setOf(
+    DARWIN_EIO,
+    DARWIN_ENOSPC,
+    DARWIN_EROFS,
+    DARWIN_EDQUOT,
 )
 
 /**
  * Flush [fd] to stable storage with Darwin `F_FULLFSYNC`, passing an explicit
- * `0` third vararg for ARM64 ABI safety and falling back to `fsync` only when
- * `F_FULLFSYNC` is unsupported on the underlying filesystem/simulator.
+ * `0` third vararg for ARM64 ABI safety and falling back to `fsync` unless
+ * `F_FULLFSYNC` reported a definite storage/writeback I/O error.
  */
 internal fun darwinFullSync(fd: Int): Int {
     while (true) {
         if (fcntl(fd, DARWIN_F_FULLFSYNC, 0) == 0) return 0
         val fullSyncErr = errno
         if (fullSyncErr == EINTR) continue
-        if (fullSyncErr !in UNSUPPORTED_DARWIN_ERRNOS) return fullSyncErr
+        if (fullSyncErr in DEFINITE_FULLFSYNC_IO_ERRNOS) return fullSyncErr
         break
     }
     while (true) {

@@ -16,7 +16,6 @@ import dev.p2pkit.core.security.IdentityStateMarkerCodec
 import dev.p2pkit.core.security.SHA256_SIZE_BYTES
 import dev.p2pkit.core.security.constantTimeEquals
 import dev.p2pkit.core.security.localIdentityError
-import dev.p2pkit.core.transfer.UNSUPPORTED_DARWIN_ERRNOS
 import dev.p2pkit.core.transfer.darwinFullSync
 import kotlinx.coroutines.CancellationException
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -753,7 +752,7 @@ internal class FoundationIdentityMarkerStore(
                 NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication
             if (!data.writeToFile(path, protectedOptions, error.ptr)) {
                 val primaryError = error.value
-                if (primaryError != null && isFileProtectionUnsupportedError(primaryError)) {
+                if (shouldRetryWithoutFileProtection(primaryError)) {
                     val fallbackError = alloc<ObjCObjectVar<NSError?>>()
                     fallbackError.value = null
                     if (!data.writeToFile(path, NSDataWritingAtomic, fallbackError.ptr)) {
@@ -997,27 +996,51 @@ private fun NSData.toByteArrayCopy(): ByteArray {
 private const val POSIX_ERROR_DOMAIN: String = "NSPOSIXErrorDomain"
 private const val COCOA_ERROR_DOMAIN: String = "NSCocoaErrorDomain"
 private const val UNDERLYING_ERROR_KEY: String = "NSUnderlyingError"
-private const val COCOA_FEATURE_UNSUPPORTED_ERROR: Long = 3328L
 
-private val UNSUPPORTED_FILE_PROTECTION_POSIX_CODES: Set<Long> =
-    UNSUPPORTED_DARWIN_ERRNOS.mapTo(HashSet()) { it.toLong() }
+// Darwin XNU errnos that indicate definite non-protection storage/path failures:
+// ENOENT=2, EIO=5, ENOTDIR=20, EISDIR=21, ENOSPC=28, EROFS=30, ENAMETOOLONG=63, EDQUOT=69.
+private val DEFINITE_STORAGE_FAILURE_POSIX_CODES: Set<Long> = setOf(
+    2L,
+    5L,
+    20L,
+    21L,
+    28L,
+    30L,
+    63L,
+    69L,
+)
+
+// Apple FoundationErrors.h codes that indicate definite non-protection storage failures:
+// NSFileNoSuchFileError=4, NSFileWriteOutOfSpaceError=640, NSFileWriteVolumeReadOnlyError=642.
+private val DEFINITE_STORAGE_FAILURE_COCOA_CODES: Set<Long> = setOf(
+    4L,
+    640L,
+    642L,
+)
 
 private fun extractUnderlyingError(userInfo: Map<Any?, *>?): NSError? =
     userInfo?.get(UNDERLYING_ERROR_KEY) as? NSError
 
-internal fun isFileProtectionUnsupportedError(error: NSError): Boolean {
+/**
+ * Decide whether a failed protected atomic marker write should retry with plain
+ * [NSDataWritingAtomic]. Marker files hold only public namespace/fingerprint
+ * metadata (never private keys). Definite storage/path failures fail closed
+ * immediately; protection-class or simulator filesystem rejections retry with
+ * atomic write, which still fails closed on real permission/container errors.
+ */
+internal fun shouldRetryWithoutFileProtection(error: NSError?): Boolean {
     var current: NSError? = error
     repeat(8) {
-        val candidate = current ?: return false
+        val candidate = current ?: return true
         when (candidate.domain) {
-            POSIX_ERROR_DOMAIN -> if (candidate.code in UNSUPPORTED_FILE_PROTECTION_POSIX_CODES) {
-                return true
+            POSIX_ERROR_DOMAIN -> if (candidate.code in DEFINITE_STORAGE_FAILURE_POSIX_CODES) {
+                return false
             }
-            COCOA_ERROR_DOMAIN -> if (candidate.code == COCOA_FEATURE_UNSUPPORTED_ERROR) {
-                return true
+            COCOA_ERROR_DOMAIN -> if (candidate.code in DEFINITE_STORAGE_FAILURE_COCOA_CODES) {
+                return false
             }
         }
         current = extractUnderlyingError(candidate.userInfo)
     }
-    return false
+    return true
 }
