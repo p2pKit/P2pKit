@@ -112,14 +112,20 @@ check() {
         esac
     fi
     local missing=""
+    local missing_mask=0
+    local bit=1
     local f
     for f in "${required_artifacts[@]}"; do
-        [[ -f "$dir/$f" ]] || missing="$missing $f"
+        if [[ ! -f "$dir/$f" ]]; then
+            missing="$missing $f"
+            missing_mask=$((missing_mask + bit))
+        fi
+        bit=$((bit * 2))
     done
     checked=$((checked + 1))
     if [[ -n "$missing" ]]; then
         fail=1
-        record_shape_fail_line "$((checked * 1000 + 1))"
+        record_shape_fail_line "$((checked * 1000 + missing_mask))"
         echo "FAIL $artifact — missing under $dir:"
         local m
         for m in $missing; do echo "       $m"; done
