@@ -66,11 +66,20 @@ DEPENDENCY_ENVIRONMENT = frozenset({'DEPENDENCY_UPDATE_REQUEST', 'P2PKIT_CI_COMM
 APPLE_ENVIRONMENT = frozenset({'APPLE_ISSUE_PARENT', 'P2PKIT_AUDIT_JDK21'})
 
 
+RELEASE_DARWINKIT_ENVIRONMENT = frozenset({
+    'JAVA_HOME_17_X64', 'JAVA_HOME_21_X64',
+    'DARWINKIT_IOS_ALL_ACTIVE', 'DARWINKIT_INIT_GRADLE', 'DARWINKIT_KN_HOME',
+    'DARWINKIT_PATCHED_UTILS_JAR', 'DARWINKIT_SRC_DIR',
+    'XTOOL_WORK', 'XTOOL_KONAN_TARGET', 'XTOOL_KONAN_TARGETS',
+    'XTOOL_IOS_DEVICE_SDK', 'XTOOL_IOS_SIM_SDK', 'XTOOL_MACOS_SDK', 'XTOOL_APPLE_SDKROOT',
+    'CLANG_RESOURCE_DIR', 'LD64_LLD', 'LLVM_HOME', 'KONAN_DATA_DIR',
+    'IOS_MIN', 'KOTLIN_VERSION',
+})
 RELEASE_ENVIRONMENT = frozenset({'HOME', 'SDKROOT', 'P2PKIT_CONSUMER_REPOSITORY_URL', 'P2PKIT_CONSUMER_PROFILE',
-    'P2PKIT_CONSUMER_WORK_DIR', 'P2PKIT_CI_COMMAND_DEADLINE_NS'})
+    'P2PKIT_CONSUMER_WORK_DIR', 'P2PKIT_CI_COMMAND_DEADLINE_NS'}) | RELEASE_DARWINKIT_ENVIRONMENT
 RELEASE_SDK_ENVIRONMENT = frozenset({'PATH', 'JAVA_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'DEVELOPER_DIR',
     'SDKROOT', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'CI', 'P2PKIT_CONSUMER_REPOSITORY_URL',
-    'P2PKIT_CONSUMER_PROFILE', 'P2PKIT_CONSUMER_WORK_DIR'})
+    'P2PKIT_CONSUMER_PROFILE', 'P2PKIT_CONSUMER_WORK_DIR'}) | RELEASE_DARWINKIT_ENVIRONMENT
 
 
 class ContextFailure(RuntimeError):
@@ -230,8 +239,11 @@ def environment_admit(env, component=COMPONENT):
         release_context(env)
         workflow = 'publish-maven-central.yml' if env['GITHUB_JOB'] == 'publish-release' else 'recover-maven-central.yml'
         events = {'push'} if env['GITHUB_JOB'] == 'publish-release' else {'workflow_dispatch'}
-    require(platform.system() == 'Darwin' and platform.machine() == ('arm64' if apple else 'x86_64') and
-            env.get('RUNNER_OS') == 'macOS' and env.get('RUNNER_ARCH') == ('ARM64' if apple else 'X64') and
+    darwin_host = (platform.system() == 'Darwin' and platform.machine() == ('arm64' if apple else 'x86_64') and
+                   env.get('RUNNER_OS') == 'macOS' and env.get('RUNNER_ARCH') == ('ARM64' if apple else 'X64'))
+    linux_release_host = (releasing and platform.system() == 'Linux' and platform.machine() == 'x86_64' and
+                          env.get('RUNNER_OS') == 'Linux' and env.get('RUNNER_ARCH') == 'X64')
+    require((darwin_host or linux_release_host) and
             env.get('GITHUB_ACTIONS') == 'true' and env.get('RUNNER_ENVIRONMENT') == 'github-hosted' and
             env.get('GITHUB_REPOSITORY') == 'p2pKit/P2pKit' and env.get('GITHUB_EVENT_NAME') in events and
             env.get('GITHUB_WORKFLOW_REF', '').startswith('p2pKit/P2pKit/.github/workflows/' + workflow + '@') and
@@ -494,6 +506,43 @@ def run(component=COMPONENT, *, released=None, environment=None):
     if component == APPLE_COMPONENT:
         private.write_json(apple_parent(env) / 'terminal-context.json',
             {'schema': 1, 'component': component, 'source': source, 'directory': str(directory)})
+    if releasing and platform.system() == 'Linux' and env.get('RUNNER_OS') == 'Linux':
+        cancelled = threading.Event()
+        previous = {sig: signal.signal(sig, lambda _s, _f: cancelled.set()) for sig in (signal.SIGINT, signal.SIGTERM)}
+        failed, code = None, 125
+        try:
+            account = pwd.getpwuid(os.getuid())
+            run_env = {**env, 'USER': account.pw_name, 'LOGNAME': account.pw_name,
+                       'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUNBUFFERED': '1'}
+            remaining = release_deadline(env) - time.monotonic() - 450
+            require(remaining > 0, 'RELEASE_DEADLINE')
+            reports = Path(released['directory']) / 'capture'
+            cwd, _ = release_context(env)
+            require(not (Path(released['directory']) / 'consumer').exists(), 'CONSUMER_WORK')
+            remaining = min(7200, remaining)
+            require(not cancelled.is_set(), 'CANCELLED')
+            outcome = evidence.run_command(command(env, 'release-consumers'), cwd=cwd, environment=run_env,
+                private=reports, timeout=remaining, cancelled=cancelled.is_set, create_gradle_home=False)
+            private.write_json(reports / 'result.json', outcome)
+            code = 0 if outcome['code'] == 'PASS' else 1
+            require(outcome['cleanupKnown'] and outcome['capturesClosed'], 'RELEASE_CLEANUP')
+        except BaseException as error:
+            failed = error
+        finally:
+            try:
+                finish_source(component, source, before)
+                release_source_check(released, env)
+                require(time.monotonic() < outer_end - 30, 'WRAPPER_DEADLINE')
+                require(not cancelled.is_set(), 'CANCELLED')
+            except BaseException as error:
+                failed = failed or error
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+        if failed is not None:
+            raise failed
+        outcome = release_outcome(Path(released['directory']))
+        require((0 if outcome['code'] == 'PASS' else 1) == code, 'RESULT_IDENTITY')
+        return outcome
     script = command_bytes(directory)
     command_path = directory / 'native.command'
     private.write_new(command_path, script)

@@ -442,7 +442,16 @@ def read_record(directory, name):
 
 def execution_environment(environment, directory, purpose):
     """No GH/Central/signing credentials, inherited Gradle options or user home."""
-    keys = ("PATH", "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "DEVELOPER_DIR", "SDKROOT")
+    keys = (
+        "PATH", "JAVA_HOME", "JAVA_HOME_17_X64", "JAVA_HOME_21_X64",
+        "ANDROID_HOME", "ANDROID_SDK_ROOT", "DEVELOPER_DIR", "SDKROOT",
+        "DARWINKIT_IOS_ALL_ACTIVE", "DARWINKIT_INIT_GRADLE", "DARWINKIT_KN_HOME",
+        "DARWINKIT_PATCHED_UTILS_JAR", "DARWINKIT_SRC_DIR",
+        "XTOOL_WORK", "XTOOL_KONAN_TARGET", "XTOOL_KONAN_TARGETS",
+        "XTOOL_IOS_DEVICE_SDK", "XTOOL_IOS_SIM_SDK", "XTOOL_MACOS_SDK", "XTOOL_APPLE_SDKROOT",
+        "CLANG_RESOURCE_DIR", "LD64_LLD", "LLVM_HOME", "KONAN_DATA_DIR",
+        "IOS_MIN", "KOTLIN_VERSION",
+    )
     result = {key: environment[key] for key in keys if environment.get(key)}
     P.need(result.get("PATH") and result.get("JAVA_HOME") and result.get("ANDROID_HOME"), "Missing hosted SDK tool paths")
     for name in ("home", "tmp"):

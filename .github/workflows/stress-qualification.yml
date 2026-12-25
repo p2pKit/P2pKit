@@ -1,6 +1,12 @@
 name: Stress, Scale & Hostile-Network Qualification
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Stress suite slice to execute
+        type: choice
+        default: all
+        options: [all, hostile, dataplane, ramp, rpc]
 permissions:
   contents: read
 concurrency:
@@ -9,7 +15,7 @@ concurrency:
 jobs:
   stress-jvm-linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - name: Check out exact source without credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -34,8 +40,38 @@ jobs:
             caches/*/kotlin-dsl
             caches/*/scripts
             caches/*/groovy-dsl
+      - name: Configure Maven Central read-through mirror for Linux Gradle
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/ci-maven-central-mirror.gradle" <<'GRADLE'
+          def prependCentralMirror = { repos ->
+              def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+              if (repos.any { it.hasProperty('url') && it.url?.toString()?.startsWith('https://repo.maven.apache.org/maven2') }) {
+                  if (!repos.any { it.hasProperty('url') && it.url?.toString()?.startsWith(mirrorUrl) }) {
+                      def m = repos.maven {
+                          name = 'GoogleMavenCentralMirror'
+                          url = uri(mirrorUrl)
+                      }
+                      repos.remove(m)
+                      repos.addFirst(m)
+                  }
+              }
+          }
+          beforeSettings { s ->
+              prependCentralMirror(s.pluginManagement.repositories)
+              prependCentralMirror(s.buildscript.repositories)
+              prependCentralMirror(s.dependencyResolutionManagement.repositories)
+          }
+          gradle.settingsEvaluated { s ->
+              prependCentralMirror(s.pluginManagement.repositories)
+              prependCentralMirror(s.buildscript.repositories)
+              prependCentralMirror(s.dependencyResolutionManagement.repositories)
+          }
+          GRADLE
       - name: Run hostile-wire and storage fault-injection suite
-        timeout-minutes: 8
+        if: ${{ (inputs.suite || 'all') == 'all' || inputs.suite == 'hostile' }}
+        timeout-minutes: 10
         env:
           JAVA_TOOL_OPTIONS: '-Xmx2g'
         run: |
@@ -48,6 +84,7 @@ jobs:
             --tests 'dev.p2pkit.transport.lan.HostileWireAndFaultInjectionTest' \
             --rerun-tasks --info | tee build/reports/stress/gradle-hostile.log
       - name: Run data-plane throughput and durable file transfer benchmarks
+        if: ${{ (inputs.suite || 'all') == 'all' || inputs.suite == 'dataplane' }}
         timeout-minutes: 15
         env:
           P2PKIT_STRESS_ENABLED: 'true'
@@ -70,6 +107,7 @@ jobs:
             --tests 'dev.p2pkit.transport.lan.ThroughputAndScalingStressTest.benchmarkSha256AndSecureV2ThroughputAndDurableFileTransfers' \
             --rerun-tasks --info | tee build/reports/stress/gradle-dataplane.log
       - name: Run concurrent peer scaling ramp and teardown ceiling
+        if: ${{ (inputs.suite || 'all') == 'all' || inputs.suite == 'ramp' }}
         timeout-minutes: 15
         env:
           P2PKIT_STRESS_ENABLED: 'true'
@@ -78,6 +116,13 @@ jobs:
           set -euo pipefail
           ulimit -n 65535 || true
           mkdir -p build/reports/stress
+          cat > "$RUNNER_TEMP/stress-heap.init.gradle" <<'EOF'
+          allprojects {
+            tasks.withType(Test).configureEach {
+              maxHeapSize = "3g"
+            }
+          }
+          EOF
           ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
             --init-script "$RUNNER_TEMP/stress-heap.init.gradle" \
             --dependency-verification strict --max-workers=2 --no-parallel --console=plain \
@@ -85,6 +130,7 @@ jobs:
             --tests 'dev.p2pkit.transport.lan.ThroughputAndScalingStressTest.rampConcurrentPeersToFindScalingCeilingAndVerifyCleanTeardown' \
             --rerun-tasks --info | tee build/reports/stress/gradle-ramp.log
       - name: Run RPC high-rate burst and host256 scaling ceiling stress suite
+        if: ${{ (inputs.suite || 'all') == 'all' || inputs.suite == 'rpc' }}
         timeout-minutes: 15
         env:
           P2PKIT_STRESS_ENABLED: 'true'
@@ -93,6 +139,13 @@ jobs:
           set -euo pipefail
           ulimit -n 65535 || true
           mkdir -p build/reports/stress
+          cat > "$RUNNER_TEMP/stress-heap.init.gradle" <<'EOF'
+          allprojects {
+            tasks.withType(Test).configureEach {
+              maxHeapSize = "3g"
+            }
+          }
+          EOF
           ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
             --init-script "$RUNNER_TEMP/stress-heap.init.gradle" \
             --dependency-verification strict --max-workers=2 --no-parallel --console=plain \

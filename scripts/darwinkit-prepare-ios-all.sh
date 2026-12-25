@@ -29,15 +29,46 @@ test -d "$macos_sdk"
 
 mkdir -p "$work/tc" "$work/konan-data" "$work/bin" "$work/patch-build"
 
-# Extend the staged (temporary) copy of DarwinKit's Kotlin 2.4.20 patch so
-# XTOOL_KONAN_TARGET=ios_all unlocks all three iOS targets in one Gradle invocation.
-python3 - "$base/kotlin-${kotlin_version}.patch" <<'PY_PATCH'
+# DarwinKit v1.2.0+ natively supports XTOOL_KONAN_TARGET=all_ios and
+# XTOOL_KONAN_TARGETS=ios_arm64,ios_simulator_arm64,ios_x64 in kotlin-2.4.20.patch.
+# However, DarwinKit v1.2.0's patch enables iOS targets on BOTH LINUX_X64 and
+# MINGW_X64 in HostManager.enabledByHost. Because MACOS_X64 and MACOS_ARM64 also
+# enable Apple targets, KGP's targetsEnabledOnAllHosts (intersection across all
+# enabledByHost values) would then include iOS targets, causing KGP to treat
+# iosMain as non-host-specific and omit all 9 iOS *-metadata.jar publications
+# (issue #614). Keep MINGW_X64 at commonTargets on this Linux host so KGP
+# publishes the canonical macOS-identical Maven Central artifact set.
+konan_target="$(python3 - "$base/kotlin-${kotlin_version}.patch" <<'PY_PATCH'
 from pathlib import Path
 import sys
 
 patch_path = Path(sys.argv[1])
 text = patch_path.read_text(encoding="utf-8")
-if '"ios_all"' not in text:
+if '"all_ios"' in text:
+    mingw_hunk = '''+        MINGW_X64 to commonTargets + ((System.getenv("XTOOL_KONAN_TARGETS")?.takeIf { it.isNotBlank() }
++            ?: System.getenv("XTOOL_KONAN_TARGET"))
++            ?.split(',')
++            ?.flatMap {
++                when (it.trim()) {
++                    "ios_arm64" -> listOf(IOS_ARM64)
++                    "ios_simulator_arm64" -> listOf(IOS_SIMULATOR_ARM64)
++                    "ios_x64" -> listOf(IOS_X64)
++                    "all_ios" -> listOf(IOS_ARM64, IOS_SIMULATOR_ARM64, IOS_X64)
++                    else -> emptyList()
++                }
++            }?.toSet() ?: emptySet()),'''
+    if mingw_hunk in text:
+        text = text.replace(mingw_hunk, "+        MINGW_X64 to commonTargets,", 1)
+        assert "@@ -76,8 +76,30 @@" in text, "Expected HostManager hunk header in DarwinKit v1.2.0+ patch"
+        text = text.replace("@@ -76,8 +76,30 @@", "@@ -76,8 +76,19 @@", 1)
+        patch_path.write_text(text, encoding="utf-8")
+    else:
+        assert "+        MINGW_X64 to commonTargets," in text, \
+            "Expected HostManager MINGW_X64 hunk in DarwinKit v1.2.0+ patch"
+    print("all_ios")
+elif '"ios_all"' in text:
+    print("ios_all")
+else:
     old_hm = '''+        LINUX_X64 to when (System.getenv("XTOOL_KONAN_TARGET")) {
 +            "ios_arm64" -> commonTargets + IOS_ARM64
 +            "ios_simulator_arm64" -> commonTargets + IOS_SIMULATOR_ARM64
@@ -68,7 +99,9 @@ if '"ios_all"' not in text:
     assert old_apple in text, "Expected Apple.kt usesXtool hunk in DarwinKit patch"
     text = text.replace(old_apple, new_apple, 1)
     patch_path.write_text(text, encoding="utf-8")
+    print("ios_all")
 PY_PATCH
+)"
 
 KOTLIN_VERSION="$kotlin_version" XTOOL_WORK="$work/patch-build" \
   bash "$base/scripts/build-fast.sh"
@@ -104,7 +137,8 @@ setup_apple_tc iphonesim "$sim_sdk" iphonesimulator
 export DARWINKIT_SRC_DIR="$darwinkit_src"
 export KOTLIN_VERSION="$kotlin_version"
 export XTOOL_WORK="$work"
-export XTOOL_KONAN_TARGET="ios_all"
+export XTOOL_KONAN_TARGET="$konan_target"
+export XTOOL_KONAN_TARGETS="ios_arm64,ios_simulator_arm64,ios_x64"
 export XTOOL_IOS_DEVICE_SDK="$device_sdk"
 export XTOOL_IOS_SIM_SDK="$sim_sdk"
 export XTOOL_MACOS_SDK="$macos_sdk"
@@ -168,7 +202,8 @@ if [[ -n "${GITHUB_ENV:-}" ]]; then
     echo "KOTLIN_VERSION=$kotlin_version"
     echo "CLANG_RESOURCE_DIR=$work/tc/apple-iphonesim/lib/swift/clang"
     echo "XTOOL_WORK=$work"
-    echo "XTOOL_KONAN_TARGET=ios_all"
+    echo "XTOOL_KONAN_TARGET=$konan_target"
+    echo "XTOOL_KONAN_TARGETS=ios_arm64,ios_simulator_arm64,ios_x64"
     echo "XTOOL_IOS_DEVICE_SDK=$device_sdk"
     echo "XTOOL_IOS_SIM_SDK=$sim_sdk"
     echo "XTOOL_MACOS_SDK=$macos_sdk"

@@ -66,7 +66,12 @@ class RpcApplicationSessionAuthorizationTest {
         handler: suspend (RpcCallContext, String) -> RpcReply<String, String> = { _, value -> RpcReply.Success(value) },
     ): Fixture {
         val budget = PayloadBudget(8L * 1_048_576)
-        val descriptor = registeredScopedProcedure(procedure, { _, request -> authenticate(request) }, authorize, handler)
+        val descriptor = registeredScopedProcedure(
+            procedure,
+            { _, request -> authenticate(request) },
+            authorize,
+            handler,
+        )
         val host = RpcHostEngine(backgroundScope, mapOf(descriptor.key to descriptor), limits, budget,
             RpcClock { testScheduler.currentTime }, { true }, TEST_INCARNATION)
         val link = RpcTestLink()

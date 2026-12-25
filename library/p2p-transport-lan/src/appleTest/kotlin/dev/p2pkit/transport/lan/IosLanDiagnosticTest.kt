@@ -65,7 +65,8 @@ class IosLanDiagnosticTest {
                 repeat(12) {
                     delay(5_000)
                     val peers = kit.peers.value
-                    println("DIAG: t=${(it + 1) * 5}s peers=${peers.size}: ${peers.map { p -> "${p.name}(${p.id.value.take(8)})" }}")
+                    val summary = peers.joinToString(", ") { p -> "${p.name}(${p.id.value.take(8)})" }
+                    println("DIAG: t=${(it + 1) * 5}s peers=${peers.size}: [$summary]")
                 }
             } finally {
                 try {

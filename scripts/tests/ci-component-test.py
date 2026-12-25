@@ -1758,6 +1758,54 @@ class TerminalReleaseTests(unittest.TestCase):
         self.assertIn("choices=tuple(name for name in PROFILES if name != 'release-consumers')", source)
         self.assertIn("timeout=90, cancelled=cancelled.is_set, **({'create_gradle_home': False} if releasing else {}))", source)
 
+    def test_linux_release_consumers_runs_directly_with_darwinkit_env_and_zero_darwin_terminal(self):
+        T = self.T
+        for recovery in (False, True):
+            with self.subTest(recovery=recovery), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+                controller, original, directory, metadata, safe, env, released = self.fixture(Path(tmp).resolve(), recovery)
+                metadata['RUNNER_OS'] = 'Linux'
+                darwinkit_env = {
+                    'DARWINKIT_IOS_ALL_ACTIVE': '1',
+                    'DARWINKIT_INIT_GRADLE': '/tmp/darwinkit-ios-all.gradle',
+                    'DARWINKIT_KN_HOME': '/tmp/darwinkit-kn',
+                    'XTOOL_WORK': '/tmp/darwinkit-ios-all',
+                    'XTOOL_KONAN_TARGET': 'all_ios',
+                    'XTOOL_KONAN_TARGETS': 'ios_arm64,ios_simulator_arm64,ios_x64',
+                }
+                linux_safe = {**safe, **darwinkit_env}
+                linux_env = {**env, 'RUNNER_OS': 'Linux', **darwinkit_env}
+                source = dict(commit=metadata['GITHUB_SHA'], tree='b' * 40)
+                stack.enter_context(patch.object(T, 'ROOT', controller))
+                stack.enter_context(patch.object(T.time, 'monotonic', return_value=100))
+                stack.enter_context(patch.object(T.platform, 'system', return_value='Linux'))
+                stack.enter_context(patch.object(T.platform, 'machine', return_value='x86_64'))
+                stack.enter_context(patch.dict(T.os.environ, {**metadata, 'GH_TOKEN': 'PRIVATE'}, clear=True))
+                stack.enter_context(patch.object(T, 'begin_source', return_value=(source, None)))
+                finish = stack.enter_context(patch.object(T, 'finish_source'))
+                stack.enter_context(patch.object(T, 'validate_config'))
+                wait_ctrl = stack.enter_context(patch.object(T, 'wait_controller'))
+                def execute(argv, **kwargs):
+                    self.assertEqual(argv, ['bash', str(original / 'scripts/check-published-consumers.sh')])
+                    self.assertEqual(kwargs['cwd'], original)
+                    self.assertIs(kwargs['create_gradle_home'], False)
+                    for key, val in darwinkit_env.items():
+                        self.assertEqual(kwargs['environment'][key], val)
+                    self.assertNotIn('GH_TOKEN', kwargs['environment'])
+                    capture = kwargs['private']
+                    capture.mkdir(mode=0o700)
+                    (capture / 'stdout.log').write_bytes(b'ok\n')
+                    (capture / 'stderr.log').write_bytes(b'')
+                    return dict(code='PASS', exitCode=0, timedOut=False, cleanupKnown=True, capturesClosed=True)
+                stack.enter_context(patch.object(T.evidence, 'run_command', side_effect=execute))
+                result = T.run_release_consumers(original, released['source'], linux_safe, directory, 1000)
+                self.assertEqual(result['code'], 'PASS')
+                self.assertEqual((directory / 'command.log').read_bytes(), b'ok\n')
+                wait_ctrl.assert_not_called()
+                finish.assert_called_once()
+                # Non-release components must still reject Linux host admission.
+                with self.assertRaises(T.ContextFailure):
+                    T.environment_admit(linux_env, 'jmdns-diagnostic')
+
 
 
 class RemoteConsumerToolOrderTests(unittest.TestCase):

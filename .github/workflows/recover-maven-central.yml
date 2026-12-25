@@ -79,7 +79,7 @@ jobs:
 
   verify-recovery:
     needs: prepare-recovery
-    # Run on ubuntu-24.04 via ios-linux/darwinkit v1.1.5 (zero macOS runners).
+    # Run on ubuntu-24.04 via ios-linux/darwinkit v1.2.0 (zero macOS runners).
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     # A separate owner-only, main-only environment, with administrator bypass
@@ -119,11 +119,11 @@ jobs:
       - name: Install reviewed original-consumer CLI platform tools
         # Runs from trusted controller; original source/remote commands unchanged.
         run: bash scripts/setup-ci-component.sh consumers
-      - name: Check out pinned DarwinKit v1.1.5 scripts for Linux Apple recovery verification
+      - name: Check out pinned DarwinKit v1.2.0 scripts for Linux Apple recovery verification
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ios-linux/darwinkit
-          ref: cfa7e602f811fa6ac20380a2e46a3b4559918b57
+          ref: 12cacef89cb3ef9c804b5773d6836f0b8bf0e2f8
           path: _darwinkit_src
           persist-credentials: false
       - name: Stage DarwinKit scripts outside workspace
@@ -132,8 +132,8 @@ jobs:
           mv _darwinkit_src "$RUNNER_TEMP/darwinkit-src"
           sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit
           echo "DARWINKIT_SRC_DIR=$RUNNER_TEMP/darwinkit-src" >> "$GITHUB_ENV"
-      - name: Install DarwinKit v1.1.5 toolchain on ubuntu-24.04
-        uses: ios-linux/darwinkit/actions/setup-toolchain@cfa7e602f811fa6ac20380a2e46a3b4559918b57
+      - name: Install DarwinKit v1.2.0 toolchain on ubuntu-24.04
+        uses: ios-linux/darwinkit/actions/setup-toolchain@12cacef89cb3ef9c804b5773d6836f0b8bf0e2f8
         with:
           install_xtool: 'true'
           install_x86sim: 'false'
