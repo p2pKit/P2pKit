@@ -53,7 +53,7 @@ import kotlinx.io.RawSource
 @Suppress("DEPRECATION")
 public suspend fun P2pSession.sendFile(context: Context, uri: Uri): P2pFileTransfer {
     val cr = context.contentResolver
-    val (displayName, queriedSize, mimeType, resolvedSize, source) = openUriSourceOffMain(cr, uri)
+    val (displayName, _, mimeType, resolvedSize, source) = openUriSourceOffMain(cr, uri)
     if (this !is P2pSessionImpl || !usesAuthenticatedFileTransfer) {
         return try {
             sendFile(displayName, resolvedSize, mimeType, source)

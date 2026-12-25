@@ -50,7 +50,7 @@ class DeepAuditSecurityAndProtocolRegressionTest {
             Frame(
                 version = ProtocolConstants.SECURE_VERSION,
                 type = PacketType.HELLO,
-                flags = FrameFlags.LAST_CHUNK,
+                flags = FrameFlags.LAST_CHUNK.toByte(),
                 messageId = MessageId(ByteArray(16) { 1 }),
                 chunkIndex = 0,
                 totalChunks = 1,

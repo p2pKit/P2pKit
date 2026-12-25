@@ -21,7 +21,8 @@ internal data class JvmLanInterfaceSnapshot(
 internal data class JvmLanBindTarget(
     val interfaceName: String,
     val address: InetAddress,
-    val fingerprint: String
+    val fingerprint: String,
+    val localAddresses: List<LanInterfaceAddress> = emptyList(),
 ) {
     override fun toString(): String = "$interfaceName:${address.hostAddress} [$fingerprint]"
 }
@@ -74,10 +75,15 @@ internal fun selectJvmLanBindTarget(
         )
         .firstOrNull()
         ?: return null
+    val selectedLocalAddresses = eligibleInterfaces
+        .firstOrNull { it.name == selected.first }
+        ?.addresses
+        .orEmpty()
     return JvmLanBindTarget(
         interfaceName = selected.first,
         address = selected.second,
-        fingerprint = fingerprint
+        fingerprint = fingerprint,
+        localAddresses = selectedLocalAddresses,
     )
 }
 

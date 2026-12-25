@@ -205,16 +205,16 @@ internal class SessionRpcLink(
                             if (!currentCoroutineContext().isActive) throw cancelled
                         } catch (cancelled: CancellationException) {
                             throw cancelled
-                        } catch (failure: P2pError.AuthorizationRejected) {
+                        } catch (_: P2pError.AuthorizationRejected) {
                             recordFailure(RpcFailureKind.Unauthorized)
                             break
-                        } catch (failure: P2pError.AuthenticationFailed) {
+                        } catch (_: P2pError.AuthenticationFailed) {
                             recordFailure(RpcFailureKind.Authentication)
                             break
-                        } catch (failure: P2pError.AuthenticatedIdentityMismatch) {
+                        } catch (_: P2pError.AuthenticatedIdentityMismatch) {
                             recordFailure(RpcFailureKind.Authentication)
                             break
-                        } catch (failure: P2pError.ProtocolError) {
+                        } catch (_: P2pError.ProtocolError) {
                             recordFailure(RpcFailureKind.Protocol)
                             break
                         } catch (_: Exception) {
