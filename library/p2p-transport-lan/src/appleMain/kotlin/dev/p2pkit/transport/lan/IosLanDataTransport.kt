@@ -202,7 +202,7 @@ internal class IosLanDataTransport(
         }
         IosLanDebug.log(
             "data",
-            "TCP params built: cellular=PROHIBITED, include_peer_to_peer=true " +
+            "TCP params built: cellular=PROHIBITED, include_peer_to_peer=${policy == null} " +
                 "(listener + outbound)"
         )
         return p

@@ -27,7 +27,12 @@ import platform.Security.errSecSuccess
 import platform.Security.kSecRandomDefault
 import platform.posix.EEXIST
 import platform.posix.EINTR
+import platform.posix.EINVAL
 import platform.posix.ENOENT
+import platform.posix.ENOSYS
+import platform.posix.ENOTSUP
+import platform.posix.ENOTTY
+import platform.posix.EOPNOTSUPP
 import platform.posix.O_CREAT
 import platform.posix.O_EXCL
 import platform.posix.O_NOFOLLOW
@@ -239,6 +244,34 @@ private enum class IosDestinationState {
 private const val IOS_SINK_BUFFER_BYTES: Int = 256 * 1024
 private const val IOS_HEX_CHARS: String = "0123456789abcdef"
 private const val DARWIN_F_FULLFSYNC: Int = 51
+private val UNSUPPORTED_FULLFSYNC_ERRNOS: Set<Int> = setOf(
+    ENOTSUP,
+    EOPNOTSUPP,
+    EINVAL,
+    ENOTTY,
+    ENOSYS,
+)
+
+/**
+ * Flush [fd] to stable storage with Darwin `F_FULLFSYNC`, passing an explicit
+ * `0` third vararg for ARM64 ABI safety and falling back to `fsync` only when
+ * `F_FULLFSYNC` is unsupported on the underlying filesystem/simulator.
+ */
+internal fun darwinFullSync(fd: Int): Int {
+    while (true) {
+        if (fcntl(fd, DARWIN_F_FULLFSYNC, 0) == 0) return 0
+        val fullSyncErr = errno
+        if (fullSyncErr == EINTR) continue
+        if (fullSyncErr !in UNSUPPORTED_FULLFSYNC_ERRNOS) return fullSyncErr
+        break
+    }
+    while (true) {
+        if (fsync(fd) == 0) return 0
+        val syncErr = errno
+        if (syncErr == EINTR) continue
+        return syncErr
+    }
+}
 
 private fun requireDirectoryExists(path: String) = memScoped {
     val info = alloc<stat>()
@@ -322,13 +355,8 @@ private fun syncDirectory(directoryPath: String) {
         throw IOException("Failed to open directory $directoryPath for fsync (errno=$code)")
     }
     try {
-        while (true) {
-            if (fcntl(fd, DARWIN_F_FULLFSYNC) == 0) break
-            val fullSyncErr = errno
-            if (fullSyncErr == EINTR) continue
-            if (fsync(fd) == 0) break
-            val syncErr = errno
-            if (syncErr == EINTR) continue
+        val syncErr = darwinFullSync(fd)
+        if (syncErr != 0) {
             throw IOException("Failed to fsync directory $directoryPath (errno=$syncErr)")
         }
     } finally {
@@ -395,13 +423,8 @@ private class PosixFdRawSink(
         var primary: Throwable? = null
         try {
             flushBuffer()
-            while (true) {
-                if (fcntl(current, DARWIN_F_FULLFSYNC) == 0) break
-                val fullSyncErr = errno
-                if (fullSyncErr == EINTR) continue
-                if (fsync(current) == 0) break
-                val syncErr = errno
-                if (syncErr == EINTR) continue
+            val syncErr = darwinFullSync(current)
+            if (syncErr != 0) {
                 throw IOException("Failed to fsync staging file (errno=$syncErr)")
             }
         } catch (failure: Throwable) {

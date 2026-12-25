@@ -19,8 +19,22 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlinx.coroutines.CancellationException
 import kotlinx.cinterop.ExperimentalForeignApi
+import platform.Foundation.NSError
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSTemporaryDirectory
+import platform.posix.EACCES
+import platform.posix.EIO
+import platform.posix.EINVAL
+import platform.posix.ENOENT
+import platform.posix.ENOSPC
+import platform.posix.ENOSYS
+import platform.posix.ENOTSUP
+import platform.posix.ENOTTY
+import platform.posix.EOPNOTSUPP
+import platform.posix.EPERM
+import platform.posix.EROFS
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class IosSecureIdentityStorageTest {
 
@@ -313,6 +327,33 @@ class IosSecureIdentityStorageTest {
             assertNull(store.readResetPending(namespace))
         } finally {
             NSFileManager.defaultManager.removeItemAtPath(root, null)
+        }
+    }
+
+    @Test
+    fun fileProtectionUnsupportedClassifierDistinguishesUnsupportedFromOperationalErrors() {
+        for (code in listOf(ENOTSUP, EOPNOTSUPP, ENOSYS, EINVAL, ENOTTY)) {
+            val direct = NSError(domain = "NSPOSIXErrorDomain", code = code.toLong(), userInfo = null)
+            assertTrue(isFileProtectionUnsupportedError(direct))
+            val wrapped = NSError(
+                domain = "NSCocoaErrorDomain",
+                code = 512L,
+                userInfo = mapOf("NSUnderlyingError" to direct)
+            )
+            assertTrue(isFileProtectionUnsupportedError(wrapped))
+        }
+        val cocoaUnsupported = NSError(domain = "NSCocoaErrorDomain", code = 3328L, userInfo = null)
+        assertTrue(isFileProtectionUnsupportedError(cocoaUnsupported))
+
+        for (code in listOf(EPERM, EACCES, ENOSPC, EROFS, ENOENT, EIO)) {
+            val operational = NSError(domain = "NSPOSIXErrorDomain", code = code.toLong(), userInfo = null)
+            assertFalse(isFileProtectionUnsupportedError(operational))
+            val wrapped = NSError(
+                domain = "NSCocoaErrorDomain",
+                code = 513L,
+                userInfo = mapOf("NSUnderlyingError" to operational)
+            )
+            assertFalse(isFileProtectionUnsupportedError(wrapped))
         }
     }
 

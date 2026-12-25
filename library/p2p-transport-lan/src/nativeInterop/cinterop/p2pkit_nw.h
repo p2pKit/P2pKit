@@ -9,6 +9,7 @@
 #include <net/if.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -351,8 +352,12 @@ static inline bool p2pkit_lan_selected_address_is_live(const char *name, const c
         const void *bytes = NULL;
         struct in6_addr normalized6;
         int family = entry->ifa_addr->sa_family;
-        if (family == AF_INET) bytes = &((struct sockaddr_in *)entry->ifa_addr)->sin_addr;
+        if (family == AF_INET) {
+            if (entry->ifa_addr->sa_len < sizeof(struct sockaddr_in)) continue;
+            bytes = &((struct sockaddr_in *)entry->ifa_addr)->sin_addr;
+        }
         if (family == AF_INET6) {
+            if (entry->ifa_addr->sa_len < sizeof(struct sockaddr_in6)) continue;
             const struct sockaddr_in6 *ipv6 = (const struct sockaddr_in6 *)entry->ifa_addr;
             p2pkit_lan_normalize_ipv6_addr(&ipv6->sin6_addr, ipv6->sin6_scope_id, &normalized6, NULL);
             bytes = &normalized6;
@@ -589,9 +594,11 @@ static inline uint64_t p2pkit_lan_interface_fingerprint(void) {
         size_t length = 0;
         sa_family_t family = entry->ifa_addr->sa_family;
         if (family == AF_INET) {
+            if (entry->ifa_addr->sa_len < sizeof(struct sockaddr_in)) continue;
             bytes = (const uint8_t *)&((const struct sockaddr_in *)entry->ifa_addr)->sin_addr;
             length = sizeof(struct in_addr);
         } else if (family == AF_INET6) {
+            if (entry->ifa_addr->sa_len < sizeof(struct sockaddr_in6)) continue;
             const struct sockaddr_in6 *ipv6 = (const struct sockaddr_in6 *)entry->ifa_addr;
             p2pkit_lan_normalize_ipv6_addr(&ipv6->sin6_addr, ipv6->sin6_scope_id, &normalized6, NULL);
             bytes = (const uint8_t *)&normalized6;

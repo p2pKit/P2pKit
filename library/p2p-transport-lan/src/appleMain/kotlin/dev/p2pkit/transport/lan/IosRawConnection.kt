@@ -405,23 +405,26 @@ internal class IosRawConnection private constructor(
                 )
             }
             if (chunk == null) break
-            if (chunk.isNotEmpty()) {
-                if (policy != null && !policy.allowsAppleConnection(connection)) {
-                    cancelNow("organization receive path rejected")
-                    throw NetworkException("Organization LAN receive path cannot be verified")
+            try {
+                if (chunk.isNotEmpty()) {
+                    if (policy != null && !policy.allowsAppleConnection(connection)) {
+                        cancelNow("organization receive path rejected")
+                        throw NetworkException("Organization LAN receive path cannot be verified")
+                    }
+                    emit(chunk)
                 }
-                emit(chunk)
+            } finally {
+                if (halfClosed) {
+                    IosLanDebug.log(
+                        "conn",
+                        "read: half-close (isComplete on non-empty chunk) — closing"
+                    )
+                    closed = true
+                    _state.value = ConnectionState.Closed
+                    cancelOnce("read half-close")
+                }
             }
-            if (halfClosed) {
-                IosLanDebug.log(
-                    "conn",
-                    "read: half-close (isComplete on non-empty chunk) — closing"
-                )
-                closed = true
-                _state.value = ConnectionState.Closed
-                cancelOnce("read half-close")
-                break
-            }
+            if (halfClosed) break
         }
         IosLanDebug.log("conn", "read: flow collector ending (closed=$closed)")
     }

@@ -674,7 +674,8 @@ internal class IosLanDiscoveryTransport(
         IosLanDebug.log(
             "browse",
             "browser params: cellular=PROHIBITED, " +
-                "include_peer_to_peer=true (AWDL discovery ENABLED)"
+                "include_peer_to_peer=${policy == null} " +
+                "(AWDL discovery ${if (policy == null) "ENABLED" else "DISABLED"})"
         )
 
         try {

@@ -16,6 +16,7 @@ import dev.p2pkit.core.security.IdentityStateMarkerCodec
 import dev.p2pkit.core.security.SHA256_SIZE_BYTES
 import dev.p2pkit.core.security.constantTimeEquals
 import dev.p2pkit.core.security.localIdentityError
+import dev.p2pkit.core.transfer.darwinFullSync
 import kotlinx.coroutines.CancellationException
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCObjectVar
@@ -50,12 +51,16 @@ import platform.CoreFoundation.kCFStringEncodingUTF8
 import platform.CoreFoundation.kCFTypeDictionaryKeyCallBacks
 import platform.CoreFoundation.kCFTypeDictionaryValueCallBacks
 import platform.Foundation.NSApplicationSupportDirectory
+import platform.Foundation.NSCocoaErrorDomain
 import platform.Foundation.NSData
 import platform.Foundation.NSDataWritingAtomic
 import platform.Foundation.NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication
 import platform.Foundation.NSError
+import platform.Foundation.NSFeatureUnsupportedError
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSLock
+import platform.Foundation.NSPOSIXErrorDomain
+import platform.Foundation.NSUnderlyingErrorKey
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLIsExcludedFromBackupKey
 import platform.Foundation.NSUserDomainMask
@@ -84,10 +89,14 @@ import platform.Security.kSecMatchLimit
 import platform.Security.kSecMatchLimitOne
 import platform.Security.kSecReturnData
 import platform.Security.kSecValueData
+import platform.posix.EINVAL
+import platform.posix.ENOSYS
+import platform.posix.ENOTSUP
+import platform.posix.ENOTTY
+import platform.posix.EOPNOTSUPP
 import platform.posix.O_RDONLY
 import platform.posix.close
 import platform.posix.errno
-import platform.posix.fsync
 import platform.posix.memcpy
 import platform.posix.open
 
@@ -748,10 +757,23 @@ internal class FoundationIdentityMarkerStore(
             error.value = null
             // Align marker file protection with Keychain's AfterFirstUnlockThisDeviceOnly
             // so apps using default NSFileProtectionComplete do not fail identity load while locked.
-            val options = NSDataWritingAtomic or
+            val protectedOptions = NSDataWritingAtomic or
                 NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication
-            if (!data.writeToFile(path, options, error.ptr)) {
-                throw fileFailure("write", "Failed to atomically write iOS identity marker", error.value)
+            if (!data.writeToFile(path, protectedOptions, error.ptr)) {
+                val primaryError = error.value
+                if (primaryError != null && isFileProtectionUnsupportedError(primaryError)) {
+                    val fallbackError = alloc<ObjCObjectVar<NSError?>>()
+                    fallbackError.value = null
+                    if (!data.writeToFile(path, NSDataWritingAtomic, fallbackError.ptr)) {
+                        throw fileFailure(
+                            "write",
+                            "Failed to atomically write iOS identity marker",
+                            fallbackError.value ?: primaryError
+                        )
+                    }
+                } else {
+                    throw fileFailure("write", "Failed to atomically write iOS identity marker", primaryError)
+                }
             }
         }
         val url = NSURL.fileURLWithPath(path)
@@ -867,13 +889,8 @@ internal class FoundationIdentityMarkerStore(
         }
         var primaryFailure: Throwable? = null
         try {
-            while (true) {
-                if (platform.posix.fcntl(descriptor, 51) == 0) break // F_FULLFSYNC
-                val fullSyncErr = errno
-                if (fullSyncErr == platform.posix.EINTR) continue
-                if (fsync(descriptor) == 0) break
-                val syncErr = errno
-                if (syncErr == platform.posix.EINTR) continue
+            val syncErr = darwinFullSync(descriptor)
+            if (syncErr != 0) {
                 throw posixFailure(operation, "Failed to durably synchronize iOS identity state", syncErr)
             }
         } catch (error: Throwable) {
@@ -984,3 +1001,28 @@ private fun NSData.toByteArrayCopy(): ByteArray {
         }
     }
 }
+
+internal fun isFileProtectionUnsupportedError(error: NSError): Boolean {
+    var current: NSError? = error
+    repeat(8) {
+        val candidate = current ?: return false
+        when (candidate.domain) {
+            NSPOSIXErrorDomain -> if (candidate.code in UNSUPPORTED_FILE_PROTECTION_POSIX_CODES) {
+                return true
+            }
+            NSCocoaErrorDomain -> if (candidate.code == NSFeatureUnsupportedError.toLong()) {
+                return true
+            }
+        }
+        current = candidate.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+    return false
+}
+
+private val UNSUPPORTED_FILE_PROTECTION_POSIX_CODES: Set<Long> = setOf(
+    ENOTSUP.toLong(),
+    EOPNOTSUPP.toLong(),
+    ENOSYS.toLong(),
+    EINVAL.toLong(),
+    ENOTTY.toLong(),
+)
