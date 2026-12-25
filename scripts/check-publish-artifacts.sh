@@ -746,7 +746,7 @@ check_rc2_legacy_jvm_symbols
 check_embedded_jmdns
 
 # iOS targets publish on macOS or on Linux with the DarwinKit multi-target overlay.
-if [[ "$(uname -s)" == "Darwin" || "${XTOOL_KONAN_TARGET:-}" == "ios_all" ]]; then
+if [[ "$(uname -s)" == "Darwin" || "${XTOOL_KONAN_TARGET:-}" == "ios_all" || "${XTOOL_KONAN_TARGET:-}" == "all_ios" ]]; then
     for target in iosarm64 iossimulatorarm64 iosx64; do
         check "p2p-core-$target"          .klib
         check "p2p-transport-lan-$target" .klib
