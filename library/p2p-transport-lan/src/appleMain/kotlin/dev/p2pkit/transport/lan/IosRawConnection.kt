@@ -299,11 +299,9 @@ internal class IosRawConnection private constructor(
             // deadline; an outer caller timeout/cancellation propagates.
             val completed = withTimeoutOrNull(WRITE_TIMEOUT_MILLIS) {
                 suspendCancellableCoroutine<Unit> { cont ->
-                    cont.invokeOnCancellation {
-                        // Cancelling only the Kotlin continuation does not cancel
-                        // Network.framework's outstanding send operation.
-                        cancelNow("write cancelled")
-                    }
+                    // Do NOT cancel nw_connection_t on caller cancellation: dispatch_data_create
+                    // already copied the frame atomically, and per-transfer cancellation must
+                    // leave the live session/NWConnection Connected (stalls hit failWriteTimeout).
                     bytes.usePinned { pinned ->
                         p2pkit_nw_connection_send_default(
                             connection = connection,
