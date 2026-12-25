@@ -447,6 +447,10 @@ internal fun DesktopSampleScreen(
     navigationEnabled: Boolean = true,
     onOpenDiagnostics: () -> Unit,
 ) {
+    val isStarting by state.isStarting.collectAsState()
+    val isStopping by state.isStopping.collectAsState()
+    val cleanupPending by state.cleanupPending.collectAsState()
+    val canOpenRpc = !isRunning && !isStarting && !isStopping && !cleanupPending && state.canOpenRpc
     Column(modifier = Modifier.fillMaxSize()) {
         Surface(
             color = MaterialTheme.colorScheme.errorContainer,
@@ -467,12 +471,11 @@ internal fun DesktopSampleScreen(
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Button(onClick = onOpenDiagnostics, enabled = navigationEnabled) { Text("Diagnostics") }
-                    Button(onClick = onOpenRpc,
-                        enabled = navigationEnabled && !isRunning && state.canOpenRpc) { Text("RPC") }
+                    Button(onClick = onOpenRpc, enabled = navigationEnabled && canOpenRpc) { Text("RPC") }
                 }
             }
         }
-        if (isRunning || !state.canOpenRpc) {
+        if (isRunning || !canOpenRpc) {
             Text("Stop the room session before opening RPC.", modifier = Modifier.padding(horizontal = 12.dp))
         }
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
