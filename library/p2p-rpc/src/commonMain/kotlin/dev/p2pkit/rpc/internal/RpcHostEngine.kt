@@ -165,9 +165,9 @@ internal class RpcHostEngine(
             throw RpcFailure(RpcFailureKind.Closed, RpcFailurePhase.Admission)
         }
         if (old != null && old !== link) {
-            // Detach is already committed under lock; close the superseded transport
-            // asynchronously so one stalled socket cannot stall admission for other peers.
-            scope.launch {
+            // Detach is already committed under lock; start closing the superseded
+            // transport immediately without blocking admission if a native close suspends.
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 try { old.close() } catch (_: Exception) { /* Core retains incomplete cleanup. */ }
             }
         }

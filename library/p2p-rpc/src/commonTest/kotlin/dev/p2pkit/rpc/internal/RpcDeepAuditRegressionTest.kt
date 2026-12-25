@@ -74,13 +74,32 @@ class RpcDeepAuditRegressionTest {
 
         // Creating an authenticated QR invitation must preempt the oldest nearby request instead of failing Overloaded.
         val invitation = pairing.createInvitation()
-        assertEquals(4, pairing.pending.value.size)
+        assertEquals(3, pairing.pending.value.size)
         assertTrue(links.first().sent.any { it.kind == WireKind.PairDenied })
+
+        // Presenting the invitation proof binds it to an enrollment link and surfaces it in pending approvals.
+        val qrLink = RpcTestLink(5, PeerAdmission.EnrollmentOnly)
+        val proofBudget = PayloadBudget(4096)
+        val proof = invitation.proof()
+        val proofBody = try {
+            OwnedBytes.copy(proof, proofBudget, wipeOnRelease = true)
+        } finally {
+            proof.fill(0)
+        }
+        val pairRequest = WireMessage(WireKind.PairRequest, TEST_SECOND, TEST_INCARNATION, body = proofBody)
+        try {
+            pairing.onRequest(qrLink, pairRequest)
+        } finally {
+            pairRequest.release()
+        }
+        assertEquals(4, pairing.pending.value.size)
         assertTrue(pairing.pending.value.any { it.id == invitation.id })
 
         pairing.close()
         invitation.clear()
+        qrLink.clearSent()
         links.forEach { it.clearSent() }
+        assertEquals(0L, proofBudget.retainedBytes.value)
     }
 
     @Test

@@ -37,7 +37,7 @@
     },
     {
       "path": "patches/597-rebind-async-resolve.patch",
-      "sha256": "a624190cf002ee62a39b05836d8b3ce41de00078edfcc77ecc68999f6011f2c3"
+      "sha256": "78b6ec2389c27c1b3440b62ed35fafb3b9f0c592c9924cdcbcbe8a64d5d89f0e"
     }
   ],
   "lifecyclePatch": {
@@ -221,7 +221,7 @@
     {
       "path": "src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/JmDNSImpl.java",
       "relocatedSha256": "fb5661166fe339b8bbb24de31de23f031b128eefbe87db88c0174bd0576b2623",
-      "sha256": "e4517aefab299adc588e4adc7628f729c7061c49ac5180b7384cd3bd26206270",
+      "sha256": "356a0bba6e53a17abeaf726b1100f4e02cb108e68dc5591a7ed50291f6f90a61",
       "upstreamPath": "src/main/java/javax/jmdns/impl/JmDNSImpl.java",
       "upstreamSha256": "601647732f7a68deb74450d2694b470ab87c7b42871a204b203f86409858ec1e"
     },

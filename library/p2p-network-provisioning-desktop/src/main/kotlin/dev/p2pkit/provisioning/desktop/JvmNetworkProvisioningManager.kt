@@ -407,8 +407,9 @@ private val EXCLUDED_DESKTOP_INTERFACE_PREFIXES: List<String> = listOf(
 )
 
 private val EXCLUDED_DESKTOP_DISPLAY_MARKERS: List<String> = listOf(
-    "vethernet", "hyper-v", "wsl", "docker", "vmware", "virtualbox",
-    "tailscale", "wireguard", "tap-windows", "loopback"
+    "vethernet", "hyper-v virtual ethernet", "hyper-v virtual switch",
+    "wsl", "docker", "vmware virtual ethernet", "virtualbox host-only",
+    "tailscale", "wireguard", "tap-windows", "wintun", "loopback"
 )
 
 internal fun toNetworkAddressCandidate(addr: InetAddress): NetworkAddressCandidate? {

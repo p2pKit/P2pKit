@@ -1707,9 +1707,13 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
                     String key = ((ServiceInfoImpl) listener).getKey();
                     for (Iterator<DNSListener> it = _listeners.iterator(); it.hasNext();) {
                         DNSListener existing = it.next();
-                        if (existing instanceof ServiceInfoImpl
-                                && key.equals(((ServiceInfoImpl) existing).getKey())) {
-                            it.remove();
+                        if (existing instanceof ServiceInfoImpl && existing != listener) {
+                            ServiceInfoImpl existingInfo = (ServiceInfoImpl) existing;
+                            // Only evict already-resolved listeners so an in-flight waitForInfoData
+                            // resolver on another thread is never orphaned before TXT/SRV/A arrive.
+                            if (existingInfo.hasData() && key.equals(existingInfo.getKey())) {
+                                it.remove();
+                            }
                         }
                     }
                 }
