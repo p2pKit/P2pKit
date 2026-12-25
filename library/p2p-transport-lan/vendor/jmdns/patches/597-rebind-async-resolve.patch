@@ -111,16 +111,20 @@
 +
 +    ServiceInfoImpl resolveServiceInfo(String type, String name, String subtype, boolean persistent,
 +            boolean forceQuery) {
-@@ -1097 +1120 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
+@@ -1097 +1120,5 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
 -        this.startServiceInfoResolver(info);
-+        this.startServiceInfoResolver(info, forceQuery);
-@@ -1237,0 +1261,5 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
++        if (forceQuery) {
++            this.startServiceInfoResolver(info, true);
++        } else {
++            this.startServiceInfoResolver(info);
++        }
+@@ -1237,0 +1265,5 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
 +    @Override
 +    public void requestServiceInfoAsync(String type, String name, boolean persistent, boolean forceQuery) {
 +        this.resolveServiceInfo(type, name, "", persistent, forceQuery);
 +    }
 +
-@@ -1628,13 +1656,15 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
+@@ -1628,13 +1660,15 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
 -            for (DNSEntry dnsEntry : this.getCache().getDNSEntryList(info.getKey())) {
 -                if (DNSRecordType.TYPE_SRV.equals(dnsEntry.getRecordType()) && !dnsEntry.isExpired(now)) {
 -                    final DNSRecord.Service s = (DNSRecord.Service) dnsEntry;
@@ -149,7 +153,7 @@
 +                            collision = true;
 +                            break;
 +                        }
-@@ -1671 +1701,13 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
+@@ -1671 +1705,13 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
 -            _listeners.add(listener);
 +            synchronized (_listeners) {
 +                if (listener instanceof ServiceInfoImpl) {
@@ -164,10 +168,14 @@
 +                }
 +                _listeners.add(listener);
 +            }
-@@ -2343,0 +2386,5 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
+@@ -2343,0 +2390,9 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
 +    @Override
 +    public void startServiceInfoResolver(ServiceInfoImpl info, boolean forceQuery) {
-+        _taskStarter.startServiceInfoResolver(info, forceQuery);
++        if (!forceQuery) {
++            startServiceInfoResolver(info);
++            return;
++        }
++        _taskStarter.startServiceInfoResolver(info, true);
 +    }
 +
 --- a/src/main/java/dev/p2pkit/transport/lan/internal/jmdns/impl/ServiceInfoImpl.java

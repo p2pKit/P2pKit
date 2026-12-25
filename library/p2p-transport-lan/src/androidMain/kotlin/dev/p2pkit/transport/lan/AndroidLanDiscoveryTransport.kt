@@ -1243,9 +1243,17 @@ internal fun scopeAndroidWireLinkLocalCandidates(
     boundInterface: NetworkInterface?
 ): List<InetAddress> {
     if (boundInterface == null) return candidates
+    val scopeIndex = boundInterface.index
     return candidates.map { candidate ->
         if (candidate is Inet6Address && candidate.isLinkLocalAddress && candidate.scopeId == 0) {
             runCatching { Inet6Address.getByAddress(null, candidate.address, boundInterface) }
+                .recoverCatching {
+                    if (scopeIndex > 0) {
+                        Inet6Address.getByAddress(null, candidate.address, scopeIndex)
+                    } else {
+                        candidate
+                    }
+                }
                 .getOrDefault(candidate)
         } else {
             candidate

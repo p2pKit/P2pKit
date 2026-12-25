@@ -108,6 +108,31 @@ class LanDeepAuditRegressionTest {
         val chosen = assertNotNull(selectJvmLanBindTarget(listOf(docker, wsl, tailscale, realLan)))
         assertEquals("en0", chosen.interfaceName)
         assertEquals("192.168.10.20", chosen.address.hostAddress)
+
+        // Hyper-V guest primary NIC must remain eligible while host-side virtual switches are excluded.
+        val hostVSwitch = JvmLanInterfaceSnapshot(
+            name = "eth10",
+            displayName = "Hyper-V Virtual Ethernet Adapter",
+            isUp = true,
+            isLoopback = false,
+            isPointToPoint = false,
+            isVirtual = false,
+            supportsMulticast = true,
+            addresses = listOf(LanInterfaceAddress(InetAddress.getByName("172.30.0.1"), 20)),
+        )
+        val guestHyperVNic = JvmLanInterfaceSnapshot(
+            name = "eth0",
+            displayName = "Microsoft Hyper-V Network Adapter",
+            isUp = true,
+            isLoopback = false,
+            isPointToPoint = false,
+            isVirtual = false,
+            supportsMulticast = true,
+            addresses = listOf(LanInterfaceAddress(InetAddress.getByName("10.1.0.4"), 16)),
+        )
+        val chosenVm = assertNotNull(selectJvmLanBindTarget(listOf(hostVSwitch, guestHyperVNic)))
+        assertEquals("eth0", chosenVm.interfaceName)
+        assertEquals("10.1.0.4", chosenVm.address.hostAddress)
     }
 
     @Test

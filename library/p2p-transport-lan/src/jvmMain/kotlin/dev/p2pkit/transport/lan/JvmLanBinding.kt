@@ -193,10 +193,11 @@ private val JVM_LAN_NOISE_PREFIXES: List<String> = listOf(
 
 private val JVM_LAN_NOISE_DISPLAY_MARKERS: List<String> = listOf(
     "vethernet",
-    "hyper-v",
+    "hyper-v virtual ethernet",
+    "hyper-v virtual switch",
     "wsl",
-    "virtualbox",
-    "vmware",
+    "virtualbox host-only",
+    "vmware virtual ethernet",
     "tap-windows",
     "wintun",
     "wireguard",

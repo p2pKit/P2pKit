@@ -274,11 +274,18 @@ private fun createAndOpenStagingChannel(directory: File, targetName: String): Pa
     val parent = directory.toPath()
     val prefix = tempPrefix(targetName)
     val supportsPosix = Files.getFileStore(parent).supportsFileAttributeView(PosixFileAttributeView::class.java)
-    val options = setOf<OpenOption>(
-        StandardOpenOption.CREATE_NEW,
-        StandardOpenOption.WRITE,
-        LinkOption.NOFOLLOW_LINKS,
-    )
+    val options: Set<OpenOption> = if (supportsPosix) {
+        setOf(
+            StandardOpenOption.CREATE_NEW,
+            StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS,
+        )
+    } else {
+        setOf(
+            StandardOpenOption.CREATE_NEW,
+            StandardOpenOption.WRITE,
+        )
+    }
     val attrs: Array<FileAttribute<*>> = if (supportsPosix) {
         arrayOf(PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
     } else {

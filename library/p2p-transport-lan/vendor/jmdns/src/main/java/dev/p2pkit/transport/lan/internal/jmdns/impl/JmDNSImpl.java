@@ -1117,7 +1117,11 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
             ensureServiceCollector(type);
         }
         final ServiceInfoImpl info = this.getServiceInfoFromCache(type, name, subtype, persistent);
-        this.startServiceInfoResolver(info, forceQuery);
+        if (forceQuery) {
+            this.startServiceInfoResolver(info, true);
+        } else {
+            this.startServiceInfoResolver(info);
+        }
         return info;
     }
 
@@ -2385,7 +2389,11 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
 
     @Override
     public void startServiceInfoResolver(ServiceInfoImpl info, boolean forceQuery) {
-        _taskStarter.startServiceInfoResolver(info, forceQuery);
+        if (!forceQuery) {
+            startServiceInfoResolver(info);
+            return;
+        }
+        _taskStarter.startServiceInfoResolver(info, true);
     }
 
     /*

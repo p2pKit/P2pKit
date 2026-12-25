@@ -345,11 +345,6 @@ internal class SessionManager(
                 is ConnectDecision.JoinPending -> {
                     val joined = try {
                         decision.deferred.await()
-                    } catch (cause: CancellationException) {
-                        // Propagate our own cancellation; if only the connecting
-                        // leader was cancelled, re-enter the loop to retry cleanly.
-                        currentCoroutineContext().ensureActive()
-                        continue
                     } catch (cause: Throwable) {
                         // A concurrent unpinned/wrong-pinned attempt does not
                         // get to erase this caller's explicit authorization.
