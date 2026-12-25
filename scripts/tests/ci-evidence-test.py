@@ -1182,6 +1182,8 @@ class EvidenceTests(unittest.TestCase):
             "host_not_announced private-payload-123\n"
             "PUBLICATION_EMBEDDED_CHECK_LINES 321,99,15\n"
             "PUBLICATION_EMBEDDED_CHECK_LINES private-secret\n"
+            "PUBLICATION_SHAPE_CHECK_LINES 13001,275\n"
+            "PUBLICATION_SHAPE_CHECK_LINES private-secret\n"
             "Dependency verification failed credential-never-public\n" +
             "a" * 5000 + "private-long-line\n")
         (command / "stderr.log").write_text("private URL or environment must not appear\n")
@@ -1194,6 +1196,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(result["categories"], ["DEPENDENCY_INTEGRITY", "LAN_HOST_NOT_ANNOUNCED"])
         self.assertEqual(result["failedGradleTasks"], [":p2p-core:jvmTest"])
         self.assertEqual(result["embeddedPublicationCheckLines"], [321,99,15])
+        self.assertEqual(result["publicationShapeCheckLines"], [13001,275])
         self.assertEqual(result["simulatorPhases"], [{"label": "simulator-first-launch", "exitCode": 1,
             "timedOut": False, "outputLimitExceeded": False, "ownedGroupDrained": True}])
         self.assertNotIn("private", json.dumps(result))

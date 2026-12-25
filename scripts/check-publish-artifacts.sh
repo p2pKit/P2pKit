@@ -69,7 +69,7 @@ else
     echo "==> Publishing $GROUP:*:$VERSION to throwaway repo: $REPO_DIR"
     darwinkit_verify_args=()
     if [[ "${DARWINKIT_IOS_ALL_ACTIVE:-0}" == "1" ]]; then
-        darwinkit_verify_args+=("--dependency-verification=lenient")
+        darwinkit_verify_args+=("--no-daemon" "--dependency-verification=lenient")
     fi
     (cd "$ROOT" && ./gradlew --console=plain "${darwinkit_verify_args[@]}" publishToMavenLocal -Dmaven.repo.local="$REPO_DIR")
 fi
@@ -77,6 +77,14 @@ fi
 BASE="$REPO_DIR/$GROUP_PATH"
 fail=0
 checked=0
+shape_fail_lines=()
+
+record_shape_fail_line() {
+    local line="$1"
+    if [[ "${#shape_fail_lines[@]}" -lt 16 ]]; then
+        shape_fail_lines+=("$line")
+    fi
+}
 
 # check <artifactId> <main-artifact-suffix>
 check() {
@@ -111,6 +119,7 @@ check() {
     checked=$((checked + 1))
     if [[ -n "$missing" ]]; then
         fail=1
+        record_shape_fail_line "$((checked * 1000 + 1))"
         echo "FAIL $artifact — missing under $dir:"
         local m
         for m in $missing; do echo "       $m"; done
@@ -224,6 +233,7 @@ check() {
 
     if [[ -n "$invalid" ]]; then
         fail=1
+        record_shape_fail_line "$((checked * 1000 + 2))"
         echo "FAIL $artifact — invalid:$invalid"
     else
         echo "OK   $artifact  (readable main/sources, Dokka index, POM, module metadata)"
@@ -235,6 +245,7 @@ check_kotlin_module() {
     local container="$BASE/$artifact/$VERSION/$artifact-$VERSION.$packaging"
     if [[ ! -f "$container" ]]; then
         fail=1
+        record_shape_fail_line "$LINENO"
         echo "FAIL $artifact — cannot inspect missing $packaging"
         return
     fi
@@ -244,6 +255,7 @@ check_kotlin_module() {
         module_container="$INSPECTION_DIR/$artifact-classes.jar"
         if ! unzip -p "$container" classes.jar >"$module_container"; then
             fail=1
+            record_shape_fail_line "$LINENO"
             echo "FAIL $artifact — classes.jar is missing or unreadable"
             return
         fi
@@ -254,6 +266,7 @@ check_kotlin_module() {
     expected="META-INF/$expected_module.kotlin_module"
     if [[ "$actual" != "$expected" ]]; then
         fail=1
+        record_shape_fail_line "$LINENO"
         echo "FAIL $artifact — Kotlin module identity was '${actual:-missing}', expected '$expected'"
     else
         echo "OK   $artifact  (Kotlin module identity $expected_module)"
@@ -265,6 +278,7 @@ check_klib_identity() {
     local klib="$BASE/$artifact/$VERSION/$artifact-$VERSION.klib"
     if [[ ! -f "$klib" ]]; then
         fail=1
+        record_shape_fail_line "$LINENO"
         echo "FAIL $artifact — cannot inspect missing klib"
         return
     fi
@@ -272,6 +286,7 @@ check_klib_identity() {
     local manifest compiler_version short_name unique_name native_targets
     if ! manifest="$(unzip -p "$klib" default/manifest)"; then
         fail=1
+        record_shape_fail_line "$LINENO"
         echo "FAIL $artifact — default/manifest is missing or unreadable"
         return
     fi
@@ -288,6 +303,7 @@ check_klib_identity() {
     [[ "$native_targets" == "$expected_native_target" ]] || invalid="$invalid native-target"
     if [[ -n "$invalid" ]]; then
         fail=1
+        record_shape_fail_line "$LINENO"
         echo "FAIL $artifact — invalid KLIB identity:$invalid"
     else
         echo "OK   $artifact  (Kotlin $KOTLIN_VERSION KLIB identity, $expected_native_target)"
@@ -299,6 +315,7 @@ check_rc2_legacy_jvm_symbols() {
     local desktop_jar="$BASE/p2p-network-provisioning-desktop/$VERSION/p2p-network-provisioning-desktop-$VERSION.jar"
     if [[ ! -f "$core_jar" || ! -f "$desktop_jar" ]]; then
         fail=1
+        record_shape_fail_line "$LINENO"
         echo "FAIL JVM artifacts — cannot inspect RC2 compatibility symbols"
         return
     fi
@@ -328,6 +345,7 @@ check_rc2_legacy_jvm_symbols() {
 
     if [[ -n "$invalid" ]]; then
         fail=1
+        record_shape_fail_line "$LINENO"
         echo "FAIL JVM artifacts — missing RC2 compatibility symbols:$invalid"
     else
         echo "OK   JVM artifacts  (RC2 compiler-generated symbols preserved)"
@@ -766,6 +784,9 @@ fi
 
 echo
 if [[ $fail -ne 0 ]]; then
+    if [[ "${#shape_fail_lines[@]}" -gt 0 ]]; then
+        (IFS=,; echo "PUBLICATION_SHAPE_CHECK_LINES ${shape_fail_lines[*]}" >&2)
+    fi
     echo "RESULT: FAIL — publishing artifact set incomplete (see FAIL rows above)"
     exit 1
 fi

@@ -1280,7 +1280,7 @@ def failure_diagnostics(root, command_directory, source_commit="HEAD", *, includ
     These observations help diagnose a failed command, never qualify it. Scan
     the already bounded closed captures; never copy arbitrary error messages.
     """
-    categories, tasks, publication_lines, platform_lines = set(), set(), [], []
+    categories, tasks, publication_lines, shape_lines, platform_lines = set(), set(), [], [], []
     rpc_package_lines = []
     rpc_path_observations = []
     dependency_exits, duplicate_dependency_steps = {}, set()
@@ -1387,6 +1387,9 @@ def failure_diagnostics(root, command_directory, source_commit="HEAD", *, includ
                 location = re.fullmatch(rb"PUBLICATION_EMBEDDED_CHECK_LINES ([0-9]{1,5}(?:,[0-9]{1,5}){0,15})\s*", line)
                 if location:
                     publication_lines = [int(value) for value in location[1].split(b",")]
+                location = re.fullmatch(rb"PUBLICATION_SHAPE_CHECK_LINES ([0-9]{1,5}(?:,[0-9]{1,5}){0,15})\s*", line)
+                if location:
+                    shape_lines = [int(value) for value in location[1].split(b",")]
                 location = re.fullmatch(rb"PLATFORM_CHECK_LINES ([0-9]{1,5}(?:,[0-9]{1,5}){0,15})\s*", line)
                 if location:
                     platform_lines = [int(value) for value in location[1].split(b",")]
@@ -1482,6 +1485,8 @@ def failure_diagnostics(root, command_directory, source_commit="HEAD", *, includ
                                                          if key not in duplicate_consumers]
     if len(signature_counts) == 1:
         inventory_fields["centralSignatureCounts"] = signature_counts[0]
+    if shape_lines:
+        inventory_fields["publicationShapeCheckLines"] = shape_lines
     observed_exits = {key: value for key, value in dependency_exits.items()
                       if key not in duplicate_dependency_steps}
     dependency_fields = {"dependencyUpdateExits": observed_exits} if observed_exits else {}

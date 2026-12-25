@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Same-job ui-test-actions v5.8.2 LiveUI qualification observer for P2pKit samples.
+"""Same-job ui-test-actions v5.8.3 LiveUI qualification observer for P2pKit samples.
 
 Drives real end-to-end UI flows across:
   - desktop-linux   (Compose Desktop on ubuntu-24.04 via AT-SPI2 / Xvfb)
