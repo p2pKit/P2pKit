@@ -31,7 +31,13 @@ mkdir -p "$work/tc" "$work/konan-data" "$work/bin" "$work/patch-build"
 
 # DarwinKit v1.2.0+ natively supports XTOOL_KONAN_TARGET=all_ios and
 # XTOOL_KONAN_TARGETS=ios_arm64,ios_simulator_arm64,ios_x64 in kotlin-2.4.20.patch.
-# Only extend legacy v1.1.x patches that lack native all_ios/ios_all support.
+# However, DarwinKit v1.2.0's patch enables iOS targets on BOTH LINUX_X64 and
+# MINGW_X64 in HostManager.enabledByHost. Because MACOS_X64 and MACOS_ARM64 also
+# enable Apple targets, KGP's targetsEnabledOnAllHosts (intersection across all
+# enabledByHost values) would then include iOS targets, causing KGP to treat
+# iosMain as non-host-specific and omit all 9 iOS *-metadata.jar publications
+# (issue #614). Keep MINGW_X64 at commonTargets on this Linux host so KGP
+# publishes the canonical macOS-identical Maven Central artifact set.
 konan_target="$(python3 - "$base/kotlin-${kotlin_version}.patch" <<'PY_PATCH'
 from pathlib import Path
 import sys
@@ -39,6 +45,26 @@ import sys
 patch_path = Path(sys.argv[1])
 text = patch_path.read_text(encoding="utf-8")
 if '"all_ios"' in text:
+    mingw_hunk = '''+        MINGW_X64 to commonTargets + ((System.getenv("XTOOL_KONAN_TARGETS")?.takeIf { it.isNotBlank() }
++            ?: System.getenv("XTOOL_KONAN_TARGET"))
++            ?.split(',')
++            ?.flatMap {
++                when (it.trim()) {
++                    "ios_arm64" -> listOf(IOS_ARM64)
++                    "ios_simulator_arm64" -> listOf(IOS_SIMULATOR_ARM64)
++                    "ios_x64" -> listOf(IOS_X64)
++                    "all_ios" -> listOf(IOS_ARM64, IOS_SIMULATOR_ARM64, IOS_X64)
++                    else -> emptyList()
++                }
++            }?.toSet() ?: emptySet()),'''
+    if mingw_hunk in text:
+        text = text.replace(mingw_hunk, "+        MINGW_X64 to commonTargets,", 1)
+        assert "@@ -76,8 +76,30 @@" in text, "Expected HostManager hunk header in DarwinKit v1.2.0+ patch"
+        text = text.replace("@@ -76,8 +76,30 @@", "@@ -76,8 +76,19 @@", 1)
+        patch_path.write_text(text, encoding="utf-8")
+    else:
+        assert "+        MINGW_X64 to commonTargets," in text, \
+            "Expected HostManager MINGW_X64 hunk in DarwinKit v1.2.0+ patch"
     print("all_ios")
 elif '"ios_all"' in text:
     print("ios_all")
