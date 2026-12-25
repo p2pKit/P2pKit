@@ -41,7 +41,7 @@ internal class JvmSecureIdentityStoreAdapter(
             if (e is CancellationException) throw e
             throw localIdentityError(
                 kind = LocalIdentityFailureKind.KEY_GENERATION_FAILED,
-                recovery = LocalIdentityRecovery.RETRY_LATER,
+                recovery = LocalIdentityRecovery.RETRY,
                 reason = "Failed to generate JVM secure identity key pair",
                 cause = e
             )
