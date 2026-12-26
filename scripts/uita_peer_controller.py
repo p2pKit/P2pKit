@@ -108,6 +108,7 @@ class LivePeerSession:
         self.received_texts: List[str] = []
         self.event_cv = threading.Condition()
         self.transfer_events: Dict[bytes, List[tuple[int, bytes]]] = {}
+        self._closing = False
         self.closed = False
         self.reassembly: Dict[bytes, Dict[int, bytes]] = {}
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
@@ -167,6 +168,10 @@ class LivePeerSession:
             self.conn.sock.settimeout(None)
             while not self.closed:
                 _, pt, fl, mid, c_idx, c_tot, pl = self.conn.recv_frame()
+                if self._closing:
+                    if pt == peer.PT_CLOSE:
+                        break
+                    continue
                 if pt == peer.PT_PING:
                     self.send_raw_frame(peer.PT_PONG, peer.FLAG_LAST_CHUNK, os.urandom(16), 0, 1, b"")
                 elif pt == peer.PT_CLOSE:
@@ -284,11 +289,25 @@ class LivePeerSession:
         return {"outcome": "committed", "name": name, "sizeBytes": size_bytes, "sha256": digest.hex()}
 
     def close(self) -> None:
-        self.closed = True
-        try:
-            self.send_raw_frame(peer.PT_CLOSE, peer.FLAG_LAST_CHUNK, os.urandom(16), 0, 1, b"")
-        except Exception:
-            pass
+        with self.send_lock:
+            already_closing = self._closing
+            self._closing = True
+            if not already_closing:
+                try:
+                    self.conn.send_frame(peer.PT_CLOSE, peer.FLAG_LAST_CHUNK, os.urandom(16), 0, 1, b"")
+                except Exception:
+                    pass
+                # Half-close writes cleanly (TCP FIN after PT_CLOSE) while draining peer EOF so
+                # Windows Winsock does not emit RST and discard buffered PT_CLOSE on the peer.
+                try:
+                    self.conn.sock.shutdown(socket.SHUT_WR)
+                except Exception:
+                    pass
+        if self._reader.is_alive() and threading.current_thread() is not self._reader:
+            self._reader.join(timeout=2.0)
+        with self.event_cv:
+            self.closed = True
+            self.event_cv.notify_all()
         try:
             self.conn.sock.close()
         except Exception:

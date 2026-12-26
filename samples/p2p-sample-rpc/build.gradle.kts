@@ -360,8 +360,12 @@ val capacityLabJar = tasks.register<Jar>("jvmCapacityLabJar") {
     from(mainCompilation.output.allOutputs, labCompilation.output.allOutputs)
     duplicatesStrategy = DuplicatesStrategy.FAIL
 }
-val capacityLabMacNative = System.getProperty("os.name") == "Mac OS X" &&
-    System.getProperty("os.arch") in setOf("aarch64", "arm64")
+val capacityLabMacNative = providers.gradleProperty("p2pkit.rpc.capacityLab.macosNativeStage")
+    .map { it.equals("true", ignoreCase = true) }
+    .orElse(
+        System.getProperty("os.name") == "Mac OS X" &&
+            System.getProperty("os.arch") in setOf("aarch64", "arm64")
+    ).get()
 val capacityLabMacDirectory = project(":p2p-transport-lan").layout.buildDirectory.dir(
     phoneFrameworkCommit.map { "macos-tcp/$it" },
 )

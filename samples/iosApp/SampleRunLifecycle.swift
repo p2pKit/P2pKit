@@ -23,14 +23,20 @@ final class SampleRunLifecycle: ObservableObject {
     final class Run {
         enum CollectionRole: Hashable {
             case diagnostics
+            case peers
+            case sessions
             case incomingSessions
+            case sessionState(sessionId: String)
             case messages(sessionId: String)
             case pendingOffers(sessionId: String)
 
             var label: String {
                 switch self {
                 case .diagnostics: return "diagnostics"
+                case .peers: return "peers"
+                case .sessions: return "sessions"
                 case .incomingSessions: return "incoming sessions"
+                case .sessionState: return "session state"
                 case .messages: return "messages"
                 case .pendingOffers: return "pending offers"
                 }

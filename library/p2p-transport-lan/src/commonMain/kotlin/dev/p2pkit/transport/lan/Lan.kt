@@ -414,18 +414,21 @@ internal fun lanTxtEntryFits(key: String, value: String): Boolean =
     key.encodeToByteArray().size + 1 + value.encodeToByteArray().size <=
         MAX_DNS_SD_TXT_ENTRY_BYTES
 
-internal fun sanitizeLanDiagnostic(raw: String): String = buildString(
-    minOf(raw.length, MAX_LAN_DIAGNOSTIC_CHARS)
+internal fun sanitizeLanDiagnostic(
+    raw: String,
+    maxChars: Int = MAX_LAN_DIAGNOSTIC_CHARS
+): String = buildString(
+    minOf(raw.length, maxChars)
 ) {
     var index = 0
-    while (index < raw.length && length < MAX_LAN_DIAGNOSTIC_CHARS) {
+    while (index < raw.length && length < maxChars) {
         val character = raw[index]
         if (
             character.isHighSurrogate() &&
             index + 1 < raw.length &&
             raw[index + 1].isLowSurrogate()
         ) {
-            if (length + 2 > MAX_LAN_DIAGNOSTIC_CHARS) break
+            if (length + 2 > maxChars) break
             append(character)
             append(raw[index + 1])
             index += 2

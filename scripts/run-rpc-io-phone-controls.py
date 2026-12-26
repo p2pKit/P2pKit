@@ -4,6 +4,9 @@
 Uses the maintained CI supervisor and a fresh simulator. Reuses existing product
 provenance checks, XCTest inventory and result parser, not the retired handoff
 workflow's registration/authorization/producer-receipt protocol.
+On Linux with DarwinKit (ubuntu-24.04), verifies static XCFramework provenance,
+executes Kotlin/Native iOS simulator test binaries (`p2p-rpc` and `p2p-sample-rpc`),
+and builds + launches the Swift phone app inside `x86sim`.
 """
 from __future__ import annotations
 
@@ -28,6 +31,10 @@ phone = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(phone)
 need = phone.need
 SCOPE = "APP_HOSTED_IOS_REGRESSIONS_NOT_PHYSICAL_OR_AUTHENTICATED_CAPACITY_QUALIFICATION"
+DARWINKIT_SCOPE = (
+    "LINUX_DARWINKIT_IOS_SIMULATOR_FRAMEWORK_KEXE_AND_SWIFT_APP_SMOKE_"
+    "NOT_XCODE_XCTEST_OR_PHYSICAL_CAPACITY_QUALIFICATION"
+)
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-26-5"
 
 
@@ -40,7 +47,139 @@ def xctest_command(project, simulator, derived, bundle):
             "-maximum-concurrent-test-simulator-destinations", "1", "SWIFT_TREAT_WARNINGS_AS_ERRORS=YES", "test"]
 
 
+def run_linux_darwinkit():
+    need(os.environ.get("DARWINKIT_IOS_ALL_ACTIVE") == "1",
+         "Linux ios-phone controls require DARWINKIT_IOS_ALL_ACTIVE=1")
+    device = os.environ.get("X86SIM_DEVICE", "").strip()
+    need(bool(device), "Linux ios-phone controls require booted X86SIM_DEVICE")
+    need(re.fullmatch(r"[0-9a-f]{32}", os.environ.get("P2PKIT_AUDIT_JOB_ID", "")) and
+         os.environ.get("P2PKIT_CI_COMMAND_DEADLINE_NS"), "Use the maintained ci_evidence.py supervisor")
+    os.umask(0o077)
+    # Use a distinct report dir so ci_evidence.py's Xcode xcresult parser does not treat this as an Xcode bundle.
+    report = ROOT / "build/reports/rpc-io-phone-darwinkit"
+    report.mkdir(parents=True, exist_ok=False)
+    work = Path(tempfile.mkdtemp(prefix="rpc-io-phone-darwinkit-", dir=os.environ["RUNNER_TEMP"]))
+    env = dict(os.environ)
+    env["GRADLE_OPTS"] = env.get("GRADLE_OPTS", "") + " -Dorg.gradle.daemon=false"
+    end = int(env["P2PKIT_CI_COMMAND_DEADLINE_NS"]) / 1_000_000_000
+    commands = []
+
+    def run(label, argv, timeout=120, check=True, cleanup=False):
+        available_end = end if cleanup else end - 180
+        need(time.monotonic() < available_end, "Enclosing command deadline exhausted")
+        row = dict(label=label, argv=list(map(str, argv)), exitCode=None)
+        commands.append(row)
+        started = time.monotonic()
+        deadline = min(available_end, started + timeout)
+        out, err = report / (label + ".stdout"), report / (label + ".stderr")
+        with out.open("xb") as stdout, err.open("xb") as stderr:
+            child = subprocess.Popen(row["argv"], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                                     stdout=stdout, stderr=stderr)
+            try:
+                while child.poll() is None:
+                    need(time.monotonic() < deadline and
+                         max(out.stat().st_size, err.stat().st_size) <= 64 * 1024 * 1024,
+                         "Command deadline/output bound: " + label)
+                    time.sleep(0.2)
+                row["exitCode"] = child.wait()
+                need(time.monotonic() < deadline, "Command completed after deadline: " + label)
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    try:
+                        child.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait(timeout=10)
+                row["observedExitCode"] = child.returncode
+                row["elapsedSeconds"] = round(time.monotonic() - started, 3)
+                (report / "commands.json").write_text(json.dumps(commands, indent=2) + "\n")
+        need(not check or row["exitCode"] == 0, "Command failed: " + label)
+        return out.read_bytes()
+
+    source = run("source-before", ["git", "rev-parse", "HEAD"]).decode().strip()
+    tree = run("tree-before", ["git", "rev-parse", "HEAD^{tree}"]).decode().strip()
+    need(not run("status-before", ["git", "status", "--porcelain=v1"]).strip(), "Clean source required")
+    expected = phone.inventory(ROOT)
+    need(expected and len(expected) >= 2, "Phone Swift test inventory missing")
+
+    run(
+        "framework-and-kexe",
+        [
+            ROOT / "gradlew",
+            phone.FRAMEWORK_TASK,
+            ":p2p-rpc:linkDebugTestIosSimulatorArm64",
+            ":p2p-sample-rpc:linkDebugTestIosSimulatorArm64",
+            "--dependency-verification=lenient",
+            "--no-daemon",
+            "--console=plain",
+            "--max-workers=2",
+        ],
+        timeout=2400,
+    )
+
+    xc_dir = ROOT / "samples/p2p-sample-rpc/build/XCFrameworks/debug"
+    for slice_name in ("ios-arm64", "ios-arm64_x86_64-simulator"):
+        slice_bin = xc_dir / "P2pKitRpcExample.xcframework" / slice_name / "P2pKitRpcExample.framework/P2pKitRpcExample"
+        need(slice_bin.is_file(), f"Missing XCFramework slice binary: {slice_bin}")
+    need((xc_dir / "BUILD_COMMIT.txt").read_text().strip() == source, "XCFramework BUILD_COMMIT mismatch")
+    need((xc_dir / "BUILD_SOURCE_STATE.txt").read_text().strip() == "clean", "XCFramework BUILD_SOURCE_STATE not clean")
+    for digest_name in ("BUILD_INPUTS_SHA256.txt", "BUILD_ARTIFACTS_SHA256.txt"):
+        digest = (xc_dir / digest_name).read_text().strip()
+        need(re.fullmatch(r"[0-9a-f]{64}", digest) is not None, f"Invalid {digest_name}")
+
+    kexe_results = {}
+    for label, rel_path in (
+        ("kexe-p2p-rpc", "library/p2p-rpc/build/bin/iosSimulatorArm64/debugTest/test.kexe"),
+        ("kexe-p2p-sample-rpc", "samples/p2p-sample-rpc/build/bin/iosSimulatorArm64/debugTest/test.kexe"),
+    ):
+        kexe = ROOT / rel_path
+        need(kexe.is_file(), f"Missing iOS simulator test binary: {kexe}")
+        run(label, ["x86sim", "--phone", device, "spawn", "--timeout", "540", str(kexe)], timeout=600)
+        kexe_results[label] = {
+            "binary": rel_path,
+            "sha256": hashlib.sha256(kexe.read_bytes()).hexdigest(),
+            "passed": True,
+        }
+
+    sim_fw = ROOT / "samples/p2p-sample-rpc/build/bin/iosSimulatorArm64/debugFramework/P2pKitRpcExample.framework"
+    need(sim_fw.is_dir(), f"Missing iOS simulator framework: {sim_fw}")
+    phone_app = work / "P2pKitRpcPhone.app"
+    run("build-rpc-phone-app", ["bash", str(ROOT / "scripts/darwinkit-build-rpc-phone-app.sh"),
+                                str(sim_fw), str(phone_app)], timeout=600)
+    run("install-rpc-phone-app", ["x86sim", "--phone", device, "install", str(phone_app)], timeout=180)
+    try:
+        run("launch-rpc-phone-app", ["x86sim", "--phone", device, "launch", "dev.p2pkit.rpc.phonelab"], timeout=120)
+        time.sleep(3.0)
+        app_state = run("app-state-rpc-phone", ["x86sim", "--phone", device, "app-state",
+                                                "dev.p2pkit.rpc.phonelab"], timeout=60).decode(errors="replace").strip()
+        need(re.search(r"running|foreground", app_state, re.IGNORECASE) is not None,
+             f"P2pKitRpcPhone did not stay running in x86sim: {app_state!r}")
+    finally:
+        run("terminate-rpc-phone-app", ["x86sim", "--phone", device, "terminate",
+                                        "dev.p2pkit.rpc.phonelab"], timeout=60, check=False, cleanup=True)
+
+    need(run("source-after", ["git", "rev-parse", "HEAD"]).decode().strip() == source and
+         not run("status-after", ["git", "status", "--porcelain=v1"]).strip(), "Source changed")
+
+    (report / "result.json").write_text(json.dumps(dict(
+        source=source,
+        tree=tree,
+        scope=DARWINKIT_SCOPE,
+        xcodeXctestExecuted=False,
+        x86simDevice=device,
+        swiftTestInventoryCount=sum(len(v) for v in expected.values()),
+        kexeSuites=kexe_results,
+        phoneAppBundleId="dev.p2pkit.rpc.phonelab",
+        phoneAppLaunchedAndVerified=True,
+    ), indent=2) + "\n")
+    print("IOS_PHONE_DARWINKIT_CONTROLS_COMPLETE; XCFramework + kexe + Swift phone app verified in x86sim")
+
+
 def main():
+    if platform.system() == "Linux":
+        run_linux_darwinkit()
+        return
     need(platform.system() == "Darwin" and platform.machine() == "arm64" and os.getuid() != 0,
          "Native ordinary-user macOS ARM execution required")
     need(re.fullmatch(r"[0-9a-f]{32}", os.environ.get("P2PKIT_AUDIT_JOB_ID", "")) and

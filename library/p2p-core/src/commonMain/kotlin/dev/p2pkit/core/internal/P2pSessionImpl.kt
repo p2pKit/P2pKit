@@ -425,6 +425,14 @@ internal class P2pSessionImpl(
                         withTimeoutOrNull(RAW_TERMINAL_CLASSIFICATION_GRACE_MS) {
                             _state.first { it != ConnectionState.Connected }
                         }
+                        if (_state.value == ConnectionState.Connected && epoch.readerJob?.isCompleted == true) {
+                            // The reader already finished emitting any buffered CLOSE frame and closed
+                            // the events channel; give routeEvents bounded time to drain it under load
+                            // so a busy dispatcher cannot turn a received CLOSE into terminal Failed.
+                            withTimeoutOrNull(SESSION_RESOURCE_CLOSE_TIMEOUT_MS) {
+                                _state.first { it != ConnectionState.Connected }
+                            }
+                        }
                         if (_state.value == ConnectionState.Connected) {
                             val delayedSecureFailure =
                                 (epochConnection as? SecureTerminalFailureSource)
@@ -1524,6 +1532,15 @@ internal class P2pSessionImpl(
                         )
                     }
                 } catch (failure: Throwable) {
+                    if (event is ProtocolEvent.Ping &&
+                        failure !is CancellationException &&
+                        failure !is P2pError &&
+                        reconnectHandler == null &&
+                        drainBufferedClose(channel, epoch.readerJob)
+                    ) {
+                        markCleanlyClosed(epoch)
+                        return
+                    }
                     handleRouteFailure(failure, epoch, pongFailure = event is ProtocolEvent.Ping)
                     if (_state.value != ConnectionState.Reconnecting) return
                     // A retryable event-handler failure does not consume the
@@ -1551,6 +1568,42 @@ internal class P2pSessionImpl(
             handleRouteFailure(failure, epoch)
         } finally {
             if (sessionProfile != null) channel.cancel()
+        }
+    }
+
+    private suspend fun drainBufferedClose(
+        channel: ReceiveChannel<ProtocolEvent>,
+        readerJob: Job?
+    ): Boolean {
+        if (readerJob == null) {
+            while (true) {
+                val remaining = channel.tryReceive().getOrNull() ?: return false
+                try {
+                    if (remaining is ProtocolEvent.Close) return true
+                } finally {
+                    remaining.release()
+                }
+            }
+        }
+        val waitMs = if (readerJob.isCompleted) {
+            SESSION_RESOURCE_CLOSE_TIMEOUT_MS
+        } else {
+            RAW_TERMINAL_CLASSIFICATION_GRACE_MS
+        }
+        return runCatching {
+            withTimeoutOrNull(waitMs) {
+                for (remaining in channel) {
+                    try {
+                        if (remaining is ProtocolEvent.Close) return@withTimeoutOrNull true
+                    } finally {
+                        remaining.release()
+                    }
+                }
+                false
+            } == true
+        }.getOrElse { failure ->
+            if (failure is CancellationException) throw failure
+            false
         }
     }
 

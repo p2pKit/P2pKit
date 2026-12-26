@@ -52,6 +52,38 @@ def inspect_framework(fw_dir: Path) -> tuple[str, str, list[str], str]:
         sys.exit(f"xcodebuild shim: framework binary missing: {binary}")
 
     cpu_names = {0x0100000C: "arm64", 0x01000007: "x86_64"}
+
+    def extract_macho_members(raw: bytes) -> list[bytes]:
+        if raw.startswith(b"!<arch>\n"):
+            members: list[bytes] = []
+            pos = 8
+            while pos + 60 <= len(raw):
+                header = raw[pos:pos + 60]
+                if header[58:60] != b"`\n":
+                    break
+                name_field = header[0:16].decode("latin1").strip()
+                size_str = header[48:58].decode("latin1").strip()
+                try:
+                    size = int(size_str)
+                except ValueError:
+                    break
+                body_start = pos + 60
+                body_end = body_start + size
+                if body_end > len(raw):
+                    break
+                payload = raw[body_start:body_end]
+                member_name = name_field
+                if name_field.startswith("#1/"):
+                    ext_len = int(name_field[3:])
+                    member_name = payload[:ext_len].rstrip(b"\x00").decode("latin1", errors="replace")
+                    payload = payload[ext_len:]
+                if not member_name.startswith("__.SYMDEF") and len(payload) >= 32:
+                    if struct.unpack_from("<I", payload, 0)[0] == 0xFEEDFACF:
+                        members.append(payload)
+                pos = body_end + (size & 1)
+            return members
+        return [raw]
+
     data = binary.read_bytes()
     if len(data) < 8:
         sys.exit(f"xcodebuild shim: truncated Mach-O binary {binary}")
@@ -73,19 +105,34 @@ def inspect_framework(fw_dir: Path) -> tuple[str, str, list[str], str]:
     archs: list[str] = []
     platform_ids: set[int] = set()
     for raw in slices:
-        if len(raw) < 32:
-            sys.exit(f"xcodebuild shim: truncated Mach-O slice in {binary}")
-        magic, cpu, _sub, _ft, ncmds, sizeofcmds, _flags, _res = struct.unpack_from("<8I", raw, 0)
-        if magic != 0xFEEDFACF or cpu not in cpu_names:
-            sys.exit(f"xcodebuild shim: unsupported Mach-O slice magic={hex(magic)} cpu={hex(cpu)} in {binary}")
-        archs.append(cpu_names[cpu])
-        offset = 32
-        for _ in range(ncmds):
-            cmd, cmdsize = struct.unpack_from("<II", raw, offset)
-            if cmd == 0x32:
-                platform_id = struct.unpack_from("<I", raw, offset + 8)[0]
-                platform_ids.add(platform_id)
-            offset += cmdsize
+        members = extract_macho_members(raw)
+        if not members:
+            sys.exit(f"xcodebuild shim: no Mach-O objects found in archive slice of {binary}")
+        slice_arch: str | None = None
+        for obj in members:
+            if len(obj) < 32:
+                sys.exit(f"xcodebuild shim: truncated Mach-O slice in {binary}")
+            magic, cpu, _sub, _ft, ncmds, sizeofcmds, _flags, _res = struct.unpack_from("<8I", obj, 0)
+            if magic != 0xFEEDFACF or cpu not in cpu_names:
+                sys.exit(f"xcodebuild shim: unsupported Mach-O slice magic={hex(magic)} cpu={hex(cpu)} in {binary}")
+            slice_arch = cpu_names[cpu]
+            offset = 32
+            for _ in range(ncmds):
+                if offset + 8 > len(obj):
+                    break
+                cmd, cmdsize = struct.unpack_from("<II", obj, offset)
+                if cmdsize == 0:
+                    break
+                if cmd == 0x32 and offset + 12 <= len(obj):
+                    platform_id = struct.unpack_from("<I", obj, offset + 8)[0]
+                    platform_ids.add(platform_id)
+                elif cmd == 0x25:
+                    platform_ids.add(2)
+                offset += cmdsize
+            if platform_ids and slice_arch:
+                break
+        if slice_arch and slice_arch not in archs:
+            archs.append(slice_arch)
     if not archs:
         sys.exit(f"xcodebuild shim: unable to detect architectures in {binary}")
 

@@ -78,6 +78,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      packages: read
     uses: ./.github/workflows/rpc-io-validation.yml
     with:
       part: ${{ inputs.rpc_io_part }}

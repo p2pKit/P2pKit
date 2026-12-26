@@ -80,6 +80,7 @@ dependencies {
     implementation(project(":p2p-network-provisioning-android"))
     implementation(project(":sample-kmp-shared"))
     implementation(project(":p2p-sample-diagnostics"))
+    runtimeOnly(libs.slf4j.nop)
 
     // Core 1.19 moved the Kotlin extensions into `core`; keeping the empty
     // compatibility artifact as a direct constraint also aligns transitive

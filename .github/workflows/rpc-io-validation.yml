@@ -14,6 +14,7 @@ on:
 permissions:
   contents: read
   actions: read
+  packages: read
 concurrency:
   group: rpc-io-${{ github.ref }}-${{ inputs.part }}
   cancel-in-progress: false
@@ -78,10 +79,134 @@ jobs:
             caches/*/kotlin-dsl
             caches/*/scripts
             caches/*/groovy-dsl
+      - name: Configure Maven Central read-through mirror for Linux Gradle lanes
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GRADLE_USER_HOME/init.d"
+          cat > "$GRADLE_USER_HOME/init.d/ci-maven-central-mirror.gradle" <<'GRADLE'
+          def insertCentralMirror = { repos ->
+              def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+              def centralIndex = repos.findIndexOf {
+                  it.name == 'MavenRepo' && it.hasProperty('url') &&
+                      it.url?.toString()?.startsWith('https://repo.maven.apache.org/maven2')
+              }
+              if (centralIndex >= 0 && !repos.any { it.hasProperty('url') && it.url?.toString()?.startsWith(mirrorUrl) }) {
+                  def m = repos.maven {
+                      name = 'GoogleMavenCentralMirror'
+                      url = uri(mirrorUrl)
+                  }
+                  repos.remove(m)
+                  repos.add(centralIndex, m)
+              }
+          }
+          beforeSettings { s ->
+              insertCentralMirror(s.pluginManagement.repositories)
+              insertCentralMirror(s.buildscript.repositories)
+              insertCentralMirror(s.dependencyResolutionManagement.repositories)
+          }
+          gradle.settingsEvaluated { s ->
+              insertCentralMirror(s.pluginManagement.repositories)
+              insertCentralMirror(s.buildscript.repositories)
+              insertCentralMirror(s.dependencyResolutionManagement.repositories)
+          }
+          GRADLE
       - name: Install standard platform tools
         env:
           PART: ${{ matrix.part }}
         run: bash scripts/setup-ci-component.sh "$PART"
+      - name: Check out pinned DarwinKit v1.2.3 scripts for Linux Apple RPC checks
+        if: ${{ matrix.part == 'macos' || matrix.part == 'macos-abi' || matrix.part == 'ios-phone' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ios-linux/darwinkit
+          ref: 8eff66f98f3f122127773d86699d004a95bf9f54
+          path: _darwinkit_src
+          persist-credentials: false
+      - name: Stage DarwinKit scripts outside workspace and prepare mount directories
+        if: ${{ matrix.part == 'macos' || matrix.part == 'macos-abi' || matrix.part == 'ios-phone' }}
+        run: |
+          set -euo pipefail
+          mv _darwinkit_src "$RUNNER_TEMP/darwinkit-src"
+          sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" \
+            /mnt/darwinkit /mnt/x86sim /mnt/x86sim/data /mnt/x86sim/cache /mnt/x86sim/data/applesim
+          {
+            echo "DARWINKIT_SRC_DIR=$RUNNER_TEMP/darwinkit-src"
+            echo "X86SIM_DATA=/mnt/x86sim/data"
+            echo "X86SIM_CACHE=/mnt/x86sim/cache"
+            echo "X86SIM_APPLESIM=/mnt/x86sim/data/applesim"
+            echo "X86SIM_OCR=0"
+            echo "X86SIM_NO_AUTO_AOT=1"
+            echo "X86SIM_APP_AOT=0"
+            echo "A64_BOOTWATCH=0"
+          } >> "$GITHUB_ENV"
+      - name: Install DarwinKit v1.2.3 toolchain on ubuntu-24.04
+        if: ${{ matrix.part == 'macos' || matrix.part == 'macos-abi' || matrix.part == 'ios-phone' }}
+        uses: ios-linux/darwinkit/actions/setup-toolchain@8eff66f98f3f122127773d86699d004a95bf9f54
+        with:
+          install_xtool: ${{ (matrix.part == 'macos-abi' || matrix.part == 'ios-phone') && 'true' || 'false' }}
+          install_x86sim: ${{ matrix.part == 'ios-phone' && 'true' || 'false' }}
+          install_rcodesign: ${{ matrix.part == 'macos' && 'true' || 'false' }}
+          install_packaging_tools: 'false'
+      - name: Prepare DarwinKit LLVM 20, private Apple SDK, and Kotlin overlay on ubuntu-24.04
+        if: ${{ matrix.part == 'macos' || matrix.part == 'macos-abi' || matrix.part == 'ios-phone' }}
+        env:
+          PART: ${{ matrix.part }}
+          GITHUB_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: ${{ matrix.part == 'ios-phone' && 'true' || 'false' }}
+          OCI_REF: ghcr.io/p2pkit/darwinkit-apple-sdk:xcode-26
+        run: |
+          set -euo pipefail
+          if [[ "$PART" == "ios-phone" ]]; then
+            sudo sysctl -w vm.max_map_count=1048576
+            if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && \
+               [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" == "1" ]]; then
+              sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+              echo "X86SIM_RESTORE_USERNS=1" >> "$GITHUB_ENV"
+            fi
+            sudo ip link set dev lo multicast on || true
+          fi
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            clang-20 llvm-20 lld-20 libclang-20-dev zstd unzip zip libxml2-utils mesa-vulkan-drivers >/dev/null
+          if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
+            so="$(find /usr/lib/llvm-20/lib /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libclang-20.so*' -o -name 'libclang.so*' | head -1)"
+            test -n "$so"
+            sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
+          fi
+          if [[ "$PART" == "ios-phone" ]]; then
+            command -v swiftc || GITHUB_WORKSPACE="$DARWINKIT_SRC_DIR" bash "$DARWINKIT_SRC_DIR/qualification/scripts/setup/swift-linux.sh"
+          fi
+          bash scripts/darwinkit-pull-private-sdk.sh "$OCI_REF" /mnt/darwinkit
+          macos_sdk="$(find /mnt/darwinkit/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs -maxdepth 1 -name 'MacOSX[0-9]*.sdk' | sort -V | tail -1)"
+          if [[ -d "$macos_sdk" ]]; then
+            echo "XTOOL_MACOS_SDK=$macos_sdk" >> "$GITHUB_ENV"
+          fi
+          echo "LLVM_HOME=/usr/lib/llvm-20" >> "$GITHUB_ENV"
+          case "$PART" in
+            macos)
+              bash "$DARWINKIT_SRC_DIR/qualification/scripts/setup/xtool-linker.sh" "$RUNNER_TEMP/darwinkit-linker"
+              echo "LD64_LLD=$RUNNER_TEMP/darwinkit-linker/bin/ld64.lld" >> "$GITHUB_ENV"
+              ;;
+            macos-abi|ios-phone)
+              bash scripts/darwinkit-prepare-ios-all.sh "$DARWINKIT_SRC_DIR" "$RUNNER_TEMP/darwinkit-ios-all"
+              ;;
+          esac
+      - name: Extract applesim and boot x86sim iOS Simulator on ubuntu-24.04
+        if: ${{ matrix.part == 'ios-phone' }}
+        env:
+          IOS_BUILD: '24B8117'
+        run: |
+          set -euo pipefail
+          test -f "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg"
+          x86sim ctl xip applesim "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
+          rm -f "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg"
+          x86sim runtime fetch "$IOS_BUILD"
+          x86sim device create --model 'iPhone 17 Pro' --ios "$IOS_BUILD" p2pkit-rpc-sim
+          x86sim fidelity p2pkit-rpc-sim fast
+          timeout 300 x86sim start p2pkit-rpc-sim --wait 120
+          timeout 620 x86sim --phone p2pkit-rpc-sim wait home 600
+          echo "X86SIM_DEVICE=p2pkit-rpc-sim" >> "$GITHUB_ENV"
       - name: Prepare actual Android emulator
         if: ${{ startsWith(matrix.part, 'android-') }}
         id: kvm
@@ -111,6 +236,16 @@ jobs:
             sudo setfacl --restore="$original"
             getfacl -p /dev/kvm > "$RUNNER_TEMP/rpc-io-kvm-final.acl"
             cmp "$original" "$RUNNER_TEMP/rpc-io-kvm-final.acl"
+          fi
+      - name: Stop x86sim, scrub temporary Apple SDK inputs, and restore sysctl
+        if: ${{ always() && (matrix.part == 'macos' || matrix.part == 'macos-abi' || matrix.part == 'ios-phone') }}
+        run: |
+          if command -v x86sim >/dev/null 2>&1; then
+            timeout 30 x86sim stop p2pkit-rpc-sim >/dev/null 2>&1 || true
+          fi
+          rm -rf /mnt/darwinkit /mnt/x86sim "$RUNNER_TEMP"/darwinkit-* "$RUNNER_TEMP"/p2pkit-darwinkit-* "$RUNNER_TEMP"/p2pkit-xtool-rpc-phone.* "$RUNNER_TEMP"/rpc-io-phone-darwinkit-* || true
+          if [[ "${X86SIM_RESTORE_USERNS:-0}" == "1" ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ always() && steps.tests.outcome != 'skipped' }}

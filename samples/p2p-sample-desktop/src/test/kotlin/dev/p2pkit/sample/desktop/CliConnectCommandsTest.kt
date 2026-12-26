@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.io.RawSource
@@ -146,7 +147,7 @@ class CliConnectCommandsTest {
 
     @Test
     fun cancellationBeforeDispatchReleasesOnlyTheMarkerOwnedByThatCommand() = scenario { fixture ->
-        val cancelledScope = CoroutineScope(Job().also { it.cancel() })
+        val cancelledScope = CoroutineScope(coroutineContext.minusKey(Job) + Job().also { it.cancel() })
         val commands = fixture.commands(cancelledScope)
         assertNotNull(commands.execute("connect-pinned", "receiver ${fixture.qr}")).join()
         assertTrue(fixture.pending.isEmpty())
@@ -157,6 +158,23 @@ class CliConnectCommandsTest {
         assertTrue(fixture.connected.isEmpty())
         assertTrue(fixture.errors.isEmpty())
         fixture.pending.remove(fixture.peer.id.value)
+    }
+
+    @Test
+    fun cancellationBeforeDispatchReleasesMarkerBeforeJoinReturnsOnDefaultDispatcher() = scenario { fixture ->
+        repeat(200) {
+            val cancelledScope = CoroutineScope(Dispatchers.Default + Job().also { it.cancel() })
+            val commands = fixture.commands(cancelledScope)
+            assertNotNull(commands.execute("connect-pinned", "receiver ${fixture.qr}")).join()
+            assertTrue(fixture.pending.isEmpty())
+            assertTrue(fixture.pending.add(fixture.peer.id.value))
+            assertNotNull(commands.execute("connect-pinned", "receiver ${fixture.qr}")).join()
+            assertTrue(fixture.peer.id.value in fixture.pending)
+            fixture.pending.remove(fixture.peer.id.value)
+        }
+        assertTrue(fixture.calls.isEmpty())
+        assertTrue(fixture.connected.isEmpty())
+        assertTrue(fixture.errors.isEmpty())
     }
 
     @Test
@@ -175,6 +193,7 @@ class CliConnectCommandsTest {
         val scope = CoroutineScope(Dispatchers.Unconfined + owner)
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
+        val meshConnected = CompletableDeferred<Unit>()
         val meshCalls = mutableListOf<Peer>()
         fixture.unpinned = {
             fixture.sdkSessions.value = listOf(fixture.session)
@@ -191,6 +210,7 @@ class CliConnectCommandsTest {
             ) { peer ->
                 meshCalls += peer
                 fixture.sdkSessions.value = listOf(fixture.session)
+                meshConnected.complete(Unit)
                 fixture.session
             }
             assertTrue(meshCalls.isEmpty())
@@ -199,6 +219,10 @@ class CliConnectCommandsTest {
             assertTrue(fixture.peer.id.value in fixture.pending)
             release.complete(Unit)
             command.join()
+            meshConnected.await()
+            if (!fixture.pending.isEmpty()) {
+                fixture.pending.completions.first { fixture.pending.isEmpty() }
+            }
             assertEquals(listOf(fixture.peer), meshCalls)
             assertEquals(listOf(fixture.session), fixture.sdkSessions.value)
             assertTrue(fixture.pending.isEmpty())
@@ -244,7 +268,8 @@ class CliConnectCommandsTest {
     }
 
     private fun scenario(block: suspend CoroutineScope.(Fixture) -> Unit): Unit = runBlocking {
-        withTimeout(5_000) { block(Fixture()) }
+        val fixture = Fixture()
+        withTimeout(5_000) { block(fixture) }
     }
 
     private class Fixture {

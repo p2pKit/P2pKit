@@ -35,12 +35,15 @@ import dev.p2pkit.transport.lan.lan
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -53,6 +56,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * P2pKit JVM Desktop CLI — the official desktop test harness for v0.2.
@@ -305,6 +309,7 @@ private suspend fun runCli(appId: AppId, deviceName: String, reconnect: Reconnec
 }
 
 /** The CLI's mesh collector; the SDK session flow, not the asynchronous display map, owns liveness. */
+@OptIn(DelicateCoroutinesApi::class)
 internal fun launchCliAutoMesh(
     scope: CoroutineScope,
     autoMesh: StateFlow<Boolean>,
@@ -317,8 +322,9 @@ internal fun launchCliAutoMesh(
     var previousInputs: Triple<Boolean, List<Peer>, List<P2pSession>>? = null
     var previousSessionPeerIds = emptySet<String>()
     val deferredSessionLosses = mutableSetOf<String>()
-    combine(autoMesh, peers, sessions) { enabled, available, active -> Triple(enabled, available, active) }
-        .combine(pendingConnects.completions) { inputs, _ -> inputs }
+    combine(autoMesh, peers, sessions, pendingConnects.completions) { enabled, available, active, _ ->
+        Triple(enabled, available, active)
+    }
         .collect { inputs ->
             val (enabled, available, active) = inputs
             val inputsChanged = inputs != previousInputs
@@ -335,20 +341,32 @@ internal fun launchCliAutoMesh(
                 // Completion alone never retries a failed dial. Only an SDK loss
                 // deferred behind a shared pending owner needs that extra wakeup.
                 if (!inputsChanged && peer.id.value !in deferredSessionLosses) continue
+                if (sessions.value.any { it.peer.id == peer.id }) continue
                 if (!pendingConnects.add(peer.id.value)) continue
                 deferredSessionLosses.remove(peer.id.value)
                 var admittedSession: P2pSession? = null
-                scope.launch {
-                    // An operator toggle or SDK admission can win while this child is queued.
-                    if (
-                        autoMesh.value && peers.value.any { it.id == peer.id } &&
-                        sessions.value.none { it.peer.id == peer.id }
-                    ) {
-                        admittedSession = connect(peer)
+                val completed = AtomicBoolean(false)
+                fun completeOnce() {
+                    if (completed.compareAndSet(false, true)) {
+                        pendingConnects.complete(peer.id.value, ownsMarker = true, admittedSession)
+                    }
+                }
+                scope.launch(start = CoroutineStart.ATOMIC) {
+                    try {
+                        currentCoroutineContext().ensureActive()
+                        // An operator toggle or SDK admission can win while this child is queued.
+                        if (
+                            autoMesh.value && peers.value.any { it.id == peer.id } &&
+                            sessions.value.none { it.peer.id == peer.id }
+                        ) {
+                            admittedSession = connect(peer)
+                        }
+                    } finally {
+                        completeOnce()
                     }
                 }.invokeOnCompletion {
-                    // Also release our marker when teardown cancels the child before it starts.
-                    pendingConnects.complete(peer.id.value, ownsMarker = true, admittedSession)
+                    // Fallback in case dispatcher rejects dispatch before the atomic body starts.
+                    completeOnce()
                 }
             }
         }
@@ -889,7 +907,7 @@ private suspend fun repl(
                     )
                     continue
                 }
-                println("[file → ${session.peer.consoleId}] sending <selected file> (${file.length()}B)")
+                println("[file -> ${session.peer.consoleId}] sending <selected file> (${file.length()}B)")
                 scope.launch { sendSelectedFile(session, file, scope) }
             }
 
@@ -948,13 +966,13 @@ private suspend fun repl(
                                     details = mapOf("reason" to "operator rejected")
                                 )
                                 println(
-                                    "[file ← ${offer.peer.consoleId}] " +
+                                    "[file <- ${offer.peer.consoleId}] " +
                                         "rejected <file>"
                                 )
                             }
                             .onFailure {
                                 System.err.println(
-                                    "[file ← ${offer.peer.consoleId}] " +
+                                    "[file <- ${offer.peer.consoleId}] " +
                                         "reject failed: ${SampleConsole.failure(it)}"
                                 )
                             }
@@ -1114,7 +1132,7 @@ internal fun registerSession(
                     wireIncoming(session, this, pendingFileOffers)
                     var previous: String? = session.state.value.toString()
                     session.state.first { st ->
-                        println("[state] ${session.peer.consoleId} → $st")
+                        println("[state] ${session.peer.consoleId} -> $st")
                         CliDiagnostics.connection(
                             sessionId = session.id,
                             peerId = session.peer.id.value,
@@ -1198,7 +1216,7 @@ internal fun wireIncoming(
                             direction = dev.p2pkit.sample.diagnostics.DiagnosticDirection.RECEIVED
                         )
                         println(
-                            "[file ← ${session.peer.consoleId}] offered " +
+                            "[file <- ${session.peer.consoleId}] offered " +
                                 "<file> (${offer.sizeBytes}B), " +
                                 "id=${SampleConsole.identifier(offer.id)}…; use `accept ${key.consoleSelector}` or " +
                                 "`reject ${key.consoleSelector}`"
@@ -1229,7 +1247,7 @@ internal suspend fun sendSelectedFile(session: P2pSession, file: File, scope: Co
             details = mapOf("filename" to file.name, "mimeType" to "test-fixture")
         )
     )
-    println("[file → ${session.peer.consoleId}] sha256=$sourceDigest")
+    println("[file -> ${session.peer.consoleId}] sha256=$sourceDigest")
     runCatching { session.sendFile(file) }
         .onSuccess { transfer ->
             CliDiagnostics.transfer(
@@ -1252,7 +1270,7 @@ internal suspend fun sendSelectedFile(session: P2pSession, file: File, scope: Co
             scope.launch {
                 transfer.state.first { st ->
                     // Peer rejection/error text belongs in neither console nor scrollback.
-                    println("[file → ${session.peer.consoleId}] ${SampleConsole.transferState(st)}")
+                    println("[file -> ${session.peer.consoleId}] ${SampleConsole.transferState(st)}")
                     CliDiagnostics.transfer(
                         peerId = session.peer.id.value,
                         transferId = transfer.id,
@@ -1307,7 +1325,7 @@ private suspend fun acceptIncomingFile(offer: P2pFileOffer, sessionId: String) {
             details = mapOf("reason" to "receiver quota")
         )
         System.err.println(
-            "[file ← $peerName] rejected $fileName: size ${offer.sizeBytes}B is outside " +
+            "[file <- $peerName] rejected $fileName: size ${offer.sizeBytes}B is outside " +
                 "the 0..$MAX_INCOMING_FILE_BYTES byte limit"
         )
         return
@@ -1329,7 +1347,7 @@ private suspend fun acceptIncomingFile(offer: P2pFileOffer, sessionId: String) {
             details = mapOf("reason" to "storage")
         )
         System.err.println(
-            "[file ← $peerName] rejected $fileName: ${homeDir.usableSpace}B usable, " +
+            "[file <- $peerName] rejected $fileName: ${homeDir.usableSpace}B usable, " +
                 "$requiredBytes B required"
         )
         return
@@ -1338,13 +1356,13 @@ private suspend fun acceptIncomingFile(offer: P2pFileOffer, sessionId: String) {
     val saveDir = File(File(homeDir, ".p2pkit"), "incoming/${sanitizeName(offer.peer.name)}")
     if (!saveDir.isDirectory && !saveDir.mkdirs()) {
         runCatching { offer.reject("cannot create destination directory") }
-        System.err.println("[file ← $peerName] cannot create <app-private directory>")
+        System.err.println("[file <- $peerName] cannot create <app-private directory>")
         return
     }
     runCatching { cleanupStaleTransferPartsOnce(saveDir) }.getOrElse { error ->
         runCatching { offer.reject("cannot clean stale destination parts") }
         System.err.println(
-            "[file ← $peerName] stale-part cleanup failed: ${SampleConsole.failure(error)}"
+            "[file <- $peerName] stale-part cleanup failed: ${SampleConsole.failure(error)}"
         )
         return
     }
@@ -1355,14 +1373,14 @@ private suspend fun acceptIncomingFile(offer: P2pFileOffer, sessionId: String) {
         .getOrElse { error ->
             runCatching { offer.reject("cannot claim destination") }
             System.err.println(
-                "[file ← $peerName] destination claim failed: ${SampleConsole.failure(error)}"
+                "[file <- $peerName] destination claim failed: ${SampleConsole.failure(error)}"
             )
             return
         }
     val destination = runCatching { reservedFileDestination(saveFile) }.getOrElse { error ->
         runCatching { saveFile.delete() }
         runCatching { offer.reject("cannot prepare destination: ${error.message}") }
-        System.err.println("[file ← $peerName] destination failed: ${SampleConsole.failure(error)}")
+        System.err.println("[file <- $peerName] destination failed: ${SampleConsole.failure(error)}")
         return
     }
     recordTemporaryFileEvent(
@@ -1401,7 +1419,7 @@ private suspend fun acceptIncomingFile(offer: P2pFileOffer, sessionId: String) {
             outcome = if (cleanup.isSuccess) DiagnosticOutcome.SUCCESS else DiagnosticOutcome.FAILURE,
             error = cleanup.exceptionOrNull()
         )
-        System.err.println("[file ← $peerName] accept failed: ${SampleConsole.failure(error)}")
+        System.err.println("[file <- $peerName] accept failed: ${SampleConsole.failure(error)}")
         return
     }
     CliDiagnostics.transfer(
@@ -1413,11 +1431,11 @@ private suspend fun acceptIncomingFile(offer: P2pFileOffer, sessionId: String) {
         size = transfer.sizeBytes,
         direction = dev.p2pkit.sample.diagnostics.DiagnosticDirection.RECEIVED
     )
-    println("[file ← $peerName] accepting $fileName (${offer.sizeBytes}B) → <app-private destination>")
+    println("[file <- $peerName] accepting $fileName (${offer.sizeBytes}B) -> <app-private destination>")
     var completed = false
     try {
         transfer.state.first { state ->
-            println("[file ← $peerName $fileName] ${SampleConsole.transferState(state)}")
+            println("[file <- $peerName $fileName] ${SampleConsole.transferState(state)}")
             when (state) {
                 is FileTransferState.Completed -> {
                     completed = true
@@ -1486,7 +1504,7 @@ internal suspend fun reportCommittedFile(transfer: P2pFileTransfer, sessionId: S
     // reread can fail after publication without invalidating it.
     val digest = readSampleFileDiagnostic { testFileSha256(saveFile) }.getOrElse {
         System.err.println(
-            "[file ← $peerName $fileName] committed; diagnostic hash unavailable: " +
+            "[file <- $peerName $fileName] committed; diagnostic hash unavailable: " +
                 SampleConsole.failure(it)
         )
         null
@@ -1500,7 +1518,7 @@ internal suspend fun reportCommittedFile(transfer: P2pFileTransfer, sessionId: S
             receiver = true,
             sessionId = sessionId
         )
-        println("[file ← $peerName $fileName] durable sha256=$digest")
+        println("[file <- $peerName $fileName] durable sha256=$digest")
     }
 }
 

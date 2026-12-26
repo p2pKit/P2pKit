@@ -18,7 +18,11 @@ import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -260,6 +264,84 @@ class JvmLanLoopbackTest {
                 assertTrue(localSocket.isClosed)
             } finally {
                 runCatching { server.close() }
+            }
+        }
+    }
+
+    @Test
+    fun jvmRawConnectionEmitsBufferedCloseBytesBeforeResetIoException() {
+        runBlocking {
+            val expectedChunk = ByteArray(54) { (it + 1).toByte() }
+            val syntheticSocket = object : Socket() {
+                private var closedFlag = false
+                private val input = object : InputStream() {
+                    private var emitted = false
+                    override fun read(): Int = throw UnsupportedOperationException()
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        if (!emitted) {
+                            emitted = true
+                            val count = minOf(len, expectedChunk.size)
+                            expectedChunk.copyInto(b, off, 0, count)
+                            return count
+                        }
+                        throw IOException(
+                            "An existing connection was forcibly closed by the remote host"
+                        )
+                    }
+                }
+                private val output = ByteArrayOutputStream()
+
+                override fun getInputStream(): InputStream = input
+                override fun getOutputStream(): OutputStream = output
+                override fun isClosed(): Boolean = closedFlag
+                override fun close() {
+                    closedFlag = true
+                }
+            }
+
+            val connection = JvmRawConnection(syntheticSocket)
+            val received = mutableListOf<ByteArray>()
+            withTimeout(MESSAGE_TIMEOUT_MS) {
+                connection.read().collect { received += it }
+            }
+
+            assertEquals(1, received.size)
+            assertContentEquals(expectedChunk, received.single())
+            assertEquals(ConnectionState.Closed, connection.state.value)
+            assertTrue(syntheticSocket.isClosed)
+        }
+    }
+
+    @Test
+    fun gracefulRemoteCloseTransitionsToClosedOverRealLoopbackTcp() {
+        runBlocking {
+            val alice = startAndAdvertise("Alice")
+            val bob = startAndAdvertise("Bob")
+
+            val bobAsSeenByAlice = withTimeout(DISCOVERY_TIMEOUT_MS) {
+                alice.peers.first { peers -> peers.any { it.name == "Bob" } }
+                    .first { it.name == "Bob" }
+            }
+
+            repeat(5) {
+                val outgoingDeferred = async { alice.connect(bobAsSeenByAlice) }
+                val incomingSession = withTimeout(HANDSHAKE_TIMEOUT_MS) {
+                    bob.incomingSessions.first()
+                }
+                val outgoing = withTimeout(HANDSHAKE_TIMEOUT_MS) { outgoingDeferred.await() }
+
+                outgoing.close()
+
+                val incomingTerminal = withTimeout(MESSAGE_TIMEOUT_MS) {
+                    incomingSession.state.first {
+                        it == ConnectionState.Closed || it == ConnectionState.Failed
+                    }
+                }
+                assertEquals(
+                    ConnectionState.Closed,
+                    incomingTerminal,
+                    "graceful remote close must classify as Closed on real TCP loopback"
+                )
             }
         }
     }

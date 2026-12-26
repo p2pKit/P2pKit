@@ -1466,6 +1466,7 @@ class P2pKitViewModel internal constructor(
     fun rejectFileOffer(key: SessionTransferKey) {
         val pending = transferOffers.take(key) ?: return
         cleanupScope.launch { runCatchingNonCancel { pending.offer.reject("rejected by user") } }
+        appendSystemMessage("rejected file '${pending.name}' from ${pending.peerName}")
         recordDiagnostic(
             DiagnosticRecord(
                 peerId = pending.offer.peer.id.value,
@@ -1606,7 +1607,7 @@ class P2pKitViewModel internal constructor(
                 sizeBytes = transfer.sizeBytes,
                 peerName = peerName,
                 state = transfer.state.value,
-                bytesTransferred = 0L,
+                bytesTransferred = transfer.bytesTransferred.value,
                 destinationPath = null,
                 sha256 = null,
                 transfer = transfer
@@ -1629,7 +1630,7 @@ class P2pKitViewModel internal constructor(
         watchTransfer(transfer, sessionId, scope)
     }
 
-    private fun registerIncomingTransfer(
+    internal fun registerIncomingTransfer(
         transfer: P2pFileTransfer,
         sessionId: String,
         peerName: String,
@@ -1647,7 +1648,7 @@ class P2pKitViewModel internal constructor(
                 sizeBytes = transfer.sizeBytes,
                 peerName = peerName,
                 state = transfer.state.value,
-                bytesTransferred = 0L,
+                bytesTransferred = transfer.bytesTransferred.value,
                 destinationPath = destinationPath,
                 sha256 = null,
                 transfer = transfer
@@ -1729,6 +1730,25 @@ class P2pKitViewModel internal constructor(
                     )
                     if (st.isTerminal()) {
                         completed = st is FileTransferState.Completed
+                        when (st) {
+                            is FileTransferState.Rejected -> {
+                                val detail = st.reason?.takeIf { it.isNotBlank() }
+                                    ?.let { " — ${it.take(200)}" }.orEmpty()
+                                appendSystemMessage("file transfer '${transfer.name}' rejected$detail")
+                            }
+                            is FileTransferState.Cancelled -> {
+                                val detail = st.reason?.takeIf { it.isNotBlank() }
+                                    ?.let { " — ${it.take(200)}" }.orEmpty()
+                                appendSystemMessage("file transfer '${transfer.name}' cancelled$detail")
+                            }
+                            is FileTransferState.Failed -> {
+                                val detail = (
+                                    st.error.message ?: st.error::class.simpleName ?: "unknown error"
+                                ).take(200)
+                                appendSystemMessage("file transfer '${transfer.name}' failed — $detail")
+                            }
+                            else -> Unit
+                        }
                         true
                     } else {
                         false
@@ -1737,6 +1757,7 @@ class P2pKitViewModel internal constructor(
             } finally {
                 withContext(NonCancellable) {
                     bytesJob.cancelAndJoin()
+                    updateRowBytes(key, transfer.bytesTransferred.value)
                     if (completed && destination != null) {
                         recordTemporaryFileEvent(
                             peerId = transfer.peer.id.value,

@@ -3,14 +3,18 @@ package dev.p2pkit.sample.desktop.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -49,6 +53,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -92,6 +97,7 @@ import dev.p2pkit.core.P2pState
 import dev.p2pkit.core.Peer
 import dev.p2pkit.core.PeerAuthorizationPolicy
 import dev.p2pkit.core.PeerFingerprint
+import dev.p2pkit.core.Platform
 import dev.p2pkit.core.ReconnectPolicy
 import dev.p2pkit.core.SecurityMode
 import dev.p2pkit.core.dsl.jvmSecureIdentityStore
@@ -469,14 +475,21 @@ internal fun DesktopSampleScreen(
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f)
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.ItemGap),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Button(onClick = onOpenDiagnostics, enabled = navigationEnabled) { Text("Diagnostics") }
                     Button(onClick = onOpenRpc, enabled = navigationEnabled && canOpenRpc) { Text("RPC") }
                 }
             }
         }
         if (isRunning || !canOpenRpc) {
-            Text("Stop the room session before opening RPC.", modifier = Modifier.padding(horizontal = 12.dp))
+            Text(
+                text = "Stop the room session before opening RPC.",
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(horizontal = Dimens.ScreenPadding, vertical = Dimens.LineGap)
+            )
         }
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             if (isRunning) RoomScreen(state) else SetupScreen(state)
@@ -576,6 +589,8 @@ internal class DesktopP2pState(
     val peers: StateFlow<List<Peer>> = _peers.asStateFlow()
 
     val connectedSessions: SnapshotStateList<P2pSession> = mutableStateListOf()
+    private val authenticatedPeers = mutableStateMapOf<String, Peer>()
+    fun authenticatedPeer(peerId: String): Peer? = authenticatedPeers[peerId]
     val roomMessages: SnapshotStateList<RoomMessage> = mutableStateListOf()
     val targetedPeerIds: SnapshotStateList<String> = mutableStateListOf()
     val logTail: SnapshotStateList<String> = mutableStateListOf()
@@ -1098,6 +1113,7 @@ internal class DesktopP2pState(
         pendingConnectPeerIds.clear()
         targetedPeerIds.clear()
         roomMessages.clear()
+        authenticatedPeers.clear()
         fileTransfers.clear()
         val offersToReject = pendingFileOffers.toList()
         pendingFileOffers.clear()
@@ -1236,6 +1252,7 @@ internal class DesktopP2pState(
 
     fun rejectFileOffer(key: SessionTransferKey) {
         val pending = transferOffers.take(key) ?: return
+        appendSystemMessage("rejected file '${pending.name}' from ${pending.peerName}")
         diagnostics.transfer(
             peerId = pending.offer.peer.id.value,
             transferId = pending.id,
@@ -1402,7 +1419,7 @@ internal class DesktopP2pState(
                 sizeBytes = transfer.sizeBytes,
                 peerName = peerName,
                 state = transfer.state.value,
-                bytesTransferred = 0L,
+                bytesTransferred = transfer.bytesTransferred.value,
                 destinationPath = null,
                 sha256 = null,
                 transfer = transfer
@@ -1437,7 +1454,7 @@ internal class DesktopP2pState(
                 sizeBytes = transfer.sizeBytes,
                 peerName = peerName,
                 state = transfer.state.value,
-                bytesTransferred = 0L,
+                bytesTransferred = transfer.bytesTransferred.value,
                 destinationPath = destinationPath,
                 sha256 = null,
                 transfer = transfer
@@ -1553,16 +1570,35 @@ internal class DesktopP2pState(
                 )
                 if (st.isTerminal()) {
                     completed = st is FileTransferState.Completed
+                    when (st) {
+                        is FileTransferState.Rejected -> {
+                            val detail = st.reason?.takeIf { it.isNotBlank() }
+                                ?.let { " — ${it.take(200)}" }.orEmpty()
+                            appendSystemMessage("file transfer '${transfer.name}' rejected$detail")
+                        }
+                        is FileTransferState.Cancelled -> {
+                            val detail = st.reason?.takeIf { it.isNotBlank() }
+                                ?.let { " — ${it.take(200)}" }.orEmpty()
+                            appendSystemMessage("file transfer '${transfer.name}' cancelled$detail")
+                        }
+                        is FileTransferState.Failed -> {
+                            val detail = (
+                                st.error.message ?: st.error::class.simpleName ?: "unknown error"
+                            ).take(200)
+                            appendSystemMessage("file transfer '${transfer.name}' failed — $detail")
+                        }
+                        else -> Unit
+                    }
                     true
                 } else {
                     false
                 }
             }
-            // Snap the byte counter to its final value before the collector dies.
-            updateRowBytes(key, transfer.bytesTransferred.value)
         } finally {
             withContext(NonCancellable) {
                 bytesJob.cancelAndJoin()
+                // Snap the byte counter to its final value after the collector stops.
+                updateRowBytes(key, transfer.bytesTransferred.value)
                 onFinally?.invoke(completed)
             }
         }
@@ -1677,6 +1713,7 @@ internal class DesktopP2pState(
                 session.state.value.toString()
             )
             connectedSessions.add(session)
+            authenticatedPeers[session.peer.id.value] = session.peer
             appendSystemMessage("connected to ${session.peer.name}")
             System.err.println("[p2pkit] room: session added ${session.peer.consoleId}")
             val jobs = mutableListOf<Job>()
@@ -1733,7 +1770,7 @@ internal class DesktopP2pState(
             jobs += scope.launch {
                 var previous: String? = null
                 session.state.collect { st ->
-                    System.err.println("[p2pkit] session ${session.peer.consoleId} → $st")
+                    System.err.println("[p2pkit] session ${session.peer.consoleId} -> $st")
                     diagnostics.connection(
                         session.id,
                         session.peer.id.value,
@@ -2157,7 +2194,7 @@ private fun RoomScreen(state: DesktopP2pState) {
                 )
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().height(220.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
                     verticalArrangement = Arrangement.spacedBy(Dimens.ItemGap)
                 ) {
                     items(peers, key = { it.id.value }) { peer ->
@@ -2167,8 +2204,21 @@ private fun RoomScreen(state: DesktopP2pState) {
                         val session = state.connectedSessions
                             .firstOrNull { it.peer.id.value == peer.id.value }
                         val sessionState = if (session != null) session.state.collectAsState().value else null
+                        val resolvedPeer = session?.peer ?: state.authenticatedPeer(peer.id.value)
+                        val displayPeer = if (resolvedPeer != null && peer.name.startsWith("manual:")) {
+                            peer.copy(
+                                name = resolvedPeer.name,
+                                platform = if (peer.platform == Platform.UNKNOWN) {
+                                    resolvedPeer.platform
+                                } else {
+                                    peer.platform
+                                }
+                            )
+                        } else {
+                            peer
+                        }
                         PeerCard(
-                            peer = peer,
+                            peer = displayPeer,
                             sessionState = sessionState,
                             isConnecting = state.pendingConnectPeerIds.contains(peer.id.value),
                             onConnect = { state.connect(peer) }
@@ -2193,7 +2243,7 @@ private fun RoomScreen(state: DesktopP2pState) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(200.dp)
+                    .height(160.dp)
                     .clip(Dimens.PanelShape)
                     .background(MaterialTheme.colorScheme.surfaceVariant)
                     .padding(Dimens.PanelPadding)
@@ -2223,158 +2273,187 @@ private fun RoomScreen(state: DesktopP2pState) {
         Spacer(Modifier.width(Dimens.ScreenPadding))
 
         // ---- Right column: room chips + timeline + input ----
-        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            val connected = state.connectedSessions.toList()
-            // AUDIT-2026-06 (A-G9-samples-desktop-ios-27): collect each session's
-            // state exactly once, keyed by session id, instead of calling
-            // collectAsState inside a short-circuiting any{} — subscription count
-            // and positions stay stable across recompositions.
-            val sessionStates = connected.map { session ->
-                key(session.id) { session.state.collectAsState().value }
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val compactHeight = maxHeight < 420.dp
+            val rightColumnModifier = if (compactHeight) {
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            } else {
+                Modifier.fillMaxSize()
             }
-            // AUDIT-2026-06 (D-G9-samples-desktop-ios-09): only sessions actually
-            // in ConnectionState.Connected count as connected.
-            val connectedCount = sessionStates.count { it == ConnectionState.Connected }
-            if (connected.isNotEmpty()) {
-                Text(
-                    text = "Room ($connectedCount of ${connected.size} connected)",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Spacer(Modifier.height(Dimens.LabelGap))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(Dimens.ItemGap)) {
-                    items(connected, key = { it.id }) { session ->
-                        ConnectedPeerChip(
-                            session = session,
-                            isTargeted = state.targetedPeerIds.contains(session.peer.id.value),
-                            onToggleTarget = { state.togglePeerTarget(session.peer.id.value) },
-                            onCloseSession = { state.closeSession(session.peer.id.value) },
-                            onSendFile = {
-                                val file = pickFile()
-                                if (file != null) state.sendFile(session.peer.id.value, file)
-                                else state.notifyFilePickerCancelled(session.peer.id.value)
-                            }
-                        )
-                    }
-                    item {
-                        if (state.targetedPeerIds.isNotEmpty()) {
-                            AssistChip(
-                                onClick = state::clearPeerTargets,
-                                label = { Text("Clear targets") },
-                                colors = AssistChipDefaults.assistChipColors()
+            Column(modifier = rightColumnModifier) {
+                val connected = state.connectedSessions.toList()
+                // AUDIT-2026-06 (A-G9-samples-desktop-ios-27): collect each session's
+                // state exactly once, keyed by session id, instead of calling
+                // collectAsState inside a short-circuiting any{} — subscription count
+                // and positions stay stable across recompositions.
+                val sessionStates = connected.map { session ->
+                    key(session.id) { session.state.collectAsState().value }
+                }
+                // AUDIT-2026-06 (D-G9-samples-desktop-ios-09): only sessions actually
+                // in ConnectionState.Connected count as connected.
+                val connectedCount = sessionStates.count { it == ConnectionState.Connected }
+                if (connected.isNotEmpty()) {
+                    Text(
+                        text = "Room ($connectedCount of ${connected.size} connected)",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Spacer(Modifier.height(Dimens.LabelGap))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(Dimens.ItemGap)) {
+                        items(connected, key = { it.id }) { session ->
+                            ConnectedPeerChip(
+                                session = session,
+                                isTargeted = state.targetedPeerIds.contains(session.peer.id.value),
+                                onToggleTarget = { state.togglePeerTarget(session.peer.id.value) },
+                                onCloseSession = { state.closeSession(session.peer.id.value) },
+                                onSendFile = {
+                                    val file = pickFile()
+                                    if (file != null) state.sendFile(session.peer.id.value, file)
+                                    else state.notifyFilePickerCancelled(session.peer.id.value)
+                                }
                             )
                         }
-                    }
-                }
-            } else {
-                Text(
-                    text = "Tap Connect on a peer to start a room.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-
-            if (state.pendingFileOffers.isNotEmpty()) {
-                Spacer(Modifier.height(Dimens.SectionGap))
-                Text(
-                    text = "Incoming file offers (${state.pendingFileOffers.size})",
-                    style = MaterialTheme.typography.titleSmall
-                )
-                Spacer(Modifier.height(Dimens.LabelGap))
-                Column(verticalArrangement = Arrangement.spacedBy(Dimens.LabelGap)) {
-                    state.pendingFileOffers.toList().forEach { offer ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("${offer.name} from ${offer.peerName}", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${offer.sizeBytes} bytes — consent required", style = MaterialTheme.typography.labelSmall)
+                        item {
+                            if (state.targetedPeerIds.isNotEmpty()) {
+                                AssistChip(
+                                    onClick = state::clearPeerTargets,
+                                    label = { Text("Clear targets") },
+                                    colors = AssistChipDefaults.assistChipColors()
+                                )
                             }
-                            TextButton(onClick = { state.acceptFileOffer(offer.key) }) { Text("Accept") }
-                            TextButton(onClick = { state.rejectFileOffer(offer.key) }) { Text("Reject") }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Tap Connect on a peer to start a room.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+
+                if (state.pendingFileOffers.isNotEmpty()) {
+                    Spacer(Modifier.height(Dimens.ItemGap))
+                    Text(
+                        text = "Incoming file offers (${state.pendingFileOffers.size})",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Spacer(Modifier.height(Dimens.LabelGap))
+                    Column(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 120.dp),
+                        verticalArrangement = Arrangement.spacedBy(Dimens.LabelGap)
+                    ) {
+                        state.pendingFileOffers.toList().forEach { offer ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "${offer.name} from ${offer.peerName}",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${offer.sizeBytes} bytes — consent required",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                TextButton(onClick = { state.acceptFileOffer(offer.key) }) { Text("Accept") }
+                                TextButton(onClick = { state.rejectFileOffer(offer.key) }) { Text("Reject") }
+                            }
                         }
                     }
                 }
-            }
 
-            if (state.fileTransfers.isNotEmpty()) {
-                Spacer(Modifier.height(Dimens.SectionGap))
-                Text(
-                    text = "File transfers (${state.fileTransfers.size})",
-                    style = MaterialTheme.typography.titleSmall
-                )
-                Spacer(Modifier.height(Dimens.LabelGap))
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().height(140.dp),
-                    verticalArrangement = Arrangement.spacedBy(Dimens.LabelGap)
-                ) {
-                    items(state.fileTransfers.toList(), key = { it.key.stableId }) { row ->
-                        FileTransferRowView(row = row, onCancel = { state.cancelFileTransfer(row.key) })
+                if (state.fileTransfers.isNotEmpty()) {
+                    Spacer(Modifier.height(Dimens.ItemGap))
+                    Text(
+                        text = "File transfers (${state.fileTransfers.size})",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Spacer(Modifier.height(Dimens.LabelGap))
+                    val transfersListState = rememberLazyListState()
+                    val transferSnapshot = state.fileTransfers.toList()
+                    LaunchedEffect(transferSnapshot.firstOrNull()?.key) {
+                        if (transferSnapshot.isNotEmpty()) {
+                            transfersListState.scrollToItem(0)
+                        }
+                    }
+                    LazyColumn(
+                        state = transfersListState,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 150.dp),
+                        verticalArrangement = Arrangement.spacedBy(Dimens.LabelGap)
+                    ) {
+                        items(transferSnapshot, key = { it.key.stableId }) { row ->
+                            FileTransferRowView(row = row, onCancel = { state.cancelFileTransfer(row.key) })
+                        }
                     }
                 }
-            }
 
-            Spacer(Modifier.height(Dimens.SectionGap))
+                Spacer(Modifier.height(Dimens.ItemGap))
 
-            Text(text = "Timeline", style = MaterialTheme.typography.titleSmall)
-            Spacer(Modifier.height(Dimens.LabelGap))
-            // AUDIT-2026-06 (D-G9-samples-desktop-ios-10): auto-scroll to the
-            // newest entry on every append (message ids are monotonic).
-            val timelineListState = rememberLazyListState()
-            LaunchedEffect(state.roomMessages.lastOrNull()?.id) {
-                if (state.roomMessages.isNotEmpty()) {
-                    timelineListState.animateScrollToItem(state.roomMessages.size - 1)
+                Text(text = "Timeline", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(Dimens.LabelGap))
+                // AUDIT-2026-06 (D-G9-samples-desktop-ios-10): auto-scroll to the
+                // newest entry on every append (message ids are monotonic).
+                val timelineListState = rememberLazyListState()
+                LaunchedEffect(state.roomMessages.lastOrNull()?.id) {
+                    if (state.roomMessages.isNotEmpty()) {
+                        timelineListState.animateScrollToItem(state.roomMessages.size - 1)
+                    }
                 }
-            }
-            LazyColumn(
-                state = timelineListState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(380.dp)
-                    .clip(Dimens.PanelShape)
-                    // AUDIT-2026-06 (C-G9-samples-desktop-ios-29): same panel role
-                    // as the log strip (surface blended into the window background).
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(Dimens.PanelPadding),
-                verticalArrangement = Arrangement.spacedBy(Dimens.LineGap)
-            ) {
-                items(state.roomMessages.toList(), key = { it.id }) { line ->
-                    RoomLine(line)
+                val timelineModifier = if (compactHeight) {
+                    Modifier.fillMaxWidth().height(160.dp)
+                } else {
+                    Modifier.fillMaxWidth().weight(1f)
                 }
-            }
+                LazyColumn(
+                    state = timelineListState,
+                    modifier = timelineModifier
+                        .clip(Dimens.PanelShape)
+                        // AUDIT-2026-06 (C-G9-samples-desktop-ios-29): same panel role
+                        // as the log strip (surface blended into the window background).
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(Dimens.PanelPadding),
+                    verticalArrangement = Arrangement.spacedBy(Dimens.LineGap)
+                ) {
+                    items(state.roomMessages.toList(), key = { it.id }) { line ->
+                        RoomLine(line)
+                    }
+                }
 
-            Spacer(Modifier.height(Dimens.ItemGap))
+                Spacer(Modifier.height(Dimens.ItemGap))
 
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it },
-                label = { Text("Message") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(Dimens.ItemGap))
-            val targetCount = state.targetedPeerIds.size
-            val sendLabel = when {
-                connectedCount == 0 -> "No peers connected"
-                targetCount == 0 -> "Broadcast ($connectedCount)"
-                else -> "Send to $targetCount"
-            }
-            // Only enable Send when at least one session is actually in
-            // ConnectionState.Connected — Connecting/Reconnecting peers
-            // would silently drop the send at the SDK level.
-            // AUDIT-2026-06 (A-G9-samples-desktop-ios-27): derived from the stable
-            // per-session snapshots collected above, not collectAsState-in-any{}.
-            val hasConnectedSession = connectedCount > 0
-            Button(
-                onClick = {
-                    val text = draft.trim()
-                    if (text.isEmpty()) return@Button
-                    draft = ""
-                    state.sendRoomMessage(text)
-                },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = hasConnectedSession && draft.trim().isNotEmpty() && !isStopping
-            ) {
-                Text(sendLabel)
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = { Text("Message") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(Dimens.ItemGap))
+                val targetCount = state.targetedPeerIds.size
+                val sendLabel = when {
+                    connectedCount == 0 -> "No peers connected"
+                    targetCount == 0 -> "Broadcast ($connectedCount)"
+                    else -> "Send to $targetCount"
+                }
+                // Only enable Send when at least one session is actually in
+                // ConnectionState.Connected — Connecting/Reconnecting peers
+                // would silently drop the send at the SDK level.
+                // AUDIT-2026-06 (A-G9-samples-desktop-ios-27): derived from the stable
+                // per-session snapshots collected above, not collectAsState-in-any{}.
+                val hasConnectedSession = connectedCount > 0
+                Button(
+                    onClick = {
+                        val text = draft.trim()
+                        if (text.isEmpty()) return@Button
+                        draft = ""
+                        state.sendRoomMessage(text)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = hasConnectedSession && draft.trim().isNotEmpty() && !isStopping
+                ) {
+                    Text(sendLabel)
+                }
             }
         }
     }
@@ -2417,10 +2496,11 @@ private fun StatusHeader(
             text = "state: ${kitState::class.simpleName}",
             style = MaterialTheme.typography.bodySmall
         )
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(Dimens.SectionGap),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(Dimens.LabelGap),
+            itemVerticalAlignment = Alignment.CenterVertically
         ) {
             LabelledSwitch(label = "Advertise", checked = advertising, onToggle = onToggleAdvertising)
             LabelledSwitch(label = "Discover", checked = discovering, onToggle = onToggleDiscovery)
@@ -2489,8 +2569,15 @@ private fun ConnectedPeerChip(
                 Text("${session.peer.name} · ${state.name.lowercase()}")
             },
             trailingIcon = {
-                IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "Session actions")
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(24.dp)
+                ) {
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = "Session actions",
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         )
@@ -2522,31 +2609,33 @@ private fun FileTransferRowView(row: FileTransferRow, onCancel: () -> Unit) {
     val arrow = if (row.direction == FileTransferDirection.Outgoing) "↑" else "↓"
     val sizeKb = row.sizeBytes / 1024
     val sentKb = row.bytesTransferred / 1024
-    val pct = if (row.sizeBytes > 0) ((row.bytesTransferred * 100) / row.sizeBytes).toInt() else 0
+    val pct = if (row.sizeBytes > 0) {
+        ((row.bytesTransferred * 100) / row.sizeBytes).toInt()
+    } else if (state is FileTransferState.Completed) {
+        100
+    } else {
+        0
+    }
     Card(modifier = Modifier.fillMaxWidth()) {
         // AUDIT-2026-06 (C-G9-samples-desktop-ios-29): same card padding as PeerCard.
         Column(modifier = Modifier.padding(Dimens.CardPadding)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "$arrow ${row.name}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${row.peerName} · ${state.label()}",
-                    style = MaterialTheme.typography.labelSmall
-                )
-            }
+            Text(
+                text = "$arrow ${row.name}",
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${row.peerName} · ${state.label(row.direction)}",
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
             Text(
                 text = "$sentKb / $sizeKb KiB ($pct%)",
                 style = MaterialTheme.typography.labelSmall
             )
-            if (row.destinationPath != null) {
+            if (state is FileTransferState.Completed && row.destinationPath != null) {
                 Text(
                     text = "saved to ${row.destinationPath}",
                     style = MaterialTheme.typography.labelSmall,
@@ -2570,14 +2659,17 @@ private fun FileTransferRowView(row: FileTransferRow, onCancel: () -> Unit) {
     }
 }
 
-private fun FileTransferState.label(): String = when (this) {
+private fun FileTransferState.label(direction: FileTransferDirection): String = when (this) {
     is FileTransferState.Offered -> "offered"
     is FileTransferState.Accepted -> "accepted"
-    is FileTransferState.Sending -> "sending ${"%.0f".format(progress * 100)}%"
+    is FileTransferState.Sending -> {
+        val verb = if (direction == FileTransferDirection.Outgoing) "sending" else "receiving"
+        "$verb ${"%.0f".format(progress * 100)}%"
+    }
     is FileTransferState.Completed -> "completed"
-    is FileTransferState.Rejected -> "rejected" + (reason?.let { " — $it" } ?: "")
-    is FileTransferState.Cancelled -> "cancelled" + (reason?.let { " — $it" } ?: "")
-    is FileTransferState.Failed -> "failed — ${error.message ?: error::class.simpleName}"
+    is FileTransferState.Rejected -> "rejected" + (reason?.let { " — ${it.take(200)}" } ?: "")
+    is FileTransferState.Cancelled -> "cancelled" + (reason?.let { " — ${it.take(200)}" } ?: "")
+    is FileTransferState.Failed -> "failed — ${(error.message ?: error::class.simpleName.toString()).take(200)}"
 }
 
 @Composable
@@ -2612,9 +2704,12 @@ private fun ManualPeerSection(
     Text(text = "Manual peer (mDNS fallback)", style = MaterialTheme.typography.titleSmall)
     Spacer(Modifier.height(Dimens.LabelGap))
     if (manualInfo != null) {
-        val hosts = manualInfo.hostAddresses.joinToString(", ")
+        val endpoints = manualInfo.hostAddresses.joinToString(", ") { addr ->
+            if (':' in addr && !addr.startsWith('[')) "[$addr]:${manualInfo.port}"
+            else "$addr:${manualInfo.port}"
+        }
         Text(
-            text = "Local: $hosts : ${manualInfo.port}",
+            text = "Local: $endpoints",
             style = MaterialTheme.typography.bodySmall,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
@@ -2631,7 +2726,20 @@ private fun ManualPeerSection(
         OutlinedTextField(
             value = input,
             onValueChange = { input = it },
-            label = { Text("Connect host:port p2f1-fingerprint") },
+            label = {
+                Text(
+                    text = "Connect host:port",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            placeholder = {
+                Text(
+                    text = "192.168.1.5:49152 p2f1-…",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
             singleLine = true,
             enabled = !isManualDialing,
             modifier = Modifier.weight(1f).padding(end = Dimens.ItemGap)
@@ -2665,11 +2773,18 @@ private fun PeerCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
-                Text(text = peer.name, style = MaterialTheme.typography.titleSmall)
+            Column(modifier = Modifier.weight(1f).padding(end = Dimens.ItemGap)) {
+                Text(
+                    text = peer.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Text(
                     text = "${peer.platform} · ${peer.id.value.take(8)}…",
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             // AUDIT-2026-06 (D-G9-samples-desktop-ios-09): "Connected" only when the

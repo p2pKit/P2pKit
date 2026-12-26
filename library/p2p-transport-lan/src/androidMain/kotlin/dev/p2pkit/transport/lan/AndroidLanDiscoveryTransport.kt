@@ -550,7 +550,16 @@ internal class AndroidLanDiscoveryTransport(
                         "ensureJmdns: active $selected " +
                             Log.describeNetwork(connectivity, selected.network)
                     )
-                    Log.d(TAG, "ensureJmdns: NICs:${Log.describeInterfaces()}")
+                    if (Log.enabled) {
+                        val nicLines = Log.describeInterfaceLines()
+                        if (nicLines.isEmpty()) {
+                            Log.d(TAG, "ensureJmdns: NICs: (none)")
+                        } else {
+                            nicLines.forEach { nic ->
+                                Log.d(TAG, "ensureJmdns: NIC $nic")
+                            }
+                        }
+                    }
                 }
                 val fresh = handleCreator.create {
                     JmDNS.create(selected.address, selected.address.hostAddress)

@@ -54,9 +54,9 @@ def check_policy(inputs)
     }
     steps = job.fetch("steps")
     darwinkit_common = [
-        "Check out pinned DarwinKit v1.2.2 scripts for Linux Apple qualification",
+        "Check out pinned DarwinKit v1.2.3 scripts for Linux Apple qualification",
         "Stage DarwinKit scripts outside workspace and prepare mount directories",
-        "Install DarwinKit v1.2.2 toolchain on ubuntu-24.04",
+        "Install DarwinKit v1.2.3 toolchain on ubuntu-24.04",
         "Prepare DarwinKit LLVM 20, private Apple SDK, and Kotlin overlay on ubuntu-24.04",
     ]
     central_mirror = "Configure Maven Central read-through mirror for Linux Gradle lanes"

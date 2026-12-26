@@ -657,7 +657,16 @@ internal class JvmLanDiscoveryTransport(
                     (if (forRebind) "rebindNow: rebinding onto " else "ensureJmdns: binding onto ") +
                         selected
                 )
-                JvmLanDiag.log("nic", "local interfaces:${JvmLanDiag.describeInterfaces()}")
+                if (JvmLanDiag.enabled) {
+                    val nicLines = JvmLanDiag.describeInterfaceLines()
+                    if (nicLines.isEmpty()) {
+                        JvmLanDiag.log("nic", "local interfaces: (no interfaces enumerated)")
+                    } else {
+                        nicLines.forEach { nic ->
+                            JvmLanDiag.log("nic", "local interface: $nic")
+                        }
+                    }
+                }
                 val fresh = handleCreator.create {
                     // Supplying the numeric address as JmDNS's name prevents
                     // its constructor from performing reverse-DNS hostname

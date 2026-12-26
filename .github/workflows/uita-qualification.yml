@@ -348,6 +348,7 @@ jobs:
           adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
           adb -s emulator-5554 shell wm dismiss-keyguard
           adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 0
+          adb -s emulator-5554 logcat -G 16M || true
           adb -s emulator-5554 logcat -c
       - name: Prepare ephemeral bearer token, live peer, and observer
         id: prep
@@ -411,7 +412,15 @@ jobs:
         if: always()
         run: |
           if [[ -d "$RUNNER_TEMP/uita-android" ]]; then
-            adb -s emulator-5554 logcat -d -v time > "$RUNNER_TEMP/uita-android/app.log" 2>&1 || true
+            APP_PID="$(adb -s emulator-5554 shell pidof -s dev.p2pkit.sample.android 2>/dev/null | tr -d '\r' || true)"
+            {
+              adb -s emulator-5554 logcat -d -v threadtime -s P2pKitLAN:V P2pKitFrame:V p2pkit:V AndroidRuntime:E libc:E DEBUG:I || true
+              if [[ -n "$APP_PID" ]]; then
+                echo "=== app System.err (pid=$APP_PID) ==="
+                adb -s emulator-5554 logcat -d -v threadtime --pid="$APP_PID" -s System.err:W || true
+              fi
+            } > "$RUNNER_TEMP/uita-android/app.log" 2>&1
+            adb -s emulator-5554 logcat -d -v threadtime > "$RUNNER_TEMP/uita-android/logcat-full.log" 2>&1 || true
           fi
       - name: Scrub token
         if: always()
@@ -425,6 +434,7 @@ jobs:
             ${{ runner.temp }}/uita-android/observer.log
             ${{ runner.temp }}/uita-android/peer.log
             ${{ runner.temp }}/uita-android/app.log
+            ${{ runner.temp }}/uita-android/logcat-full.log
           if-no-files-found: warn
           retention-days: 14
 
@@ -447,11 +457,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Check out pinned DarwinKit v1.2.2 scripts
+      - name: Check out pinned DarwinKit v1.2.3 scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ios-linux/darwinkit
-          ref: 634034c08763f3de3c4d60ad5fc700d63289be6c
+          ref: 8eff66f98f3f122127773d86699d004a95bf9f54
           path: _darwinkit_src
           persist-credentials: false
       - name: Check out pinned ui-test-actions v5.9.0 SDK
@@ -487,8 +497,8 @@ jobs:
       - name: Prepare /mnt/x86sim and /mnt/darwinkit directories for runner user
         run: |
           sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit /mnt/x86sim /mnt/x86sim/data /mnt/x86sim/cache /mnt/x86sim/data/applesim
-      - name: Install DarwinKit v1.2.2 toolchain on ubuntu-24.04
-        uses: ios-linux/darwinkit/actions/setup-toolchain@634034c08763f3de3c4d60ad5fc700d63289be6c
+      - name: Install DarwinKit v1.2.3 toolchain on ubuntu-24.04
+        uses: ios-linux/darwinkit/actions/setup-toolchain@8eff66f98f3f122127773d86699d004a95bf9f54
         with:
           install_xtool: 'true'
           install_x86sim: 'true'
@@ -531,12 +541,13 @@ jobs:
       - name: Extract applesim, boot x86sim iOS Simulator, and install P2pKitSample.app
         run: |
           set -euo pipefail
+          mkdir -m 700 -p "$RUNNER_TEMP/uita-ios-x86sim"
           x86sim ctl xip applesim "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
           rm -f "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg"
           x86sim runtime fetch "$IOS_BUILD"
           x86sim device create --model 'iPhone 17 Pro' --ios "$IOS_BUILD" p2pkit-uita
           x86sim fidelity p2pkit-uita fast
-          timeout 300 x86sim start p2pkit-uita --wait 120
+          timeout 300 x86sim start p2pkit-uita --wait 120 2>&1 | tee "$RUNNER_TEMP/uita-ios-x86sim/x86sim-boot.log"
           timeout 620 x86sim --phone p2pkit-uita wait home 600
           x86sim --phone p2pkit-uita install "$RUNNER_TEMP/P2pKitSample.app"
       - name: Prepare ephemeral bearer token, live peer, and observer
@@ -583,7 +594,7 @@ jobs:
           app-ids: dev.p2pkit.sample
           launch: |
             for i in 1 2 3; do
-              if x86sim --phone p2pkit-uita launch dev.p2pkit.sample; then
+              if x86sim --phone p2pkit-uita launch dev.p2pkit.sample >> "$RUNNER_TEMP/uita-ios-x86sim/launch.log" 2>&1; then
                 exit 0
               fi
               sleep 5
@@ -601,6 +612,35 @@ jobs:
           echo "=== REPORT ==="
           cat "$work/out/uita-report.json" || true
           test "$(cat "$work/observer.exit")" = "0"
+      - name: Capture iOS x86sim app and simulator logs
+        if: always()
+        run: |
+          work="$RUNNER_TEMP/uita-ios-x86sim"
+          mkdir -m 700 -p "$work"
+          {
+            echo "=== x86sim app-state ==="
+            timeout 15 x86sim --phone p2pkit-uita app-state dev.p2pkit.sample 2>&1 || true
+            echo "=== x86sim ps ==="
+            timeout 15 x86sim --phone p2pkit-uita ps 2>&1 || true
+            echo "=== x86sim logs dev.p2pkit.sample ==="
+            timeout 30 x86sim --phone p2pkit-uita logs dev.p2pkit.sample --lines 2000 2>&1 || true
+          } > "$work/app.log"
+          {
+            if [[ -f "$work/x86sim-boot.log" ]]; then
+              echo "=== x86sim-boot.log ==="
+              cat "$work/x86sim-boot.log"
+            fi
+            if [[ -f "$work/launch.log" ]]; then
+              echo "=== launch.log ==="
+              cat "$work/launch.log"
+            fi
+            if [[ -d "$X86SIM_DATA" ]]; then
+              while IFS= read -r -d '' log_file; do
+                echo "=== ${log_file} ==="
+                tail -n 300 "$log_file" || true
+              done < <(find "$X86SIM_DATA" -maxdepth 4 -type f -name '*.log' ! -name '*demoapp*' -print0 2>/dev/null || true)
+            fi
+          } > "$work/x86sim.log" 2>&1 || true
       - name: Stop x86sim, scrub temporary Apple inputs, and restore sysctl
         if: always()
         run: |
@@ -618,5 +658,7 @@ jobs:
             ${{ runner.temp }}/uita-ios-x86sim/out
             ${{ runner.temp }}/uita-ios-x86sim/observer.log
             ${{ runner.temp }}/uita-ios-x86sim/peer.log
+            ${{ runner.temp }}/uita-ios-x86sim/app.log
+            ${{ runner.temp }}/uita-ios-x86sim/x86sim.log
           if-no-files-found: warn
           retention-days: 14
