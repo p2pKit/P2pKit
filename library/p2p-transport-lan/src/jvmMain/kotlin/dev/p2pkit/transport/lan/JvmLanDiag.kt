@@ -58,7 +58,7 @@ public object JvmLanDiag {
     public fun log(tag: String, message: String) {
         if (!enabled) return
         val safeTag = sanitizeLanDiagnostic(tag)
-        val safeMessage = sanitizeLanDiagnostic(message)
+        val safeMessage = sanitizeLanDiagnostic(message, maxChars = MAX_DIAGNOSTIC_LINE_CHARS)
         val line = "P2pKitLAN [${System.currentTimeMillis() % 1_000_000}][$safeTag] $safeMessage"
         _events.tryEmit(line)
         println(line)
@@ -70,33 +70,32 @@ public object JvmLanDiag {
         log(tag, message)
     }
 
+    internal fun describeInterfaceLines(): List<String> {
+        val ifaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList() }
+            .getOrNull()
+            .orEmpty()
+        return ifaces.map { ni ->
+            runCatching {
+                val addrs = ni.inetAddresses.toList()
+                    .joinToString(",") { it.hostAddress ?: it.toString() }
+                "${ni.name} \"${ni.displayName}\" " +
+                    "up=${ni.isUp} loopback=${ni.isLoopback} p2p=${ni.isPointToPoint} " +
+                    "virtual=${ni.isVirtual} multicast=${ni.supportsMulticast()} mtu=${ni.mtu} " +
+                    "addrs=[$addrs]"
+            }.getOrElse { "${ni.name} (inspect failed: ${it.message})" }
+        }
+    }
+
     /**
-     * Multi-line dump of every local network interface: name, flags
+     * Summary dump of every local network interface: name, flags
      * (up / loopback / point-to-point / virtual / multicast), MTU, and bound
      * addresses. Logged at JmDNS bind time so a wrong-interface bind (a VPN /
      * virtual / loopback NIC, or — on a tethered laptop — a cellular-backed
      * interface) is visible in the trail (Issue #2). Each accessor is wrapped
      * because `NetworkInterface` getters throw `SocketException`.
      */
-    public fun describeInterfaces(): String = buildString {
-        val ifaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList() }
-            .getOrNull()
-            .orEmpty()
-        if (ifaces.isEmpty()) {
-            append("(no interfaces enumerated)")
-            return@buildString
-        }
-        for (ni in ifaces) {
-            runCatching {
-                val addrs = ni.inetAddresses.toList()
-                    .joinToString(",") { it.hostAddress ?: it.toString() }
-                append(
-                    "\n  - ${ni.name} \"${ni.displayName}\" " +
-                        "up=${ni.isUp} loopback=${ni.isLoopback} p2p=${ni.isPointToPoint} " +
-                        "virtual=${ni.isVirtual} multicast=${ni.supportsMulticast()} mtu=${ni.mtu} " +
-                        "addrs=[$addrs]"
-                )
-            }.onFailure { append("\n  - ${ni.name} (inspect failed: ${it.message})") }
-        }
-    }
+    public fun describeInterfaces(): String =
+        describeInterfaceLines().joinToString(" | ").ifEmpty { "(no interfaces enumerated)" }
+
+    private const val MAX_DIAGNOSTIC_LINE_CHARS: Int = 512
 }

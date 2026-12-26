@@ -87,6 +87,35 @@ class ConsolePrivacyTest {
             home.deleteRecursively()
         }
     }
+
+    @Test
+    fun sessionStateTransitionsEmitPureAsciiUnderCp1252() = runBlocking {
+        val home = Files.createTempDirectory("p2pkit-desktop-cp1252-test").toFile()
+        val owner = SupervisorJob()
+        val scope = CoroutineScope(Dispatchers.Unconfined + owner)
+        val state = DesktopP2pState(scope, home)
+        val original = System.err
+        val output = ByteArrayOutputStream()
+        val stream = PrintStream(output, true, "Cp1252")
+        try {
+            System.setErr(stream)
+            val session = SyntheticSession()
+            state.reconcileSessions(listOf(session), scope)
+            session.state.value = ConnectionState.Closed
+            session.state.value = ConnectionState.Failed
+            val log = output.toString("Cp1252")
+            assertTrue(log.contains("-> Connected"), "expected ASCII arrow for Connected: $log")
+            assertTrue(log.contains("-> Closed"), "expected ASCII arrow for Closed: $log")
+            assertTrue(log.contains("-> Failed"), "expected ASCII arrow for Failed: $log")
+            assertFalse(log.contains("?"), "Cp1252 console output must not mangle UTF-8 glyphs: $log")
+        } finally {
+            owner.cancelAndJoin()
+            state.shutdownIfRunning()
+            System.setErr(original)
+            stream.close()
+            home.deleteRecursively()
+        }
+    }
 }
 
 private class SyntheticSession : P2pSession {

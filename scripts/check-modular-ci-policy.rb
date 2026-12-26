@@ -128,6 +128,7 @@ module ModularCI
       end
       permissions = {'contents' => 'read'}
       permissions['actions'] = 'read' if name == 'rpc-io'
+      permissions['packages'] = 'read' if name == 'rpc-io'
       job = jobs.fetch(name)
       require!(job.keys.sort == (input ? %w[if permissions uses with] : %w[if permissions uses]) &&
                job['if'] == "${{ github.event_name == 'workflow_dispatch' && inputs.component == '#{name}' }}" &&

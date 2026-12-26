@@ -17,6 +17,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -332,6 +334,217 @@ class CloseSemanticsTest {
             connection.releaseWrite.complete(Unit)
             supervisor.cancel()
         }
+    }
+
+    @Test
+    fun observeRawStateWaitsForCompletedReaderEventsBeforeFailing() = runBlocking {
+        // #634 regression: when the reader has already enqueued ProtocolEvent.Close and
+        // completed, a busy dispatcher delaying routeEvents past the 250ms raw-terminal
+        // grace window must NOT allow observeRawState to fail the session.
+        val connection = MutableStateRawConnection()
+        val events = Channel<ProtocolEvent>(Channel.UNLIMITED)
+        val completedReader = Job().apply { complete() }
+        val dispatcher = QueuedDispatcher()
+        val supervisor = SupervisorJob()
+        val session = P2pSessionImpl(
+            id = "delayed-route-events-with-buffered-close",
+            peer = Peer(
+                id = PeerId("test-delayed-route-close"),
+                name = "Test",
+                platform = Platform.JVM_DESKTOP,
+                supportedTransports = setOf(TransportKind.LAN)
+            ),
+            initialConnection = connection,
+            initialEvents = events,
+            initialReaderJob = completedReader,
+            protocol = DefaultP2pProtocol(clock = { systemTimeMillis() }),
+            parentScope = CoroutineScope(Dispatchers.Default + supervisor),
+            keepAlive = KeepAliveConfig(60_000, 120_000),
+            clock = { systemTimeMillis() },
+            logger = P2pLogger.NoOp
+        )
+
+        // Pre-fill Close and close the channel BEFORE starting so the reader is done,
+        // while a slow first PING write delays routeEvents past 250ms.
+        val pongGate = CompletableDeferred<Unit>()
+        connection.onWrite = { pongGate.await() }
+        events.trySend(ProtocolEvent.Ping)
+        events.trySend(ProtocolEvent.Close)
+        events.close()
+
+        session.start()
+        try {
+            connection.setState(ConnectionState.Closed)
+            // Hold routeEvents inside PING->PONG for 400ms (> 250ms RAW_TERMINAL_CLASSIFICATION_GRACE_MS).
+            delay(400)
+            assertEquals(
+                ConnectionState.Connected,
+                session.state.value,
+                "observeRawState must defer while completed reader's buffered Close is draining"
+            )
+            pongGate.complete(Unit)
+            val terminal = withTimeout(5_000) {
+                session.state.first { it == ConnectionState.Closed || it == ConnectionState.Failed }
+            }
+            assertEquals(ConnectionState.Closed, terminal)
+        } finally {
+            pongGate.complete(Unit)
+            dispatcher.runQueued()
+            supervisor.cancel()
+        }
+    }
+
+    @Test
+    fun failedPongReplyStillHonorsQueuedCloseWithoutReconnectHandler() = runBlocking {
+        // #643 regression: if a peer sends PING followed by CLOSE and closes its socket,
+        // failing to write PONG must still drain the queued Close and reach Closed.
+        val connection = MutableStateRawConnection().apply {
+            onWrite = { throw IllegalStateException("broken pipe during PONG") }
+        }
+        val events = Channel<ProtocolEvent>(Channel.UNLIMITED)
+        val completedReader = Job().apply { complete() }
+        val supervisor = SupervisorJob()
+        val session = P2pSessionImpl(
+            id = "failed-pong-with-queued-close",
+            peer = Peer(
+                id = PeerId("test-failed-pong-close"),
+                name = "Test",
+                platform = Platform.JVM_DESKTOP,
+                supportedTransports = setOf(TransportKind.LAN)
+            ),
+            initialConnection = connection,
+            initialEvents = events,
+            initialReaderJob = completedReader,
+            protocol = DefaultP2pProtocol(clock = { systemTimeMillis() }),
+            parentScope = CoroutineScope(Dispatchers.Default + supervisor),
+            keepAlive = KeepAliveConfig(60_000, 120_000),
+            clock = { systemTimeMillis() },
+            logger = P2pLogger.NoOp
+        )
+        events.trySend(ProtocolEvent.Ping)
+        events.trySend(ProtocolEvent.Close)
+        events.close()
+        session.start()
+        try {
+            val terminal = withTimeout(5_000) {
+                session.state.first { it == ConnectionState.Closed || it == ConnectionState.Failed }
+            }
+            assertEquals(
+                ConnectionState.Closed,
+                terminal,
+                "queued CLOSE must win over failed PONG even when reconnectHandler is null"
+            )
+        } finally {
+            supervisor.cancel()
+        }
+    }
+
+    @Test
+    fun remoteCloseFollowedImmediatelyByReadExceptionYieldsClosed() = runBlocking {
+        // #634 pipeline regression: raw transport emits a valid CLOSE frame and immediately
+        // throws a reset exception on the next read while flipping raw state to Failed.
+        val protocol = DefaultP2pProtocol(clock = { systemTimeMillis() })
+        val capture = CapturingRawConnection()
+        protocol.sendClose(capture)
+        val closeWireBytes = capture.written.single()
+
+        val connection = CloseThenThrowRawConnection(closeWireBytes)
+        val supervisor = SupervisorJob()
+        val scope = CoroutineScope(Dispatchers.Default + supervisor)
+        val events = Channel<ProtocolEvent>(capacity = 256, onUndeliveredElement = ProtocolEvent::release)
+        val readerJob = scope.launch {
+            try {
+                protocol.events(connection).collect { events.send(it) }
+                events.close()
+            } catch (failure: Throwable) {
+                events.close(failure)
+            }
+        }
+        val session = P2pSessionImpl(
+            id = "close-then-read-exception",
+            peer = Peer(
+                id = PeerId("test-close-then-reset"),
+                name = "Test",
+                platform = Platform.JVM_DESKTOP,
+                supportedTransports = setOf(TransportKind.LAN)
+            ),
+            initialConnection = connection,
+            initialEvents = events,
+            initialReaderJob = readerJob,
+            protocol = protocol,
+            parentScope = scope,
+            keepAlive = KeepAliveConfig(60_000, 120_000),
+            clock = { systemTimeMillis() },
+            logger = P2pLogger.NoOp
+        )
+        session.start()
+        try {
+            val terminal = withTimeout(5_000) {
+                session.state.first { it == ConnectionState.Closed || it == ConnectionState.Failed }
+            }
+            assertEquals(
+                ConnectionState.Closed,
+                terminal,
+                "CLOSE received before immediate reset exception must classify as Closed"
+            )
+        } finally {
+            supervisor.cancel()
+        }
+    }
+}
+
+private class MutableStateRawConnection : RawConnection {
+    private val _state = MutableStateFlow(ConnectionState.Connected)
+    override val state: StateFlow<ConnectionState> = _state.asStateFlow()
+    var onWrite: suspend (ByteArray) -> Unit = {}
+
+    fun setState(newState: ConnectionState) {
+        _state.value = newState
+    }
+
+    override suspend fun write(bytes: ByteArray) {
+        onWrite(bytes)
+    }
+
+    override fun read(): Flow<ByteArray> = emptyFlow()
+
+    override suspend fun close() {
+        _state.value = ConnectionState.Closed
+    }
+}
+
+private class CapturingRawConnection : RawConnection {
+    private val _state = MutableStateFlow(ConnectionState.Connected)
+    override val state: StateFlow<ConnectionState> = _state.asStateFlow()
+    val written: MutableList<ByteArray> = mutableListOf()
+
+    override suspend fun write(bytes: ByteArray) {
+        written += bytes.copyOf()
+    }
+
+    override fun read(): Flow<ByteArray> = emptyFlow()
+
+    override suspend fun close() {
+        _state.value = ConnectionState.Closed
+    }
+}
+
+private class CloseThenThrowRawConnection(
+    private val closeFrameBytes: ByteArray
+) : RawConnection {
+    private val _state = MutableStateFlow(ConnectionState.Connected)
+    override val state: StateFlow<ConnectionState> = _state.asStateFlow()
+
+    override suspend fun write(bytes: ByteArray) = Unit
+
+    override fun read(): Flow<ByteArray> = flow {
+        emit(closeFrameBytes)
+        _state.value = ConnectionState.Failed
+        throw IllegalStateException("An existing connection was forcibly closed by the remote host")
+    }
+
+    override suspend fun close() {
+        _state.value = ConnectionState.Closed
     }
 }
 

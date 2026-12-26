@@ -1375,11 +1375,32 @@ def failure_diagnostics(root, command_directory, source_commit="HEAD", *, includ
                             consumer_snapshots[index] = values
                 if line.removesuffix(b"\n").removesuffix(b"\r") == b"CONSUMER_DISCOVERY_SNAPSHOT_UNAVAILABLE":
                     categories.add("CONSUMER_DISCOVERY_SNAPSHOT_UNAVAILABLE")
+                consumer_error_types = {
+                    "IllegalStateException": "ILLEGAL_STATE",
+                    "IllegalArgumentException": "ILLEGAL_ARGUMENT",
+                    "AssertionError": "ASSERTION",
+                    "NullPointerException": "NULL_POINTER",
+                    "ClassNotFoundException": "CLASS_NOT_FOUND",
+                    "NoClassDefFoundError": "NO_CLASS_DEF",
+                    "NoSuchFieldException": "NO_SUCH_FIELD",
+                    "NoSuchMethodException": "NO_SUCH_METHOD",
+                    "SecurityException": "SECURITY",
+                    "IOException": "IO",
+                    "SocketException": "SOCKET",
+                    "BindException": "BIND",
+                    "NoRouteToHostException": "NO_ROUTE",
+                    "LinkageError": "LINKAGE",
+                }
                 consumer_failure = re.fullmatch(
-                    rb"consumer-lan failedPhase=(create-kits|advertise-[01]|discover-[01]|capture-owners|"
-                    rb"metadata-[01]|await-peer-[01]) errorType=TimeoutCancellationException\r?\n?", line)
+                    rb"consumer-lan failedPhase=(packaging|create-kits|advertise-[01]|discover-[01]|"
+                    rb"capture-owners|metadata-[01]|await-peer-[01]) errorType=([A-Za-z][A-Za-z0-9_]{0,63})\r?\n?", line)
                 if consumer_failure:
-                    categories.add("CONSUMER_TIMEOUT_" + consumer_failure[1].decode("ascii").upper().replace("-", "_"))
+                    phase_label = consumer_failure[1].decode("ascii").upper().replace("-", "_")
+                    error_type = consumer_failure[2].decode("ascii")
+                    if error_type == "TimeoutCancellationException":
+                        categories.add(f"CONSUMER_TIMEOUT_{phase_label}")
+                    elif error_type in consumer_error_types:
+                        categories.add(f"CONSUMER_FAILURE_{phase_label}_{consumer_error_types[error_type]}")
                 consumer_task = re.fullmatch(rb"> Task :lanJvm:(runEmbeddedJmdns(?:Coexistence(?:UpstreamFirst)?)?Smoke|"
                                              rb"runEmbeddedJmdnsPomSmoke) FAILED\r?\n?", line)
                 if consumer_task:

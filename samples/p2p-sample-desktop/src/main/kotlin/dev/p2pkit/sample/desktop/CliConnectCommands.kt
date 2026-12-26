@@ -6,9 +6,14 @@ import dev.p2pkit.core.P2pSession
 import dev.p2pkit.core.Peer
 import dev.p2pkit.sample.diagnostics.SampleConsole
 import dev.p2pkit.sample.diagnostics.consoleId
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /** The REPL's discovery-connect route, including its local duplicate-attempt guards. */
@@ -22,6 +27,7 @@ internal class CliConnectCommands(
     private val output: (String) -> Unit = ::println,
     private val error: (String) -> Unit = { System.err.println(it) }
 ) {
+    @OptIn(DelicateCoroutinesApi::class)
     fun execute(command: String, input: String): Job? {
         require(command == "connect" || command == "connect-pinned")
         val pin = if (command == "connect-pinned") parsePinnedConnect(kit, input) else null
@@ -59,8 +65,18 @@ internal class CliConnectCommands(
         // attempt is pending. The SDK joins that attempt and checks this caller's
         // pin (or retries a differently-authorized failure); a UI guard cannot.
         var admittedSession: P2pSession? = null
-        return scope.launch {
+        val completed = AtomicBoolean(false)
+        fun completeOnce() {
+            if (completed.compareAndSet(false, true)) {
+                pendingConnects.complete(peerId, ownsPendingMarker, admittedSession)
+            }
+        }
+        // CoroutineStart.ATOMIC guarantees finally releases our marker strictly before
+        // Job completion (and therefore before any Job.join() can return), even on a
+        // pre-cancelled scope on Dispatchers.Default.
+        return scope.launch(start = CoroutineStart.ATOMIC) {
             try {
+                currentCoroutineContext().ensureActive()
                 onAttempt(peer)
                 val session = if (pin != null) connectPinnedPeer(kit, peer, pin) else kit.connect(peer)
                 admittedSession = session
@@ -72,14 +88,12 @@ internal class CliConnectCommands(
                 throw cancelled
             } catch (failure: Throwable) {
                 error("connect failed: ${SampleConsole.failure(failure)}")
+            } finally {
+                completeOnce()
             }
         }.also { job ->
-            // A waiter must not remove another attempt's marker. A completion
-            // handler also releases our own marker if the scope was already
-            // cancelled and the coroutine body never got a chance to start.
-            job.invokeOnCompletion {
-                pendingConnects.complete(peerId, ownsPendingMarker, admittedSession)
-            }
+            // Fallback in case dispatcher rejects dispatch before the atomic body starts.
+            job.invokeOnCompletion { completeOnce() }
         }
     }
 }

@@ -371,6 +371,33 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(result["consumerDiscoverySnapshots"], [])
         self.assertEqual(result["categories"], ["CONSUMER_DISCOVERY_SNAPSHOT_UNAVAILABLE"])
 
+    def test_consumer_non_timeout_failures_are_classified_from_bounded_allowlist(self):
+        (self.root / "stdout.log").write_text(
+            "consumer-lan failedPhase=packaging errorType=IllegalStateException\n"
+            "consumer-lan failedPhase=metadata-0 errorType=AssertionError\n"
+            "consumer-lan failedPhase=await-peer-1 errorType=TimeoutCancellationException\n"
+        )
+        result = E.failure_diagnostics(self.root, self.root, include_reports=False)
+        self.assertEqual(
+            result["categories"],
+            [
+                "CONSUMER_FAILURE_METADATA_0_ASSERTION",
+                "CONSUMER_FAILURE_PACKAGING_ILLEGAL_STATE",
+                "CONSUMER_TIMEOUT_AWAIT_PEER_1",
+            ],
+        )
+
+        for bad in (
+            "consumer-lan failedPhase=packaging errorType=PRIVATE_EX\n",
+            "consumer-lan failedPhase=packaging errorType=IllegalStateException PRIVATE\n",
+            "consumer-lan failedPhase=PRIVATE errorType=IllegalStateException\n",
+        ):
+            with self.subTest(bad=bad):
+                (self.root / "stdout.log").write_text(bad)
+                rejected = E.failure_diagnostics(self.root, self.root, include_reports=False)
+                self.assertEqual(rejected["categories"], [])
+                self.assertNotIn("PRIVATE", json.dumps(rejected))
+
     def test_real_success_captures_both_private_streams_and_known_close(self):
         public = io.StringIO()
         with contextlib.redirect_stdout(public), contextlib.redirect_stderr(public):

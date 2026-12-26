@@ -53,16 +53,48 @@ public object SampleConsole {
  * The structured diagnostic recorder remains a separate, test-only channel.
  */
 public class SampleConsoleLogger(private val write: (level: String, line: String) -> Unit) : P2pLogger {
-    override fun debug(message: String): Unit = write("D", "SDK event (details omitted)")
+    override fun debug(message: String): Unit = emit("D", message, null)
 
-    override fun info(message: String): Unit = write("I", "SDK event (details omitted)")
+    override fun info(message: String): Unit = emit("I", message, null)
 
-    override fun warn(message: String, throwable: Throwable?): Unit = emit("W", throwable)
+    override fun warn(message: String, throwable: Throwable?): Unit = emit("W", message, throwable)
 
-    override fun error(message: String, throwable: Throwable?): Unit = emit("E", throwable)
+    override fun error(message: String, throwable: Throwable?): Unit = emit("E", message, throwable)
 
-    private fun emit(level: String, error: Throwable?) {
+    private fun emit(level: String, message: String, error: Throwable?) {
+        val category = classifySdkEvent(message)?.let { " [$it]" }.orEmpty()
         val kind = error?.let { "; errorType=${SampleConsole.failure(it)}" }.orEmpty()
-        write(level, "SDK event (details omitted)$kind")
+        write(level, "SDK event (details omitted)$category$kind")
+    }
+
+    /**
+     * Maps SDK log messages to a closed static vocabulary so sample log strips
+     * stay informative without ever echoing message text, peer names, paths,
+     * IP addresses, or throwable details.
+     */
+    private fun classifySdkEvent(message: String): String? = when {
+        message.contains("BuildInfo", ignoreCase = true) -> "build-info"
+        message.contains("identity mismatch", ignoreCase = true) ||
+            message.contains("authentication", ignoreCase = true) ||
+            message.contains("authorization", ignoreCase = true) -> "auth"
+        message.contains("protocol", ignoreCase = true) -> "protocol"
+        message.contains("reconnect", ignoreCase = true) -> "reconnect"
+        message.contains("provision", ignoreCase = true) ||
+            message.contains("hotspot", ignoreCase = true) -> "provisioning"
+        message.contains("inbound", ignoreCase = true) -> "inbound"
+        message.contains("handshake", ignoreCase = true) -> "handshake"
+        message.contains("keepalive", ignoreCase = true) ||
+            message.contains("keep-alive", ignoreCase = true) ||
+            message.contains("ping", ignoreCase = true) -> "keepalive"
+        message.contains("advertis", ignoreCase = true) -> "advertising"
+        message.contains("discover", ignoreCase = true) -> "discovery"
+        message.contains("transfer", ignoreCase = true) ||
+            message.contains("file", ignoreCase = true) -> "transfer"
+        message.contains("timeout", ignoreCase = true) -> "timeout"
+        message.contains("session", ignoreCase = true) -> "session"
+        message.contains("start", ignoreCase = true) ||
+            message.contains("stop", ignoreCase = true) ||
+            message.contains("close", ignoreCase = true) -> "lifecycle"
+        else -> null
     }
 }

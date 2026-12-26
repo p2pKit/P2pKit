@@ -768,7 +768,7 @@ class UiDriver:
         wait_disappear: bool = False,
         strategy: str = "auto",
     ) -> None:
-        """Ensure a SwiftUI button is clear of the Dynamic Island and tap it reliably."""
+        """Ensure a SwiftUI button is clear of the top safe-area header and tap it reliably."""
         self.dismiss_ios_keyboard()
         for step in range(6):
             node = self.find_node(exact=label, roles=("button",))
@@ -781,7 +781,7 @@ class UiDriver:
             center = node_center(node)
             if center is None:
                 break
-            if center[1] < 110:
+            if center[1] < 130:
                 self.scroll_up()
             elif center[1] > 740:
                 self.scroll_down()
@@ -797,11 +797,33 @@ class UiDriver:
                     return
                 raise RuntimeError(f"iOS button {label!r} not found in accessibility tree")
             self._invoke_ios_button_tap(label, node, strategies[attempt % len(strategies)])
-            time.sleep(0.8)
             if not wait_disappear:
+                time.sleep(0.8)
                 return
-            if self.find_node(exact=label, roles=("button",)) is None:
-                return
+            # Poll up to 2.5s before trying the next tap strategy so slow emulated async actions
+            # are not double-tapped, and fail loudly if the button stays stuck after all attempts.
+            disappear_deadline = time.monotonic() + 2.5
+            while time.monotonic() < disappear_deadline:
+                time.sleep(0.3)
+                if self.find_node(exact=label, roles=("button",)) is None:
+                    return
+        raise RuntimeError(
+            f"iOS button {label!r} remained present after {attempts} tap attempt(s)"
+        )
+
+    def wait_for_ios_button(self, label: str, timeout: float = 15.0) -> Dict[str, Any]:
+        """Wait for a SwiftUI button node on iOS, scrolling down toward active transfer rows if needed."""
+        deadline = time.monotonic() + timeout
+        scrolls = 0
+        while time.monotonic() < deadline:
+            node = self.find_node(exact=label, roles=("button",))
+            if node is not None:
+                return node
+            if scrolls < 6:
+                self.scroll_down()
+                scrolls += 1
+            time.sleep(0.4)
+        raise TimeoutError(f"Timed out waiting for iOS button {label!r}")
 
     def ensure_ios_text_visible(self, text: str, timeout: float = 20.0) -> None:
         """Wait for text on iOS and scroll its AX node into the visible safe-area viewport."""
@@ -814,7 +836,7 @@ class UiDriver:
             center = node_center(node)
             if center is None:
                 break
-            if center[1] < 110:
+            if center[1] < 130:
                 self.scroll_up()
             elif center[1] > 740:
                 self.scroll_down()
@@ -1036,14 +1058,18 @@ def discover_android_listen_port(adb_serial: str, timeout: float = 25.0) -> int:
                         p = int(port_hex, 16)
                         if 1024 <= p <= 65535:
                             return p
-        # Secondary fallback: P2pKit-specific logcat lines only.
+        # Secondary fallback: P2pKit-specific logcat lines only (#644).
         out = subprocess.run(
-            ["adb", "-s", adb_serial, "logcat", "-d", "-v", "brief", "-s", "P2pKitSample:V", "P2pKit:V"],
+            ["adb", "-s", adb_serial, "logcat", "-d", "-v", "brief", "-s", "p2pkit:V", "P2pKitLAN:V"],
             capture_output=True,
             text=True,
             check=False,
         ).stdout
-        for pat in (r"localTcpPort[=:\s]+(\d{4,5})", r"manualConnectionInfo.*port=(\d{4,5})"):
+        for pat in (
+            r"localTcpPort[=:\s]+(\d{4,5})",
+            r"manualConnectionInfo.*port=(\d{4,5})",
+            r"server bound:.*port=(\d{4,5})",
+        ):
             matches = re.findall(pat, out)
             for m in reversed(matches):
                 p = int(m)
@@ -1244,7 +1270,7 @@ def run_ios_x86sim_flow(drv: UiDriver, peer_cli: PeerClient, peer_info: Dict[str
         )
     )
     t_acc.start()
-    drv.wait_for_text("uita-accept.bin", timeout=20.0, auto_scroll=True)
+    drv.ensure_ios_text_visible("uita-accept.bin", timeout=20.0)
     drv.tap_ios_button_reliably("Accept", wait_disappear=True)
     t_acc.join(timeout=30.0)
     if offer_acc_res.get("outcome") != "committed":
@@ -1252,20 +1278,38 @@ def run_ios_x86sim_flow(drv: UiDriver, peer_cli: PeerClient, peer_info: Dict[str
     drv.snap("06-file-committed")
     drv.record("file-transfer-accept-commit", True, offer_acc_res)
 
-    # 6. Disconnect -> Reconnect recovery
+    # 6. File transfer offer -> Accept -> Cancel mid-stream (#637)
+    offer_can_res: Dict[str, Any] = {}
+    t_can = threading.Thread(
+        target=lambda: offer_can_res.update(
+            peer_cli.call("offer_file", name="uita-cancel.bin", size=2 * 1024 * 1024, paceMs=180, timeout=45.0)
+        )
+    )
+    t_can.start()
+    drv.ensure_ios_text_visible("uita-cancel.bin", timeout=20.0)
+    drv.tap_ios_button_reliably("Accept", wait_disappear=True)
+    drv.wait_for_ios_button("Cancel", timeout=15.0)
+    drv.tap_ios_button_reliably("Cancel", wait_disappear=True)
+    t_can.join(timeout=45.0)
+    if offer_can_res.get("outcome") != "cancelled":
+        raise RuntimeError(f"Expected cancelled file offer on iOS, got: {offer_can_res}")
+    drv.snap("07-file-cancelled")
+    drv.record("file-transfer-cancel", True, offer_can_res)
+
+    # 7. Disconnect -> Reconnect recovery
     peer_cli.call("disconnect")
     time.sleep(1.5)
-    drv.snap("07-disconnected")
+    drv.snap("08-disconnected")
     reconn = dial_ios_manual_peer("reconnect")
     peer_cli.call("send_text", text="recovered-after-disconnect")
     drv.wait_for_text("recovered-after-disconnect", timeout=20.0, auto_scroll=True)
-    drv.snap("08-reconnected")
+    drv.snap("09-reconnected")
     drv.record("disconnect-reconnect-recovery", True, reconn)
 
-    # 7. Clean Stop
+    # 8. Clean Stop
     drv.tap_ios_button_reliably("Stop", wait_disappear=True)
     drv.wait_for_text("Start", timeout=20.0)
-    drv.snap("09-stopped")
+    drv.snap("10-stopped")
     drv.record("clean-stop-teardown", True, "iOS sample stopped cleanly")
 
 

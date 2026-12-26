@@ -102,6 +102,7 @@ class ModularPolicyTests < Minitest::Test
     altered(path, 'part: ${{ inputs.rpc_io_part }}', "part: ${{ inputs.rpc_io_part || 'all' }}")
     caller = original[/^  rpc-io:\n.*?(?=^  [a-z]|\z)/m]
     altered(path, caller, caller.sub('actions: read', 'actions: write'))
+    altered(path, caller, caller.sub('packages: read', 'packages: write'))
   end
 
   def test_legacy_api_choice_and_direct_forward_contract_accepted

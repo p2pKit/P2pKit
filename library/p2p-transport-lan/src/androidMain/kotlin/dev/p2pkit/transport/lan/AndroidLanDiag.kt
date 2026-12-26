@@ -97,8 +97,8 @@ public object AndroidLanDiag {
         if (!retainHistory) _events.resetReplayCache()
     }
 
-    private fun diagnosticLine(tag: String, message: String): String =
-        "[${sanitizeLanDiagnostic(tag)}] ${sanitizeLanDiagnostic(message)}"
+    internal fun diagnosticLine(tag: String, message: String): String =
+        "[${sanitizeLanDiagnostic(tag)}] ${sanitizeLanDiagnostic(message, maxChars = MAX_DIAGNOSTIC_LINE_CHARS)}"
 
     internal fun describeNetwork(cm: ConnectivityManager, network: Network?): String {
         if (network == null) return "network=null"
@@ -118,26 +118,24 @@ public object AndroidLanDiag {
         return "network=$network transports=$transports iface=${link?.interfaceName ?: "?"} addrs=[$addrs]"
     }
 
-    internal fun describeInterfaces(): String = buildString {
+    internal fun describeInterfaceLines(): List<String> {
         val ifaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList() }
             .getOrNull()
             .orEmpty()
-        if (ifaces.isEmpty()) {
-            append("(none)")
-            return@buildString
-        }
-        for (ni in ifaces) {
+        return ifaces.map { ni ->
             runCatching {
                 val a = ni.inetAddresses.toList()
                     .joinToString(",") { it.hostAddress ?: it.toString() }
-                append(
-                    "\n  - ${ni.name} up=${ni.isUp} loopback=${ni.isLoopback} " +
-                        "p2p=${ni.isPointToPoint} virtual=${ni.isVirtual} " +
-                        "multicast=${ni.supportsMulticast()} mtu=${ni.mtu} addrs=[$a]"
-                )
-            }.onFailure { append("\n  - ${ni.name} (inspect failed: ${it.message})") }
+                "${ni.name} up=${ni.isUp} loopback=${ni.isLoopback} " +
+                    "p2p=${ni.isPointToPoint} virtual=${ni.isVirtual} " +
+                    "multicast=${ni.supportsMulticast()} mtu=${ni.mtu} addrs=[$a]"
+            }.getOrElse { "${ni.name} (inspect failed: ${it.message})" }
         }
     }
 
+    internal fun describeInterfaces(): String =
+        describeInterfaceLines().joinToString(" | ").ifEmpty { "(none)" }
+
     private const val LOGCAT_TAG: String = "P2pKitLAN"
+    private const val MAX_DIAGNOSTIC_LINE_CHARS: Int = 512
 }

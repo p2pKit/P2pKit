@@ -2,12 +2,15 @@ package dev.p2pkit.sample.android
 
 import android.Manifest
 import android.content.Intent
+import android.graphics.Color
 import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -17,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -41,7 +46,6 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -58,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -132,6 +137,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        )
         // A stopped-task preview must not retain an explicitly revealed credential.
         // API33+ can keep foreground screenshots; older releases need whole-window protection.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -208,28 +217,43 @@ private fun P2pKitSampleApp(
 
     Scaffold(
         topBar = {
-            CenterAlignedTopAppBar(
+            TopAppBar(
+                expandedHeight = 52.dp,
                 title = {
                     Column {
-                        Text("P2pKit Test Harness")
+                        Text(
+                            text = "P2pKit Test Harness",
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         // V0.4-PROVENANCE (L2 UI): show the active SDK
                         // build identity in the title bar so the
                         // operator can visually confirm the deployed
                         // version before starting any hardware test.
                         Text(
                             text = dev.p2pkit.core.BuildInfo.describe(),
-                            style = MaterialTheme.typography.labelSmall
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
                 actions = {
                     if (sampleRpcAvailable) {
-                        TextButton(onClick = {
-                            // Recheck the current owner at dispatch time; an old enabled frame is not admission.
-                            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) vm.enterRpcSection()
-                        }, enabled = admission.canEnterRpc) { Text("RPC") }
+                        TextButton(
+                            onClick = {
+                                // Recheck the current owner at dispatch time; an old enabled frame is not admission.
+                                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) vm.enterRpcSection()
+                            },
+                            enabled = admission.canEnterRpc,
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) { Text("RPC") }
                     }
-                    TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
+                    TextButton(
+                        onClick = { showDiagnostics = !showDiagnostics },
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
                         Text(if (showDiagnostics) "Room" else "Diagnostics")
                     }
                 }
@@ -320,18 +344,14 @@ private fun SetupScreen(
             // (adjustResize) and in landscape.
             .verticalScroll(rememberScrollState())
             .imePadding()
-            .padding(Dimens.ScreenPadding),
-        verticalArrangement = Arrangement.spacedBy(Dimens.SectionGap)
+            .padding(horizontal = Dimens.ScreenPadding, vertical = Dimens.ItemGap),
+        verticalArrangement = Arrangement.spacedBy(Dimens.ItemGap)
     ) {
         Text(
             text = "Discover devices on your Wi-Fi and chat with all of them in a room.",
-            style = MaterialTheme.typography.bodyMedium
+            style = MaterialTheme.typography.bodySmall
         )
         SecurityPostureWarning()
-        if (sampleRpcAvailable) {
-            Text("Open RPC from the top bar for nearby trusted APIs. Stop Room or KMP smoke first; " +
-                "RPC becomes available after owned cleanup finishes.", style = MaterialTheme.typography.bodySmall)
-        }
         OutlinedTextField(
             value = vm.deviceName,
             onValueChange = vm::updateDeviceName,
@@ -345,14 +365,12 @@ private fun SetupScreen(
             style = MaterialTheme.typography.bodySmall
         )
 
-        Spacer(Modifier.height(Dimens.ItemGap))
         Text(
             text = "Reconnect policy",
             style = MaterialTheme.typography.titleSmall
         )
         ReconnectChoicePicker(vm)
 
-        Spacer(Modifier.height(Dimens.ItemGap))
         Button(
             onClick = vm::start,
             enabled = admission.canUseStartAction(vm.deviceName),
@@ -379,6 +397,13 @@ private fun SetupScreen(
                     admission.canRetryKmpCleanup -> "Retry KMP cleanup"
                     else -> "Run KMP consumer smoke"
                 }
+            )
+        }
+        if (sampleRpcAvailable) {
+            Text(
+                "Open RPC from the top bar for nearby trusted APIs. Stop Room or KMP smoke first; " +
+                    "RPC becomes available after owned cleanup finishes.",
+                style = MaterialTheme.typography.bodySmall
             )
         }
         if (kmpSmokeResult != null) {
@@ -430,32 +455,38 @@ private fun ReconnectChoicePicker(vm: P2pKitViewModel) {
         // selectable element (Role.RadioButton) so the label is announced
         // and tappable; the inner control has onClick = null.
         Row(
-            modifier = Modifier.selectable(
-                selected = choice is ReconnectChoice.Disabled,
-                role = Role.RadioButton,
-                onClick = { vm.updateReconnectChoice(ReconnectChoice.Disabled) }
-            ),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Dimens.SectionGap),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            RadioButton(
-                selected = choice is ReconnectChoice.Disabled,
-                onClick = null
-            )
-            Text("Disabled")
-        }
-        Row(
-            modifier = Modifier.selectable(
-                selected = choice is ReconnectChoice.Enabled,
-                role = Role.RadioButton,
-                onClick = { commitEnabled() }
-            ),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            RadioButton(
-                selected = choice is ReconnectChoice.Enabled,
-                onClick = null
-            )
-            Text("Enabled")
+            Row(
+                modifier = Modifier.selectable(
+                    selected = choice is ReconnectChoice.Disabled,
+                    role = Role.RadioButton,
+                    onClick = { vm.updateReconnectChoice(ReconnectChoice.Disabled) }
+                ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RadioButton(
+                    selected = choice is ReconnectChoice.Disabled,
+                    onClick = null
+                )
+                Text("Disabled")
+            }
+            Row(
+                modifier = Modifier.selectable(
+                    selected = choice is ReconnectChoice.Enabled,
+                    role = Role.RadioButton,
+                    onClick = { commitEnabled() }
+                ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RadioButton(
+                    selected = choice is ReconnectChoice.Enabled,
+                    onClick = null
+                )
+                Text("Enabled")
+            }
         }
         if (choice is ReconnectChoice.Enabled) {
             Row(
@@ -675,16 +706,33 @@ private fun RoomScreen(
             Spacer(Modifier.height(Dimens.SmallGap))
             Column(verticalArrangement = Arrangement.spacedBy(Dimens.SmallGap)) {
                 vm.pendingFileOffers.forEach { offer ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${offer.name} from ${offer.peerName}", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${offer.sizeBytes} bytes — consent required", style = MaterialTheme.typography.labelSmall)
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(Dimens.CardPadding),
+                            verticalArrangement = Arrangement.spacedBy(Dimens.SmallGap)
+                        ) {
+                            Text(
+                                text = offer.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "from ${offer.peerName} · ${offer.sizeBytes} bytes — consent required",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(onClick = { vm.rejectFileOffer(offer.key) }) { Text("Reject") }
+                                TextButton(onClick = { vm.acceptFileOffer(offer.key) }) { Text("Accept") }
+                            }
                         }
-                        TextButton(onClick = { vm.acceptFileOffer(offer.key) }) { Text("Accept") }
-                        TextButton(onClick = { vm.rejectFileOffer(offer.key) }) { Text("Reject") }
                     }
                 }
             }
@@ -697,7 +745,14 @@ private fun RoomScreen(
                 style = MaterialTheme.typography.titleSmall
             )
             Spacer(Modifier.height(Dimens.SmallGap))
+            val transfersListState = rememberLazyListState()
+            LaunchedEffect(vm.fileTransfers.firstOrNull()?.key) {
+                if (vm.fileTransfers.isNotEmpty()) {
+                    transfersListState.scrollToItem(0)
+                }
+            }
             LazyColumn(
+                state = transfersListState,
                 modifier = Modifier.fillMaxWidth().height(160.dp),
                 verticalArrangement = Arrangement.spacedBy(Dimens.SmallGap)
             ) {
@@ -750,11 +805,11 @@ private fun SecurityPostureWarning() {
         Text(
             text = SECURITY_POSTURE_WARNING,
             color = MaterialTheme.colorScheme.onErrorContainer,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodySmall,
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.errorContainer)
-                .padding(Dimens.CardPadding)
+                .padding(Dimens.ItemGap)
         )
     }
 }
@@ -800,10 +855,11 @@ private fun StatusHeader(
         // AUDIT-2026-06: D-G8-samples-android-11 — each label+switch row is one
         // toggleable element (Role.Switch): screen readers announce the label
         // and tapping the label toggles; the inner Switch has no own handler.
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(Dimens.SectionGap),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(Dimens.SmallGap),
+            itemVerticalAlignment = Alignment.CenterVertically
         ) {
             LabelledSwitch(label = "Advertise", checked = advertising, onToggle = onToggleAdvertising)
             LabelledSwitch(label = "Discover", checked = discovering, onToggle = onToggleDiscovery)
@@ -901,11 +957,15 @@ private fun ConnectedPeerChip(
                 Text("${session.peer.name} · $stateLabel")
             },
             trailingIcon = {
-                IconButton(onClick = { menuExpanded = true }) {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(24.dp)
+                ) {
                     // AUDIT-2026-06: D-G8-samples-android-10 — labeled icon.
                     Icon(
                         Icons.Default.MoreVert,
-                        contentDescription = "Session options for ${session.peer.name}"
+                        contentDescription = "Session options for ${session.peer.name}",
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -943,35 +1003,34 @@ private fun FileTransferRowView(row: FileTransferRow, onCancel: () -> Unit) {
     val directionWord = if (row.direction == FileTransferDirection.Outgoing) "to" else "from"
     val sizeKb = row.sizeBytes / 1024
     val sentKb = row.bytesTransferred / 1024
-    val pct = if (row.sizeBytes > 0) ((row.bytesTransferred * 100) / row.sizeBytes).toInt() else 0
+    val pct = if (row.sizeBytes > 0) {
+        ((row.bytesTransferred * 100) / row.sizeBytes).toInt()
+    } else if (state is FileTransferState.Completed) {
+        100
+    } else {
+        0
+    }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(Dimens.CardPadding)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "$arrow ${row.name}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                Text(
-                    text = "$directionWord ${row.peerName} · ${state.label()}",
-                    style = MaterialTheme.typography.labelSmall,
-                    // AUDIT-2026-06: B-G8-samples-android-07 — bound the line so a
-                    // hostile remote reason can't blow up text layout.
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                text = "$arrow ${row.name}",
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "$directionWord ${row.peerName} · ${state.label()}",
+                style = MaterialTheme.typography.labelSmall,
+                // AUDIT-2026-06: B-G8-samples-android-07 — bound the line so a
+                // hostile remote reason can't blow up text layout.
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
             Text(
                 text = "$sentKb / $sizeKb KiB ($pct%)",
                 style = MaterialTheme.typography.labelSmall
             )
-            if (row.destinationPath != null) {
+            if (state is FileTransferState.Completed && row.destinationPath != null) {
                 Text(
                     text = "saved to ${row.destinationPath}",
                     style = MaterialTheme.typography.labelSmall,
@@ -1589,11 +1648,18 @@ private fun PeerCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
-                Text(text = peer.name, style = MaterialTheme.typography.titleSmall)
+            Column(modifier = Modifier.weight(1f).padding(end = Dimens.ItemGap)) {
+                Text(
+                    text = peer.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Text(
                     text = "${peer.platform} · ${peer.id.value.take(8)}…",
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             // AUDIT-2026-06: A-G8-samples-android-18 — label derives from the

@@ -97,6 +97,7 @@ struct ContentView: View {
     @State private var localTcpPort: Int = 0
     @State private var localDeviceName: String = "iPhone"
     @State private var peers: [PeerRow] = []
+    @State private var resolvedPeerNames: [String: String] = [:]
     @State private var sessions: [SessionRow] = []
     @State private var messages: [MessageRow] = []
     @State private var transfers: [TransferRow] = []
@@ -213,6 +214,10 @@ struct ContentView: View {
         "iOS may have denied Local Network access — open " +
         "Settings → Privacy & Security → Local Network and " +
         "enable this app, then tap Stop / Start."
+
+    static let securityPostureWarning =
+        "DEVELOPMENT MODE: accepting any authenticated peer with this AppId. " +
+        "AppId is not a secret. Production apps must verify and pin peer fingerprints with PinnedOnly."
 
     private static let messageByteCapacity = 256 * 1024
 
@@ -354,6 +359,25 @@ struct ContentView: View {
             }
             .padding()
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text("P2pKit Sample")
+                        .font(.headline)
+                        .accessibilityIdentifier("sample-title")
+                    Spacer()
+                    Button("Test Diagnostics") {
+                        showDiagnostics = true
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("test-diagnostics")
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                Divider()
+            }
+            .background(.bar)
+        }
         // AUDIT-2026-06 (D-G9-samples-desktop-ios-19): keyboard toolbar Done
         // button — the .numberPad keyboard has no return key on the iOS 15
         // deployment target, so without this the Port field's keyboard could
@@ -404,14 +428,25 @@ struct ContentView: View {
 
     @ViewBuilder
     private var headerSection: some View {
-        Text("P2pKit Sample")
-            .font(.title)
-            .accessibilityIdentifier("sample-title")
-        Button("Test Diagnostics") {
-            showDiagnostics = true
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            Text(Self.securityPostureWarning)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(.bordered)
-        .accessibilityIdentifier("test-diagnostics")
+        .padding(10)
+        .background(Color.orange.opacity(0.15))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.orange.opacity(0.45), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("sample-security-banner")
         // V0.4-PROVENANCE (L2 UI): show the active framework
         // build identity so the operator can visually confirm
         // the deployed SDK version before starting any hardware
@@ -476,11 +511,16 @@ struct ContentView: View {
             LocalPairingView(qr: qr).id(qr)
         }
 
-        TextField("Device name", text: $localDeviceName)
-            .textFieldStyle(.roundedBorder)
-            .disabled(kit != nil || isStarting)
-            .autocorrectionDisabled()
-            .focused($focusedField, equals: .deviceName)
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Device name")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            TextField("Device name", text: $localDeviceName)
+                .textFieldStyle(.roundedBorder)
+                .disabled(kit != nil || isStarting)
+                .autocorrectionDisabled()
+                .focused($focusedField, equals: .deviceName)
+        }
 
         HStack {
             if kit == nil {
@@ -591,14 +631,27 @@ struct ContentView: View {
         let connectedCount = sessions.filter { $0.isConnected }.count
         Text("Sessions (\(sessions.count), \(connectedCount) connected)").font(.headline)
         ForEach(sessions) { row in
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
                     Circle()
                         .fill(sessionDotColor(for: row))
                         .frame(width: 8, height: 8)
-                    Text("\(row.peerName) — \(row.state)").font(.callout)
+                    Text("\(row.peerName) — \(row.state)")
+                        .font(.callout)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                         .accessibilityIdentifier("sample-session-state")
-                    Spacer()
+                }
+                // Surface session-id + peer-id so we can verify the
+                // session matches the peer row above. Mismatched ids
+                // here would mean the SDK created a session against a
+                // different peer than the one in the discovery list.
+                // AUDIT-2026-06 (D-G9-samples-desktop-ios-17): .caption2
+                // (scales with Dynamic Type) instead of fixed 9 pt.
+                Text("session=\(row.id.prefix(12))  peer=\(row.peerId.prefix(8))")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundColor(.secondary)
+                HStack(spacing: 8) {
                     // Test-only deterministic presets cover normal,
                     // multi-megabyte, and near-quota transfers without a
                     // document-provider fixture.
@@ -612,7 +665,7 @@ struct ContentView: View {
                             .accessibilityIdentifier("send-test-file-\(preset.byteCount)")
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .borderedMenuStyle()
                     .disabled(!row.isConnected || isStopping || sendingFileSessionIds.contains(row.id))
                     .accessibilityIdentifier("send-test-file")
                     // AUDIT-2026-06 (D-G9-samples-desktop-ios-17): default
@@ -623,18 +676,10 @@ struct ContentView: View {
                     }
                     .buttonStyle(.bordered)
                     .disabled(row.isTerminal || isStopping)
+                    Spacer()
                 }
-                // Surface session-id + peer-id so we can verify the
-                // session matches the peer row above. Mismatched ids
-                // here would mean the SDK created a session against a
-                // different peer than the one in the discovery list.
-                // AUDIT-2026-06 (D-G9-samples-desktop-ios-17): .caption2
-                // (scales with Dynamic Type) instead of fixed 9 pt.
-                Text("session=\(row.id.prefix(12))  peer=\(row.peerId.prefix(8))")
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundColor(.secondary)
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, 4)
         }
         if !sessions.isEmpty {
             HStack {
@@ -705,6 +750,7 @@ struct ContentView: View {
                             runLifecycle.launchAction { run in await cancelTransfer(t, run: run) }
                         }
                         .buttonStyle(.bordered)
+                        .accessibilityIdentifier("cancel-transfer-\(t.fileName)")
                     }
                 }
                 ProgressView(value: t.progress)
@@ -754,7 +800,7 @@ struct ContentView: View {
             // trimming started). Font bumped from fixed 10 pt to .caption2
             // so it scales with Dynamic Type (D-G9-samples-desktop-ios-17).
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(logLines) { l in
+                ForEach(logLines.reversed()) { l in
                     Text(l.text)
                         .font(.system(.caption2, design: .monospaced))
                         .textSelection(.enabled)
@@ -785,17 +831,51 @@ struct ContentView: View {
     }
 
     private func transferCaption(for t: TransferRow) -> String {
-        var caption = "\(t.stateLabel) — \(fmtBytes(t.bytes)) / \(fmtBytes(t.totalBytes))"
-        if let detail = t.detail, t.direction == .receive {
+        Self.formatTransferCaption(
+            stateLabel: t.stateLabel,
+            bytes: t.bytes,
+            totalBytes: t.totalBytes,
+            direction: t.direction,
+            detail: t.detail
+        )
+    }
+
+    static func formatTransferCaption(
+        stateLabel: String,
+        bytes: Int64,
+        totalBytes: Int64,
+        direction: TransferRow.Direction,
+        detail: String?
+    ) -> String {
+        var caption = "\(stateLabel) — \(formatBytes(bytes)) / \(formatBytes(totalBytes))"
+        if let detail, direction == .receive, stateLabel == "Completed" {
             caption += " — Documents/P2pKitInbox/\(detail)"
         }
         return caption
     }
 
-    private func fmtBytes(_ n: Int64) -> String {
+    static func reconcilePeerDisplayName(
+        peerName: String,
+        peerId: String,
+        resolvedNames: [String: String]
+    ) -> String {
+        guard peerName.hasPrefix("manual:"),
+              let resolved = resolvedNames[peerId],
+              !resolved.isEmpty,
+              !resolved.hasPrefix("manual:") else {
+            return peerName
+        }
+        return resolved
+    }
+
+    static func formatBytes(_ n: Int64) -> String {
         if n >= 1_048_576 { return String(format: "%.1f MB", Double(n) / 1_048_576.0) }
         if n >= 1_024 { return String(format: "%.0f KB", Double(n) / 1_024.0) }
         return "\(n) B"
+    }
+
+    private func fmtBytes(_ n: Int64) -> String {
+        Self.formatBytes(n)
     }
 
     // MARK: - Actions
@@ -833,6 +913,7 @@ struct ContentView: View {
         debug = ""
         messages = []
         transfers = []
+        resolvedPeerNames = [:]
         logLines = []
         collectedSessionIds = []
         pendingConnectPeerIds = []
@@ -1033,6 +1114,18 @@ struct ContentView: View {
     @MainActor
     private func installRunObservers(for built: P2pKit, run: SampleRunLifecycle.Run) {
         runLifecycle.withActiveRun(run) {
+            let peersCollection = OwnedFlowCollection(flow: built.peers, of: [Peer].self) { _ in
+                guard self.runLifecycle.acceptsWork(run) else { return }
+                self.refreshPeersAndSessions(from: built, run: run)
+            }
+            ownCollection(peersCollection, role: .peers, run: run)
+
+            let sessionsCollection = OwnedFlowCollection(flow: built.sessions, of: [P2pSession].self) { _ in
+                guard self.runLifecycle.acceptsWork(run) else { return }
+                self.refreshPeersAndSessions(from: built, run: run)
+            }
+            ownCollection(sessionsCollection, role: .sessions, run: run)
+
             let incoming = OwnedFlowCollection(flow: built.incomingSessions, of: P2pSession.self) { session in
                 self.runLifecycle.withActiveRun(run) {
                     IosLanDebug.shared.log(
@@ -1041,30 +1134,30 @@ struct ContentView: View {
                             "id=\(SampleConsole.identifier(session.id))"
                     )
                     self.attachCollectors(to: session, label: "incoming", run: run)
+                    self.refreshPeersAndSessions(from: built, run: run)
                 }
             }
             ownCollection(incoming, role: .incomingSessions, run: run)
 
+            refreshPeersAndSessions(from: built, run: run)
+
             self.pollTask = Task { @MainActor in
-                var tick = 0
                 while !Task.isCancelled && self.runLifecycle.acceptsWork(run) {
-                    refreshPeersAndSessions(from: built, run: run)
+                    do {
+                        try await Task.sleep(nanoseconds: 5_000_000_000)
+                    } catch { return }
+                    guard self.runLifecycle.acceptsWork(run), !Task.isCancelled else { break }
                     // The listener can rebind and change port during a run.
-                    if tick % 5 == 0 {
-                        let info = try? await built.networkProvisioning.getManualConnectionInfo()
-                        guard self.runLifecycle.acceptsWork(run), !Task.isCancelled else { break }
-                        if let info {
-                            let port = Int(info.port)
-                            if port > 0 && port != self.localTcpPort {
-                                diag("kit", "localTcpPort changed \(self.localTcpPort) -> \(port) (listener rebind)")
-                                self.localTcpPort = port
-                            }
+                    let info = try? await built.networkProvisioning.getManualConnectionInfo()
+                    guard self.runLifecycle.acceptsWork(run), !Task.isCancelled else { break }
+                    if let info {
+                        let port = Int(info.port)
+                        if port > 0 && port != self.localTcpPort {
+                            diag("kit", "localTcpPort changed \(self.localTcpPort) -> \(port) (listener rebind)")
+                            self.localTcpPort = port
                         }
                     }
-                    tick += 1
-                    do {
-                        try await Task.sleep(nanoseconds: 1_000_000_000)
-                    } catch { return }
+                    refreshPeersAndSessions(from: built, run: run)
                 }
             }
 
@@ -1094,11 +1187,37 @@ struct ContentView: View {
             self.debug = nextDebug
         }
 
+        let sessionRows = sessionArray.map { s in
+            SessionRow(
+                id: s.id,
+                peerId: "\(s.peer.id)",
+                peerName: s.peer.name,
+                // Use the Kotlin helper rather than "\(s.state.value)" —
+                // the latter returns "Optional(Connected)" because
+                // StateFlow<T>.value generic-erases to Any? in the Swift
+                // bridge. See IosSwiftHelpers.kt.
+                state: IosSwiftHelpersKt.stateName(s),
+                session: s
+            )
+        }.sorted { $0.peerName < $1.peerName }
+
+        for row in sessionRows where !row.peerName.isEmpty && !row.peerName.hasPrefix("manual:") {
+            resolvedPeerNames[row.peerId] = row.peerName
+        }
+
         let peerRows = peerArray.map { p in
-            PeerRow(id: "\(p.id)", name: p.name, peer: p)
+            let pid = "\(p.id)"
+            let displayName = Self.reconcilePeerDisplayName(
+                peerName: p.name,
+                peerId: pid,
+                resolvedNames: resolvedPeerNames
+            )
+            return PeerRow(id: pid, name: displayName, peer: p)
         }.sorted { $0.name < $1.name }
         let previousPeerIds = Set(self.peers.map(\.id))
         let currentPeerIds = Set(peerRows.map(\.id))
+        let livePeerIds = currentPeerIds.union(sessionRows.map(\.peerId))
+        resolvedPeerNames = resolvedPeerNames.filter { livePeerIds.contains($0.key) }
         for peer in peerRows where !previousPeerIds.contains(peer.id) {
             diagnostics.record(TestDiagnosticRecord(
                 peerId: peer.id,
@@ -1118,20 +1237,6 @@ struct ContentView: View {
             ))
         }
         if peerRows != self.peers { self.peers = peerRows }
-
-        let sessionRows = sessionArray.map { s in
-            SessionRow(
-                id: s.id,
-                peerId: "\(s.peer.id)",
-                peerName: s.peer.name,
-                // Use the Kotlin helper rather than "\(s.state.value)" —
-                // the latter returns "Optional(Connected)" because
-                // StateFlow<T>.value generic-erases to Any? in the Swift
-                // bridge. See IosSwiftHelpers.kt.
-                state: IosSwiftHelpersKt.stateName(s),
-                session: s
-            )
-        }.sorted { $0.peerName < $1.peerName }
 
         // Surface state transitions in the message log so we can see when
         // an auto-mesh session enters Handshaking → Connected, or flips to
@@ -1192,6 +1297,7 @@ struct ContentView: View {
                 previousState: prev.state,
                 outcome: .interruption
             ))
+            appendMessage("[session] disconnected: \(prev.peerName)", kind: .info)
             diag(
                 "session",
                 "removed id=\(SampleConsole.identifier(prev.id)) " +
@@ -1199,6 +1305,7 @@ struct ContentView: View {
             )
             // Close per-session admission immediately. The Run retains each
             // actual native lease until completion AND callback-task drain.
+            run.retireCollection(for: .sessionState(sessionId: prev.id))
             run.retireCollection(for: .messages(sessionId: prev.id))
             run.retireCollection(for: .pendingOffers(sessionId: prev.id))
             SessionTransferEntries.remove(
@@ -1309,6 +1416,12 @@ struct ContentView: View {
                 self.reconcileIncomingOffers(offers, sessionId: sid)
             }
             ownCollection(offers, role: .pendingOffers(sessionId: sid), run: run)
+
+            let stateUpdates = OwnedFlowCollection(flow: session.state, of: AnyObject.self) { _ in
+                guard self.runLifecycle.acceptsWork(run), let k = self.kit else { return }
+                self.refreshPeersAndSessions(from: k, run: run)
+            }
+            ownCollection(stateUpdates, role: .sessionState(sessionId: sid), run: run)
         }
     }
 
@@ -1424,9 +1537,12 @@ struct ContentView: View {
         )
         do {
             try await offer.reject(reason: "rejected by user")
+            guard runLifecycle.acceptsWork(run) else { return }
+            appendMessage("rejected file offer '\(offer.name)'", kind: .info)
         } catch {
             guard runLifecycle.acceptsWork(run) else { return }
             diag("file", "reject failed for selected file: \(SampleConsole.failure(error))")
+            appendMessage("reject failed for '\(offer.name)': \(error.localizedDescription)", kind: .error)
         }
     }
 
@@ -2006,6 +2122,7 @@ struct ContentView: View {
                     "state=\(IosSwiftHelpersKt.stateName(session))"
             )
             attachCollectors(to: session, label: "outgoing", run: run)
+            refreshPeersAndSessions(from: k, run: run)
         } catch {
             guard runLifecycle.acceptsWork(run) else { return }
             if Task.isCancelled || error is CancellationError { return }
@@ -2112,6 +2229,7 @@ struct ContentView: View {
                     "state=\(IosSwiftHelpersKt.stateName(session))"
             )
             attachCollectors(to: session, label: "manual", run: run)
+            refreshPeersAndSessions(from: k, run: run)
         } catch {
             guard runLifecycle.acceptsWork(run) else { return }
             if Task.isCancelled || error is CancellationError { return }
@@ -2132,10 +2250,8 @@ struct ContentView: View {
             errorBanner = "Cannot send an empty message."
             return
         }
-        // Re-read the sessions snapshot now — the UI's [sessions] list is
-        // updated once per second by [refreshPeersAndSessions], so it could
-        // be up to a second stale when the user taps Send. The live read
-        // catches sessions that just transitioned to Connected or just left.
+        // Re-read the live sessions snapshot now so rapid state transitions
+        // that landed concurrently with the tap are reflected accurately.
         let liveSessions: [SessionRow]
         if let k = kit {
             let snapshot: [P2pSession] = IosSwiftHelpersKt.sessionsSnapshot(k)
@@ -2231,6 +2347,9 @@ struct ContentView: View {
             guard runLifecycle.acceptsWork(run) else { return }
             diag("ui", "session.close OK for \(SampleConsole.identifier(row.peerId))")
             appendMessage("closed session with \(row.peerName)", kind: .info)
+            if let k = kit {
+                refreshPeersAndSessions(from: k, run: run)
+            }
         } catch {
             guard runLifecycle.acceptsWork(run) else { return }
             diag("ui", "session.close THREW for \(SampleConsole.identifier(row.peerId)): \(SampleConsole.failure(error))")
@@ -2292,7 +2411,10 @@ struct ContentView: View {
         transferWatchTasks = [:]
         diagnostics.setLocalPeerId(nil)
         kit = nil
+        debug = ""
         peers = []
+        resolvedPeerNames = [:]
+        lastCrossCheckSignature = nil
         sessions = []
         transfers = []
         pendingOffers = [:]
@@ -2778,5 +2900,16 @@ private func fsyncDirectory(_ directory: URL) throws {
     defer { Darwin.close(descriptor) }
     guard Darwin.fsync(descriptor) == 0 else {
         throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func borderedMenuStyle() -> some View {
+        if #available(iOS 16.0, *) {
+            self.menuStyle(.button).buttonStyle(.bordered)
+        } else {
+            self.buttonStyle(.bordered)
+        }
     }
 }

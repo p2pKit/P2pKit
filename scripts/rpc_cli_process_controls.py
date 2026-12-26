@@ -677,7 +677,7 @@ class Campaign:
                     alice.fault('kill')
                     alice.wait_exit((-signal.SIGKILL,))
                     self.relay.close()
-                    terminal = bob.wait_pattern(r'^\[file ←.*\] (Failed\(.+\)|Cancelled)$')
+                    terminal = bob.wait_pattern(r'^\[file (?:<-|←).*\] (Failed\(.+\)|Cancelled)$')
                     bob.command('diag status', 'diagnostics test=')
                     bob.quit()
                 elif fault == 'eof':
@@ -709,7 +709,7 @@ class Campaign:
                     if phase == 'handshake':
                         terminal = alice.wait_text('manual connect failed:', timeout=40)
                     else:
-                        terminal = alice.wait_pattern(r'^\[state\].* → (Closed|Failed)$')
+                        terminal = alice.wait_pattern(r'^\[state\].* (?:->|→) (Closed|Failed)$')
                     alice.command('diag status', 'diagnostics test=')
                     alice.observe('after-peer-fault')
                     alice.command('diag complete interrupted expected-peer-fault', 'diagnostics completed: INTERRUPTION')

@@ -107,12 +107,12 @@ jobs:
               insertCentralMirror(s.dependencyResolutionManagement.repositories)
           }
           GRADLE
-      - name: Check out pinned DarwinKit v1.2.2 scripts for Linux Apple qualification
+      - name: Check out pinned DarwinKit v1.2.3 scripts for Linux Apple qualification
         if: ${{ inputs.component == 'apple-arm64' || inputs.component == 'apple-x64' || inputs.component == 'compatibility' || inputs.component == 'consumers' || inputs.component == 'desktop-macos' || inputs.component == 'macos-shared' || inputs.component == 'bundle-diagnostic' || inputs.component == 'published-consumers-diagnostic' || inputs.component == 'consumers-pom-diagnostic' || inputs.component == 'apple-keyboard-diagnostic' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ios-linux/darwinkit
-          ref: 634034c08763f3de3c4d60ad5fc700d63289be6c
+          ref: 8eff66f98f3f122127773d86699d004a95bf9f54
           path: _darwinkit_src
           persist-credentials: false
       - name: Stage DarwinKit scripts outside workspace and prepare mount directories
@@ -132,9 +132,9 @@ jobs:
             echo "X86SIM_APP_AOT=0"
             echo "A64_BOOTWATCH=0"
           } >> "$GITHUB_ENV"
-      - name: Install DarwinKit v1.2.2 toolchain on ubuntu-24.04
+      - name: Install DarwinKit v1.2.3 toolchain on ubuntu-24.04
         if: ${{ inputs.component == 'apple-arm64' || inputs.component == 'apple-x64' || inputs.component == 'compatibility' || inputs.component == 'consumers' || inputs.component == 'desktop-macos' || inputs.component == 'macos-shared' || inputs.component == 'bundle-diagnostic' || inputs.component == 'published-consumers-diagnostic' || inputs.component == 'consumers-pom-diagnostic' || inputs.component == 'apple-keyboard-diagnostic' }}
-        uses: ios-linux/darwinkit/actions/setup-toolchain@634034c08763f3de3c4d60ad5fc700d63289be6c
+        uses: ios-linux/darwinkit/actions/setup-toolchain@8eff66f98f3f122127773d86699d004a95bf9f54
         with:
           install_xtool: ${{ (inputs.component == 'apple-arm64' || inputs.component == 'apple-x64' || inputs.component == 'compatibility' || inputs.component == 'consumers' || inputs.component == 'macos-shared' || inputs.component == 'bundle-diagnostic' || inputs.component == 'published-consumers-diagnostic' || inputs.component == 'consumers-pom-diagnostic' || inputs.component == 'apple-keyboard-diagnostic') && 'true' || 'false' }}
           install_x86sim: ${{ inputs.component == 'apple-arm64' && 'true' || 'false' }}

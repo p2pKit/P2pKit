@@ -679,6 +679,8 @@ EOF
 cat >> "$FIXTURE_DIR/settings.gradle.kts" <<EOF
 val currentSourceConsumer = $CURRENT_SOURCE_CONSUMER == 1
 val publishedGroup = "$GROUP"
+val publishedVersion = "$VERSION"
+val sourceLocalConsumer = $(if [[ -z "$REMOTE_REPOSITORY_URL" ]]; then echo true; else echo false; fi)
 EOF
 cat >> "$FIXTURE_DIR/settings.gradle.kts" <<'EOF'
 // Separate repository eligibility, not a fabricated POM dependency graph.
@@ -722,6 +724,151 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "p2pkit-published-consumers"
+if (sourceLocalConsumer) {
+    val stagedRepoDir = java.io.File(providers.gradleProperty("consumerRepo").get())
+    val expectedDigestsLock = Any()
+    var cachedExpectedDigests: Map<Triple<String, String, String>, String>? = null
+
+    fun sha256Hex(file: java.io.File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun loadExpectedDigests(): Map<Triple<String, String, String>, String> {
+        cachedExpectedDigests?.let { return it }
+        synchronized(expectedDigestsLock) {
+            cachedExpectedDigests?.let { return it }
+            check(stagedRepoDir.isDirectory) { "Missing staged consumer repo: $stagedRepoDir" }
+            val groupDir = java.io.File(stagedRepoDir, publishedGroup.replace('.', '/'))
+            check(groupDir.isDirectory) { "Missing published group directory in staged repo: $groupDir" }
+            val result = linkedMapOf<Triple<String, String, String>, String>()
+            val slurper = groovy.json.JsonSlurper()
+            val moduleDirs = groupDir.listFiles()?.filter { it.isDirectory } ?: emptyList()
+            for (moduleDir in moduleDirs) {
+                val versionDir = java.io.File(moduleDir, publishedVersion)
+                if (!versionDir.isDirectory) continue
+                val physicalByName = linkedMapOf<String, String>()
+                for (entry in versionDir.listFiles() ?: emptyArray()) {
+                    if (!entry.isFile || java.nio.file.Files.isSymbolicLink(entry.toPath())) continue
+                    val name = entry.name
+                    if (name.endsWith(".jar") || name.endsWith(".aar") || name.endsWith(".klib")) {
+                        val hash = sha256Hex(entry)
+                        physicalByName[name] = hash
+                        result[Triple(moduleDir.name, publishedVersion, name)] = hash
+                    }
+                }
+                val moduleFile = java.io.File(versionDir, "${moduleDir.name}-$publishedVersion.module")
+                if (moduleFile.isFile && !java.nio.file.Files.isSymbolicLink(moduleFile.toPath())) {
+                    @Suppress("UNCHECKED_CAST")
+                    val parsed = slurper.parse(moduleFile) as? Map<String, Any?> ?: emptyMap()
+                    @Suppress("UNCHECKED_CAST")
+                    val variants = parsed["variants"] as? List<Map<String, Any?>> ?: emptyList()
+                    for (variant in variants) {
+                        @Suppress("UNCHECKED_CAST")
+                        val files = variant["files"] as? List<Map<String, Any?>> ?: emptyList()
+                        for (fileMeta in files) {
+                            val logicalName = fileMeta["name"] as? String ?: continue
+                            val urlName = fileMeta["url"] as? String ?: continue
+                            val physicalHash = physicalByName[urlName] ?: continue
+                            val declaredHash = fileMeta["sha256"] as? String
+                            if (declaredHash != null) {
+                                check(declaredHash.equals(physicalHash, ignoreCase = true)) {
+                                    "Staged .module sha256 mismatch for ${moduleDir.name}:$publishedVersion ($urlName)"
+                                }
+                            }
+                            result[Triple(moduleDir.name, publishedVersion, logicalName)] = physicalHash
+                        }
+                    }
+                }
+            }
+            check(result.isNotEmpty()) { "No staged published artifacts found in $groupDir for $publishedVersion" }
+            cachedExpectedDigests = result
+            return result
+        }
+    }
+
+    val pendingConfigs = java.util.concurrent.ConcurrentHashMap<String, org.gradle.api.artifacts.Configuration>()
+    val verifiedConfigs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    fun verifyStagedConfiguration(label: String, conf: org.gradle.api.artifacts.Configuration): Int {
+        val expectedDigests = loadExpectedDigests()
+        val resolved = conf.resolvedConfiguration
+        val artifacts = if (resolved.hasError()) {
+            resolved.lenientConfiguration.artifacts
+        } else {
+            resolved.resolvedArtifacts
+        }
+        var checked = 0
+        for (art in artifacts) {
+            val id = art.moduleVersion.id
+            if (id.group != publishedGroup) continue
+            check(id.version == publishedVersion) {
+                "Unexpected version for ${id.group}:${id.name} in $label: ${id.version} != $publishedVersion"
+            }
+            val file = art.file
+            check(file.isFile) { "Resolved published artifact file missing in $label: $file" }
+            val expected = expectedDigests[Triple(id.name, id.version, file.name)]
+            check(expected != null) {
+                "Resolved published artifact ${id.group}:${id.name}:${id.version} (${file.name}) " +
+                    "in $label is not present in staged repo $stagedRepoDir"
+            }
+            val actual = sha256Hex(file)
+            check(actual == expected) {
+                "Staged published artifact SHA-256 mismatch for ${id.group}:${id.name}:${id.version} " +
+                    "(${file.name}) in $label: expected=$expected actual=$actual"
+            }
+            checked++
+        }
+        verifiedConfigs.add(label)
+        return checked
+    }
+
+    gradle.extensions.extraProperties["verifyStagedPublishedArtifacts"] =
+        { label: String, conf: org.gradle.api.artifacts.Configuration ->
+            verifyStagedConfiguration(label, conf)
+        }
+
+    gradle.afterProject {
+        val subPath = path
+        configurations.configureEach {
+            if (!isCanBeResolved) return@configureEach
+            val conf = this
+            incoming.afterResolve {
+                var matchedPublished = false
+                for (component in resolutionResult.allComponents) {
+                    val cid = component.id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                        ?: continue
+                    if (cid.group == publishedGroup) {
+                        check(cid.version == publishedVersion) {
+                            "Resolved unexpected published version for ${cid.group}:${cid.module} " +
+                                "in $subPath:${conf.name}: ${cid.version} != $publishedVersion"
+                        }
+                        matchedPublished = true
+                    }
+                }
+                if (matchedPublished) {
+                    pendingConfigs["$subPath:${conf.name}"] = conf
+                }
+            }
+        }
+        tasks.configureEach {
+            doLast {
+                for ((key, conf) in pendingConfigs.entries.toList()) {
+                    if (verifiedConfigs.contains(key)) continue
+                    verifyStagedConfiguration(key, conf)
+                }
+            }
+        }
+    }
+}
 EOF
 if [[ "$CONSUMER_PROFILE" == complete ]]; then
     echo 'include(":coreJvm", ":lanJvm", ":desktopJvm", ":androidConsumer", ":kmpConsumer")' \
@@ -995,6 +1142,14 @@ for (attribute in ordinaryRuntime.attributes.keySet()) {
 }
 
 fun requirePlainRuntime(configuration: org.gradle.api.artifacts.Configuration) {
+    @Suppress("UNCHECKED_CAST")
+    val verifyStaged = gradle.extensions.extraProperties.takeIf { it.has("verifyStagedPublishedArtifacts") }
+        ?.get("verifyStagedPublishedArtifacts") as? ((String, org.gradle.api.artifacts.Configuration) -> Int)
+    if (verifyStaged != null) {
+        check(verifyStaged(":lanJvm:${configuration.name}", configuration) > 0) {
+            "Expected staged published artifacts in :lanJvm:${configuration.name}"
+        }
+    }
     val modules = configuration.resolvedConfiguration.resolvedArtifacts.map { it.moduleVersion.id }
     check(modules.none { it.group == "org.jmdns" }) { "Plain LAN consumer unexpectedly resolves upstream JmDNS" }
     check(modules.single { it.group == "org.slf4j" && it.name == "slf4j-api" }.version == "2.0.7")
@@ -1341,14 +1496,13 @@ fun main(arguments: Array<String>) = runBlocking {
     require(
         arguments.size == 2 && arguments[0] in setOf("plain", "coexist") && arguments[1] in setOf("module", "pom")
     )
-    val upstreamFactory = requirePackaging(arguments[0] == "coexist")
     val factory = DNSTaskStarter.Factory.getInstance()
-    check(installedStarters(factory).isEmpty())
+    var upstreamFactory: Any? = null
     val stores = listOf(EphemeralIdentityStore(), EphemeralIdentityStore())
     val kits = mutableListOf<P2pKit>()
     var owners = emptyList<NativeOwner>()
     var failure: Throwable? = null
-    var phase = "create-kits"
+    var phase = "packaging"
     val started = System.nanoTime()
     fun markPhase(value: String) {
         phase = value
@@ -1359,6 +1513,10 @@ fun main(arguments: Array<String>) = runBlocking {
         if (original == null) failure = error else if (original !== error) original.addSuppressed(error)
     }
     try {
+        markPhase("packaging")
+        upstreamFactory = requirePackaging(arguments[0] == "coexist")
+        check(installedStarters(factory).isEmpty())
+        markPhase("create-kits")
         val app = AppId("p2pkit.consumer.${UUID.randomUUID()}")
         stores.forEachIndexed { index, store ->
             kits += P2pKit.create {
@@ -1402,8 +1560,10 @@ fun main(arguments: Array<String>) = runBlocking {
     } catch (error: Throwable) {
         recordFailure(error)
         println("consumer-lan failedPhase=$phase errorType=${error.javaClass.simpleName}")
-        reportPeerPipelineState(kits)
-        reportDiscoveryState(factory, kits)
+        if (kits.isNotEmpty()) {
+            reportPeerPipelineState(kits)
+            reportDiscoveryState(factory, kits)
+        }
         try {
             reportNativeState(factory)
         } catch (diagnosticFailure: Throwable) {
@@ -1609,6 +1769,21 @@ fun dexDefinitions(bytes: ByteArray): List<String> {
 tasks.register("verifyEmbeddedJmdnsPackaging") {
     dependsOn("assembleDebug", "assembleRelease", "assembleCoexistDebug", "assembleCoexistRelease")
     doLast {
+        @Suppress("UNCHECKED_CAST")
+        val verifyStaged = gradle.extensions.extraProperties.takeIf { it.has("verifyStagedPublishedArtifacts") }
+            ?.get("verifyStagedPublishedArtifacts") as? ((String, org.gradle.api.artifacts.Configuration) -> Int)
+        if (verifyStaged != null) {
+            for (conf in listOf(
+                publishedPomDebugRuntimeClasspath,
+                publishedPomCoexistRuntimeClasspath,
+                configurations.getByName("debugRuntimeClasspath"),
+                configurations.getByName("coexistDebugRuntimeClasspath")
+            )) {
+                check(verifyStaged(":androidConsumer:${conf.name}", conf) > 0) {
+                    "Expected staged published artifacts in :androidConsumer:${conf.name}"
+                }
+            }
+        }
         for ((configuration, coexist) in listOf(
             publishedPomDebugRuntimeClasspath to false,
             publishedPomCoexistRuntimeClasspath to true

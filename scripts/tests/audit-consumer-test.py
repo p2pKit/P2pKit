@@ -2238,6 +2238,26 @@ class ConsumerGateTest(unittest.TestCase):
         self.assert_rejected(result)
         self.assertFalse((work / "consumer/gradle/verification-metadata.xml").exists())
 
+    def test_source_local_digest_verification_and_packaging_phase_are_generated(self):
+        work = self.work_root / "digest-and-packaging"
+        result = self.run_gate({**self.audit_options(), "P2PKIT_CONSUMER_WORK_DIR": str(work)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        settings = (work / "consumer/settings.gradle.kts").read_text()
+        self.assertIn("val sourceLocalConsumer = true", settings)
+        self.assertIn('val publishedVersion = "', settings)
+        self.assertIn("verifyStagedPublishedArtifacts", settings)
+        self.assertIn("incoming.afterResolve", settings)
+        self.assertNotIn('project("', settings)
+        self.assertNotIn("includeBuild(", settings)
+        lan_build = (work / "consumer/lanJvm/build.gradle.kts").read_text()
+        self.assertIn("verifyStagedPublishedArtifacts", lan_build)
+        android_build = (work / "consumer/androidConsumer/build.gradle.kts").read_text()
+        self.assertIn("verifyStagedPublishedArtifacts", android_build)
+        smoke = (work / "consumer/lanJvm/src/main/kotlin/consumer/EmbeddedJmdnsSmoke.kt").read_text()
+        self.assertIn('markPhase("packaging")', smoke)
+        self.assertLess(smoke.index("try {"), smoke.index("requirePackaging("))
+        self.assertIn("if (kits.isNotEmpty()) {", smoke)
+
     def test_rpc_root_android_and_native_aliases_cannot_expand_or_rebind_trust(self):
         for owner in ("p2p-rpc", "p2p-rpc-android", "p2p-rpc-iosarm64"):
             for change, message in (("missing-alias", "missing required logical aliases"),

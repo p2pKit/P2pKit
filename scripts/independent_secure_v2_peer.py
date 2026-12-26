@@ -20,6 +20,7 @@ import os
 import socket
 import struct
 import sys
+import time
 import traceback
 from typing import Dict, List, Optional, Tuple
 
@@ -823,6 +824,32 @@ def establish_secure_v2(
     return SecureV2Socket(sock, send_c, recv_c), remote_identity, handshake_hash
 
 
+def _graceful_shutdown_after_close(sock: socket.socket, drain_timeout_s: float = 1.0) -> None:
+    """Half-close writes and drain peer EOF so Windows Winsock does not emit WSAECONNRESET (#634/#643)."""
+    try:
+        sock.shutdown(socket.SHUT_WR)
+    except OSError:
+        return
+    prev_timeout = sock.gettimeout()
+    try:
+        sock.settimeout(drain_timeout_s)
+        deadline = time.monotonic() + drain_timeout_s
+        while time.monotonic() < deadline:
+            remaining = max(0.05, deadline - time.monotonic())
+            sock.settimeout(remaining)
+            try:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+            except (socket.timeout, OSError):
+                break
+    finally:
+        try:
+            sock.settimeout(prev_timeout)
+        except OSError:
+            pass
+
+
 def run_session_scenario(
     conn: SecureV2Socket,
     app_id: str,
@@ -960,6 +987,7 @@ def run_session_scenario(
             elif pt == PT_CLOSE:
                 break
         conn.send_frame(PT_CLOSE, FLAG_LAST_CHUNK, os.urandom(16), 0, 1, b"")
+        _graceful_shutdown_after_close(conn.sock)
         return {
             "scenario": scenario,
             "remotePeerId": remote_identity["peerId"],
@@ -987,6 +1015,7 @@ def run_session_scenario(
             conn.send_frame(PT_PONG, FLAG_LAST_CHUNK, os.urandom(16), 0, 1, b"")
         elif pt == PT_CLOSE:
             conn.send_frame(PT_CLOSE, FLAG_LAST_CHUNK, os.urandom(16), 0, 1, b"")
+            _graceful_shutdown_after_close(conn.sock)
             break
         elif pt == PT_DATA and (fl & FLAG_IS_ENVELOPE):
             if c_tot == 1:
