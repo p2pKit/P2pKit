@@ -57,6 +57,7 @@ import kotlinx.cinterop.value
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
@@ -77,7 +78,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -214,13 +214,9 @@ class AppleRpcLoopbackTest {
                 assertEquals(RpcReply.ApplicationError("invalid-input"), domainError)
 
                 // 3. Server-push notification over the active loopback session.
-                val subscribed = CompletableDeferred<Unit>()
-                val pushed = async {
-                    trustedClient.notifications(updateNotification)
-                        .onSubscription { subscribed.complete(Unit) }
-                        .first()
+                val pushed = async(start = CoroutineStart.UNDISPATCHED) {
+                    trustedClient.notifications(updateNotification).first()
                 }
-                subscribed.await()
                 val notifyResult = host.tryNotify(
                     trustedClient.fingerprint,
                     updateNotification,
@@ -777,7 +773,7 @@ class AppleRpcLoopbackTest {
 
         fun isOpen(): Boolean = open.load() == 1
 
-        inline fun <T> withFd(block: (Int) -> T): T? {
+        fun <T> withFd(block: (Int) -> T): T? {
             while (true) {
                 val current = refs.load()
                 if (current <= 0 || open.load() == 0) return null
@@ -881,13 +877,15 @@ class AppleRpcLoopbackTest {
                 octets[1] = 0u
                 octets[2] = 0u
                 octets[3] = 1u
-                while (true) {
+                var connected = false
+                while (!connected) {
                     if (connect(fd, addr.ptr.reinterpret(), sizeOf<sockaddr_in>().convert()) == 0) {
-                        return@memScoped fd
+                        connected = true
+                    } else if (errno != EINTR) {
+                        throw P2pError.ConnectionFailed("connect(127.0.0.1:$port) failed (errno=$errno)")
                     }
-                    if (errno == EINTR) continue
-                    throw P2pError.ConnectionFailed("connect(127.0.0.1:$port) failed (errno=$errno)")
                 }
+                fd
             } catch (failure: Throwable) {
                 close(fd)
                 throw failure

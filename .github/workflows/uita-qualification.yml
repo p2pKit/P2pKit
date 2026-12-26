@@ -186,7 +186,11 @@ jobs:
         run: |
           choco install tesseract --no-progress -y
           Add-Content -Path $env:GITHUB_PATH -Value 'C:\Program Files\Tesseract-OCR'
-          python -m pip install --disable-pip-version-check pillow
+          & 'C:\Program Files\Tesseract-OCR\tesseract.exe' --version
+          if (-not (Test-Path 'C:\Program Files\Tesseract-OCR\tessdata\eng.traineddata')) {
+            throw 'Tesseract eng.traineddata missing after choco install'
+          }
+          python -m pip install --disable-pip-version-check 'pillow==12.2.0'
           python -c "import PIL; print('PIL', PIL.__version__)"
       - name: Build Desktop UI distributable on Windows
         shell: bash

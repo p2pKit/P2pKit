@@ -1,5 +1,6 @@
 package dev.p2pkit.core.transfer
 
+import android.content.Context
 import dev.p2pkit.core.AppId
 import dev.p2pkit.core.ExplicitSecurityRisk
 import dev.p2pkit.core.FileTransferFailureKind
@@ -11,10 +12,12 @@ import dev.p2pkit.core.PeerAuthorizationPolicy
 import dev.p2pkit.core.PeerId
 import dev.p2pkit.core.Platform
 import dev.p2pkit.core.TransportKind
+import dev.p2pkit.core.android.P2pKitAndroid
 import dev.p2pkit.core.internal.InMemoryPeerIdStorage
 import dev.p2pkit.core.testfixtures.CopyingRawConnection
 import dev.p2pkit.core.testfixtures.FakeConnectionPair
 import dev.p2pkit.core.testfixtures.FakeDataTransport
+import dev.p2pkit.core.testfixtures.FakeNetworkPathObserver
 import dev.p2pkit.core.testfixtures.MemorySecureIdentityStorage
 import dev.p2pkit.core.testfixtures.createSecureTestKit
 import dev.p2pkit.core.testfixtures.createTestKit
@@ -29,8 +32,10 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.io.Buffer
@@ -38,6 +43,7 @@ import kotlinx.io.RawSink
 import kotlinx.io.RawSource
 import kotlinx.io.readByteArray
 import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -47,16 +53,38 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 
 /** Host JVM tests for Android `P2pSession.sendFile(File)` and `sendFile(File, mimeType)`. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], manifest = Config.NONE)
 @OptIn(ExplicitSecurityRisk::class)
 @Suppress("DEPRECATION")
 class FileTransferAndroidFileAndroidHostTest {
 
+    private var originalContext: Context? = null
     private val tempFiles: MutableList<File> = mutableListOf()
+
+    @BeforeTest
+    fun setUp() {
+        originalContext = ReflectionHelpers.getStaticField<Context?>(
+            P2pKitAndroid::class.java,
+            "registeredContext"
+        )
+        P2pKitAndroid.initialize(RuntimeEnvironment.getApplication())
+    }
 
     @AfterTest
     fun cleanup() {
+        ReflectionHelpers.setStaticField(
+            P2pKitAndroid::class.java,
+            "registeredContext",
+            originalContext
+        )
         tempFiles.forEach { file ->
             runCatching {
                 if (file.isDirectory) file.deleteRecursively() else file.delete()
@@ -76,6 +104,7 @@ class FileTransferAndroidFileAndroidHostTest {
         appId = AppId("com.example.android-ft")
         deviceName = "Alice"
         peerIdStorage = InMemoryPeerIdStorage(seed = PeerId("alice-id"))
+        lifecycle { networkPathObserver = FakeNetworkPathObserver() }
         keepAlive {
             pingIntervalMillis = 60_000
             timeoutMillis = 120_000
@@ -90,6 +119,7 @@ class FileTransferAndroidFileAndroidHostTest {
         appId = AppId("com.example.android-ft")
         deviceName = "Bob"
         peerIdStorage = InMemoryPeerIdStorage(seed = PeerId("bob-id"))
+        lifecycle { networkPathObserver = FakeNetworkPathObserver() }
         keepAlive {
             pingIntervalMillis = 60_000
             timeoutMillis = 120_000
@@ -100,7 +130,7 @@ class FileTransferAndroidFileAndroidHostTest {
     }
 
     @Test
-    fun sendFileForwardsMimeTypeAndNullDefaultOnSecureSession() = runBlocking {
+    fun sendFileForwardsMimeTypeAndNullDefaultOnSecureSession() = runBlocking<Unit> {
         val pair = FakeConnectionPair()
         val appId = AppId("com.example.android-ft-secure")
         withTestKit(create = { recorder ->
@@ -110,7 +140,10 @@ class FileTransferAndroidFileAndroidHostTest {
                 store = MemorySecureIdentityStorage(),
                 transport = FakeDataTransport(outgoingConnection = { CopyingRawConnection(pair.a) }),
                 authorization = PeerAuthorizationPolicy.AcceptAnyAuthenticatedSameApp
-            ) { logger = recorder }
+            ) {
+                logger = recorder
+                lifecycle { networkPathObserver = FakeNetworkPathObserver() }
+            }
         }) { alice ->
             withTestKit(create = { recorder ->
                 createSecureTestKit(
@@ -119,11 +152,22 @@ class FileTransferAndroidFileAndroidHostTest {
                     store = MemorySecureIdentityStorage(),
                     transport = FakeDataTransport(preStagedIncoming = listOf(CopyingRawConnection(pair.b))),
                     authorization = PeerAuthorizationPolicy.AcceptAnyAuthenticatedSameApp
-                ) { logger = recorder }
+                ) {
+                    logger = recorder
+                    lifecycle { networkPathObserver = FakeNetworkPathObserver() }
+                }
             }) { bob ->
-                val outgoingDeferred = async { alice.connect(peerForSecureKit(bob)) }
-                val incomingSession = withTimeout(5_000) { bob.incomingSessions.first() }
-                val outgoingSession = withTimeout(5_000) { outgoingDeferred.await() }
+                val incomingReady = CompletableDeferred<Unit>()
+                val incomingDeferred = async {
+                    withTimeout(5_000) {
+                        bob.incomingSessions
+                            .onSubscription { incomingReady.complete(Unit) }
+                            .first()
+                    }
+                }
+                incomingReady.await()
+                val outgoingSession = withTimeout(5_000) { alice.connect(peerForSecureKit(bob)) }
+                val incomingSession = incomingDeferred.await()
 
                 val payload = ByteArray(4096) { ((it * 29 + 7) and 0xFF).toByte() }
                 val pngFile = tempFile(payload, "avatar.png")
@@ -173,7 +217,7 @@ class FileTransferAndroidFileAndroidHostTest {
     }
 
     @Test
-    fun sendFileForwardsMimeTypeAndRejectsMissingOrDirectoryOnLegacySession() = runBlocking {
+    fun sendFileForwardsMimeTypeAndRejectsMissingOrDirectoryOnLegacySession() = runBlocking<Unit> {
         val pair = FakeConnectionPair()
         withTestKit(create = { recorder -> legacyOutgoingKit(pair.a, recorder) }) { alice ->
             withTestKit(create = { recorder -> legacyIncomingKit(pair.b, recorder) }) { bob ->
@@ -183,9 +227,17 @@ class FileTransferAndroidFileAndroidHostTest {
                     platform = Platform.ANDROID,
                     supportedTransports = setOf(TransportKind.LAN)
                 )
-                val outgoingDeferred = async { alice.connect(bobPeer) }
-                val incomingSession = withTimeout(5_000) { bob.incomingSessions.first() }
-                val outgoingSession = withTimeout(5_000) { outgoingDeferred.await() }
+                val incomingReady = CompletableDeferred<Unit>()
+                val incomingDeferred = async {
+                    withTimeout(5_000) {
+                        bob.incomingSessions
+                            .onSubscription { incomingReady.complete(Unit) }
+                            .first()
+                    }
+                }
+                incomingReady.await()
+                val outgoingSession = withTimeout(5_000) { alice.connect(bobPeer) }
+                val incomingSession = incomingDeferred.await()
 
                 val payload = "hello android file".encodeToByteArray()
                 val file = tempFile(payload, "note.txt")
