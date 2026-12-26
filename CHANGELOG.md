@@ -3,7 +3,7 @@
 This file records release-facing behavior. Historical internal milestone tags,
 audits, trackers, and implementation evidence remain under `docs/archive/`.
 
-## 0.9.0 — Unreleased
+## 0.9.0 — 2026-12-26
 
 ### Breaking / Wire Compatibility
 

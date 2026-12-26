@@ -8,22 +8,27 @@ P2pKit is a Kotlin Multiplatform library for authenticated peer discovery,
 messaging, and durable file transfer over a reachable local network. It
 supports Android, JVM/Desktop, and iOS through one transport-independent API.
 
-**Current source version:** `0.9.0` (unreleased `0.9.0` development line; Maven Central namespace `io.github.p2pkit`).
-**Latest published version:** `0.8.0-rc16`.
+**Current source version:** `0.9.0` (Maven Central namespace `io.github.p2pkit`).
+**Latest published version:** `0.9.0`.
 
-`0.8.0-rc16` is available from Maven Central under `io.github.p2pkit`
+`0.9.0` is available from Maven Central under `io.github.p2pkit`
 (historical releases `<= 0.8.0-rc15` remain immutable under
-`io.github.apdelrahman1911`). It completes the `io.github.p2pkit` Maven Central
-namespace migration (#582), delivers Wave 2 data-plane, NIO `OP_ACCEPT`, and
-idempotent RPC optimizations (#584), fixes iOS sample keyboard wait starvation
-alongside an independent Python `secure-v2` peer suite (#569), and adds hosted
-stress/scale (#580), multi-platform UITA LiveUI (#581, #585), and Linux
-DarwinKit `v1.1.5` qualification (#570, #583). The
-[release record](docs/releases/0.8.0-rc16.md) binds the reviewed source,
-regression tests, signed Maven originals, remote byte verification, and
-isolated public consumer builds.
+`io.github.apdelrahman1911`). It introduces coordinated `secure-v2` wire
+upgrades (pipelined `-1 RTT` handshakes and unconditional Noise Rev. 34 §11.3
+periodic `Rekey()` every 65,536 encrypted records per direction; see the
+[0.8.x-to-0.9.0 migration guide](docs/guides/migrating-to-0.9.md)), additive
+Kotlin/Swift API ergonomics, iOS CryptoKit slice-based AEAD acceleration,
+Wave 3 throughput/latency and monolith-decomposition improvements, embedded
+JmDNS `3.6.3-p2pkit.410.9`, cross-platform staging portability fixes, and
+DarwinKit `v1.2.5` Linux CI and publication. The
+[release record](docs/releases/0.9.0.md) binds the reviewed source, regression
+tests, signed Maven originals, remote byte verification, live public consumer
+builds, and verified development sample delivery
+([`samples-v0.9.0`](https://github.com/p2pKit/P2pKit/releases/tag/samples-v0.9.0)).
 
-Frozen sample delivery awaits separate owner evidence review. Earlier
+Frozen development sample installers are published in
+[`samples-v0.9.0`](https://github.com/p2pKit/P2pKit/releases/tag/samples-v0.9.0)
+(403,580,525 verified bytes across seven assets). Earlier
 [rc10 samples](https://github.com/p2pKit/P2pKit/releases/tag/samples-v0.8.0-rc10)
 keep their original source and bytes. Ongoing phone tests retain their own lab
 builds, profiles and saved results; this release does not replace them.
@@ -66,7 +71,7 @@ selected authenticated host, dial-only clients, registered typed procedures,
 bounded recovery, administrator pairing and best-effort notifications. It
 reuses core/LAN rather than changing ordinary P2P defaults.
 
-RPC is included in the `0.8.0-rc16` Maven publication and integrated as a section
+RPC is included in the `0.9.0` Maven publication and integrated as a section
 in the existing samples. **Published rc3 Windows RPC Host/Client remains
 unavailable**; its public-provider and start-gate refusals are part of those
 immutable binaries.
@@ -98,11 +103,11 @@ end-to-end SDK integration; see the [Java interop limitations](docs/compatibilit
 
 | Published module | Purpose |
 | --- | --- |
-| `io.github.p2pkit:p2p-core:0.8.0-rc16` | Public API, protocol, security, sessions, and file transfer |
-| `io.github.p2pkit:p2p-transport-lan:0.8.0-rc16` | Multiplatform LAN discovery and TCP transport |
-| `io.github.p2pkit:p2p-rpc:0.8.0-rc16` | Optional typed organization-LAN RPC |
-| `io.github.p2pkit:p2p-network-provisioning-android:0.8.0-rc16` | Optional Android provisioning sidecar |
-| `io.github.p2pkit:p2p-network-provisioning-desktop:0.8.0-rc16` | Optional JVM/Desktop manual-endpoint sidecar |
+| `io.github.p2pkit:p2p-core:0.9.0` | Public API, protocol, security, sessions, and file transfer |
+| `io.github.p2pkit:p2p-transport-lan:0.9.0` | Multiplatform LAN discovery and TCP transport |
+| `io.github.p2pkit:p2p-rpc:0.9.0` | Optional typed organization-LAN RPC |
+| `io.github.p2pkit:p2p-network-provisioning-android:0.9.0` | Optional Android provisioning sidecar |
+| `io.github.p2pkit:p2p-network-provisioning-desktop:0.9.0` | Optional JVM/Desktop manual-endpoint sidecar |
 
 ### Kotlin Multiplatform
 
@@ -110,8 +115,8 @@ end-to-end SDK integration; see the [Java interop limitations](docs/compatibilit
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.p2pkit:p2p-core:0.8.0-rc16")
-            implementation("io.github.p2pkit:p2p-transport-lan:0.8.0-rc16")
+            implementation("io.github.p2pkit:p2p-core:0.9.0")
+            implementation("io.github.p2pkit:p2p-transport-lan:0.9.0")
         }
     }
 }
@@ -121,9 +126,9 @@ kotlin {
 
 ```kotlin
 dependencies {
-    implementation("io.github.p2pkit:p2p-transport-lan-android:0.8.0-rc16")
+    implementation("io.github.p2pkit:p2p-transport-lan-android:0.9.0")
     // Optional hotspot/Wi-Fi provisioning:
-    implementation("io.github.p2pkit:p2p-network-provisioning-android-android:0.8.0-rc16")
+    implementation("io.github.p2pkit:p2p-network-provisioning-android-android:0.9.0")
 }
 ```
 
@@ -131,15 +136,15 @@ dependencies {
 
 ```kotlin
 dependencies {
-    implementation("io.github.p2pkit:p2p-transport-lan-jvm:0.8.0-rc16")
+    implementation("io.github.p2pkit:p2p-transport-lan-jvm:0.9.0")
     // Optional manual-endpoint provisioning:
-    implementation("io.github.p2pkit:p2p-network-provisioning-desktop:0.8.0-rc16")
+    implementation("io.github.p2pkit:p2p-network-provisioning-desktop:0.9.0")
 }
 ```
 
 Kotlin Multiplatform root coordinates select their platform variants. The
 complete 21-coordinate publication set is recorded in the
-[`0.8.0-rc16` release record](docs/releases/0.8.0-rc16.md).
+[`0.9.0` release record](docs/releases/0.9.0.md).
 
 ### Direct Swift application
 
@@ -153,7 +158,7 @@ application builds `P2pKitShared.xcframework` from this repository:
 The maintained Swift sample and provenance-checked integration live under
 [`samples/iosApp`](samples/iosApp).
 
-The `0.8.0-rc16` release uses Kotlin 2.4.20,
+The `0.9.0` release uses Kotlin 2.4.20,
 with the iOS 14 library floor retained explicitly. Kotlin Multiplatform
 applications that link their own Apple binary must apply the iOS 14 Kotlin/Native
 override documented in
@@ -357,34 +362,36 @@ and unconditional 65,536-record periodic Noise `Rekey()`); see the
 
 ## Validation status
 
-The [`0.8.0-rc16` release record](docs/releases/0.8.0-rc16.md) binds immutable
-source `6c2f5ffa1a5e5e4b4d9d7fd310419564df4af910` to all fourteen mandatory
-components ([Main qualification](https://github.com/p2pKit/P2pKit/actions/runs/50053202559),
-artifact `17118642160`), hosted stress qualification
-([50053219015](https://github.com/p2pKit/P2pKit/actions/runs/50053219015)), and
-4-platform UITA LiveUI qualification
-([50053225911](https://github.com/p2pKit/P2pKit/actions/runs/50053225911)),
-running on `ubuntu-24.04` (with DarwinKit `v1.1.5`) and `windows-2025` with zero
-`macos-*` runners. Coverage includes API/ABI, strict Dokka, dependencies/SBOM,
-publication shape, isolated consumers, Swift/XCFramework, and Apple ARM64/x64
-execution.
+The [`0.9.0` release record](docs/releases/0.9.0.md) binds immutable source
+`896a82e847344da01fb6d5e11ef16d5d0a1f95ff` to all fourteen mandatory
+components ([Main qualification](https://github.com/p2pKit/P2pKit/actions/runs/51979557186),
+artifact `17926966139`), 4-platform UITA LiveUI qualification
+([51975412195](https://github.com/p2pKit/P2pKit/actions/runs/51975412195)), and
+RPC scalable I/O qualification
+([51975417087](https://github.com/p2pKit/P2pKit/actions/runs/51975417087)),
+running on `ubuntu-24.04` (with pinned DarwinKit `v1.2.5`) and `windows-2025`
+with zero `macos-*` runners. Coverage includes API/ABI, strict Dokka,
+dependencies/SBOM, publication shape, isolated consumers, Swift/XCFramework,
+independent Python `secure-v2` interop across JVM/Android ART/iOS `x86sim`,
+and Apple ARM64/x64 execution.
 
-Protected publisher [50059030158/1](https://github.com/p2pKit/P2pKit/actions/runs/50059030158)
+Protected publisher [51985974098/1](https://github.com/p2pKit/P2pKit/actions/runs/51985974098)
 validated 121 signed originals across 21 coordinates under `io.github.p2pkit`,
-retained the signed bundle (`17121221420`) and 88-component SBOM, uploaded
-deployment `8116bd3e-6fca-4182-9fbb-63e4614ada1a` to Sonatype Central Portal
-(`PUBLISHED` `2026-12-17T13:45:33Z`, receipt `17121294981`), and verified all
-242 published payload and `.asc` signature files byte for byte against the
-reviewed bundle (`RESULT: PASS`, 0 mismatches). Its trailing
-`run-published-consumers.py` step exited non-zero due to a Linux/Darwin host
-assertion in `run-ci-terminal-component.py` (post-publication, without
-repeating upload); isolated external consumer verification passed against live
-Maven Central ([published-consumers-diagnostic 50072970135](https://github.com/p2pKit/P2pKit/actions/runs/50072970135),
-artifact `17124699777`, on `ubuntu-24.04` via DarwinKit `v1.1.5`). Frozen
-application delivery awaits separate owner evidence review. The installed
-phone-test apps and results remain bound to their own lab source.
+retained the signed bundle (`17927770176`) and 88-component CycloneDX 1.6 SBOM,
+uploaded deployment `e670c899-6efb-439e-ae55-7dad1a9383df` to Sonatype Central
+Portal (`PUBLISHED` `2026-12-26T18:18:28Z`, receipt `17927203042`), verified
+all 242 published payload and `.asc` signature files byte for byte against the
+reviewed bundle, and passed live external consumer builds directly against
+Maven Central in the same run. Separate protected sample publisher
+[51989346150/1](https://github.com/p2pKit/P2pKit/actions/runs/51989346150)
+delivered [`samples-v0.9.0`](https://github.com/p2pKit/P2pKit/releases/tag/samples-v0.9.0)
+(`403,580,525` verified bytes across 7 assets). The installed phone-test apps
+and results remain bound to their own lab source.
 
 Earlier published evidence remains preserved in the
+[`0.8.0-rc16` release record](docs/releases/0.8.0-rc16.md) (source
+`6c2f5ffa1a5e5e4b4d9d7fd310419564df4af910`, publisher `50059030158/1`, live
+consumers `50072970135/1`), the
 [`0.8.0-rc15` release record](docs/releases/0.8.0-rc15.md) (source
 `830107806988c6b2602176935ce284ee9e662422`, publisher `49371226792/2`, live
 consumers `49506176006`) and the

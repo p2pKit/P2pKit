@@ -14,23 +14,30 @@ not reported as passing. Routine CI uses GitHub's source/run/job/artifact identi
 there are no owner VPS commands or special approval windows for routine tests.
 Final protected main merge, tag, signing and publication approvals remain required.
 
-The current source version is **`0.9.0`** (unreleased; hosted CI, publication,
-and recovery run on `ubuntu-24.04` with pinned DarwinKit `v1.2.5` and
-`windows-2025`, with zero `macos-*` runners). The latest verified library
-publication is **`0.8.0-rc16`** under `io.github.p2pkit`, source
-`6c2f5ffa1a5e5e4b4d9d7fd310419564df4af910`, tree
-`a0c844645099202d1d87e64f91bb06c94b3ca8ce`. Its
-[release record](../releases/0.8.0-rc16.md) binds all fourteen required main
-components ([50053202559/1](https://github.com/p2pKit/P2pKit/actions/runs/50053202559)),
-hosted stress ([50053219015/1](https://github.com/p2pKit/P2pKit/actions/runs/50053219015)),
-4-platform UITA LiveUI ([50053225911/1](https://github.com/p2pKit/P2pKit/actions/runs/50053225911)),
-dry run ([50058505652/1](https://github.com/p2pKit/P2pKit/actions/runs/50058505652)),
-protected Maven ([50059030158/1](https://github.com/p2pKit/P2pKit/actions/runs/50059030158)),
-and live isolated consumer verification
-([50072970135/1](https://github.com/p2pKit/P2pKit/actions/runs/50072970135))
-on `ubuntu-24.04` (via DarwinKit `v1.1.5`) and `windows-2025`. Frozen sample
-delivery awaits its separate owner evidence review; installed phone tests
-remain separate.
+The current source version and latest verified library publication is
+**`0.9.0`** under `io.github.p2pkit`, source
+`896a82e847344da01fb6d5e11ef16d5d0a1f95ff`, tree
+`f26a1f39933a22eedca6d41bc7928dbd9c9dd609` (hosted CI, publication, and
+recovery run on `ubuntu-24.04` with pinned DarwinKit `v1.2.5` and
+`windows-2025`, with zero `macos-*` runners). Its
+[release record](../releases/0.9.0.md) binds all fourteen required main
+components ([51979557186/2](https://github.com/p2pKit/P2pKit/actions/runs/51979557186/attempts/2)),
+4-platform UITA LiveUI ([51975412195/1](https://github.com/p2pKit/P2pKit/actions/runs/51975412195)),
+RPC scalable I/O ([51975417087/2](https://github.com/p2pKit/P2pKit/actions/runs/51975417087/attempts/2)),
+dry run ([51985761128/1](https://github.com/p2pKit/P2pKit/actions/runs/51985761128)),
+protected Maven ([51985974098/1](https://github.com/p2pKit/P2pKit/actions/runs/51985974098),
+242-file remote byte comparison and complete isolated live consumer builds),
+and separately approved sample delivery
+([51989346150/1](https://github.com/p2pKit/P2pKit/actions/runs/51989346150),
+`samples-v0.9.0`, `403,580,525` anonymously verified bytes across all seven
+original assets). Installed phone tests remain separate.
+
+Historical **`0.8.0-rc16`** ([release record](../releases/0.8.0-rc16.md),
+source `6c2f5ffa1a5e5e4b4d9d7fd310419564df4af910`, Main qualification
+[50053202559/1](https://github.com/p2pKit/P2pKit/actions/runs/50053202559),
+protected Maven [50059030158/1](https://github.com/p2pKit/P2pKit/actions/runs/50059030158),
+live consumers [50072970135/1](https://github.com/p2pKit/P2pKit/actions/runs/50072970135))
+remains immutable under `io.github.p2pkit`.
 
 Historical **`0.8.0-rc15`** ([release record](../releases/0.8.0-rc15.md),
 source `830107806988c6b2602176935ce284ee9e662422`, publisher `49371226792/2`,
