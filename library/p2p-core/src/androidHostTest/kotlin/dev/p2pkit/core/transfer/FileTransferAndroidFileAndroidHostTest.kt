@@ -14,6 +14,7 @@ import dev.p2pkit.core.Platform
 import dev.p2pkit.core.TransportKind
 import dev.p2pkit.core.android.P2pKitAndroid
 import dev.p2pkit.core.internal.InMemoryPeerIdStorage
+import dev.p2pkit.core.permission.NoOpP2pPermissionManager
 import dev.p2pkit.core.testfixtures.CopyingRawConnection
 import dev.p2pkit.core.testfixtures.FakeConnectionPair
 import dev.p2pkit.core.testfixtures.FakeDataTransport
@@ -104,6 +105,7 @@ class FileTransferAndroidFileAndroidHostTest {
         appId = AppId("com.example.android-ft")
         deviceName = "Alice"
         peerIdStorage = InMemoryPeerIdStorage(seed = PeerId("alice-id"))
+        permissionManager = NoOpP2pPermissionManager()
         lifecycle { networkPathObserver = FakeNetworkPathObserver() }
         keepAlive {
             pingIntervalMillis = 60_000
@@ -119,6 +121,7 @@ class FileTransferAndroidFileAndroidHostTest {
         appId = AppId("com.example.android-ft")
         deviceName = "Bob"
         peerIdStorage = InMemoryPeerIdStorage(seed = PeerId("bob-id"))
+        permissionManager = NoOpP2pPermissionManager()
         lifecycle { networkPathObserver = FakeNetworkPathObserver() }
         keepAlive {
             pingIntervalMillis = 60_000
@@ -142,6 +145,7 @@ class FileTransferAndroidFileAndroidHostTest {
                 authorization = PeerAuthorizationPolicy.AcceptAnyAuthenticatedSameApp
             ) {
                 logger = recorder
+                permissionManager = NoOpP2pPermissionManager()
                 lifecycle { networkPathObserver = FakeNetworkPathObserver() }
             }
         }) { alice ->
@@ -154,6 +158,7 @@ class FileTransferAndroidFileAndroidHostTest {
                     authorization = PeerAuthorizationPolicy.AcceptAnyAuthenticatedSameApp
                 ) {
                     logger = recorder
+                    permissionManager = NoOpP2pPermissionManager()
                     lifecycle { networkPathObserver = FakeNetworkPathObserver() }
                 }
             }) { bob ->
