@@ -54,7 +54,8 @@ raw = metadata_path.read_text(encoding="utf-8")
 lines = raw.splitlines(keepends=True)
 comp_re = re.compile(r'<component\s+group="([^"]+)"\s+name="([^"]+)"\s+version="([^"]+)"')
 art_re = re.compile(r'<artifact\s+name="([^"]+)"')
-sha_re = re.compile(r'<sha256\s+value="([0-9a-f]{64})"')
+sha_open_re = re.compile(r'^(\s*<sha256\b[^>]*\bvalue="([0-9a-f]{64})"[^>]*?)(/?)>(\r?\n?)$')
+also_trust_re = re.compile(r'<also-trust\b[^>]*\bvalue="([0-9a-f]{64})"[^>]*/?>')
 
 out = []
 comp = None
@@ -85,14 +86,63 @@ while i < len(lines):
                     break
                 i += 1
             patched_digest = patched[key]
-            sha_lines = [(idx, m.group(1)) for idx, blk in enumerate(block) if (m := sha_re.search(blk))]
-            drop = {idx for idx, val in sha_lines if val == patched_digest}
-            if drop:
-                remaining = [val for idx, val in sha_lines if idx not in drop]
-                if not remaining:
-                    sys.exit(f"FATAL: refusing to strip sole checksum for DarwinKit overlay artifact {key}")
-                block = [blk for idx, blk in enumerate(block) if idx not in drop]
-            out.extend(block)
+            # Parse every <sha256 ...> element (both self-closing and multi-line with <also-trust>).
+            sanitized = [block[0]]
+            remaining_primary = []
+            j = 1
+            while j < len(block):
+                cur = block[j]
+                m_sha = sha_open_re.match(cur)
+                if not m_sha:
+                    sanitized.append(cur)
+                    j += 1
+                    continue
+                prefix, primary_val, slash, eol = m_sha.groups()
+                if slash == "/":
+                    if primary_val == patched_digest:
+                        # Record only non-patched sibling digests; sole-checksum refusal checked below.
+                        j += 1
+                        continue
+                    remaining_primary.append(primary_val)
+                    sanitized.append(cur)
+                    j += 1
+                    continue
+                # Multi-line <sha256 ...> ... </sha256> (Gradle 9.7 <also-trust> format).
+                inner = []
+                close_line = None
+                j += 1
+                while j < len(block):
+                    if "</sha256>" in block[j]:
+                        close_line = block[j]
+                        j += 1
+                        break
+                    inner.append(block[j])
+                    j += 1
+                if close_line is None:
+                    sys.exit(f"FATAL: unterminated <sha256> element for DarwinKit overlay artifact {key}")
+                if primary_val == patched_digest:
+                    sys.exit(
+                        f"FATAL: refusing primary patched DarwinKit overlay checksum for artifact {key}"
+                    )
+                kept_inner = []
+                for child in inner:
+                    m_alt = also_trust_re.search(child)
+                    if m_alt and m_alt.group(1) == patched_digest:
+                        continue
+                    kept_inner.append(child)
+                remaining_primary.append(primary_val)
+                if any(c.strip() for c in kept_inner):
+                    sanitized.append(cur)
+                    sanitized.extend(kept_inner)
+                    sanitized.append(close_line)
+                else:
+                    # Restore exact self-closing <sha256 .../> line for byte-identical verification XML.
+                    sanitized.append(f"{prefix}/>{eol}")
+            if not remaining_primary:
+                sys.exit(f"FATAL: refusing to strip sole checksum for DarwinKit overlay artifact {key}")
+            if any(patched_digest in line_out for line_out in sanitized):
+                sys.exit(f"FATAL: patched DarwinKit overlay digest remained in artifact {key}")
+            out.extend(sanitized)
             continue
     out.append(line)
     i += 1

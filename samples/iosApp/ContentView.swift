@@ -1093,9 +1093,17 @@ struct ContentView: View {
             advertisingStateName: { IosSwiftHelpersKt.advertisingStateName(activeKit) },
             discoveryStateName: { IosSwiftHelpersKt.discoveryStateName(activeKit) },
             startAdvertising: { try await activeKit.startAdvertising() },
-            startDiscovery: { try await activeKit.startDiscovery() },
+            startDiscovery: {
+                if self.foregroundRestoreEpoch == epoch {
+                    self.foregroundRestoreWaitingForBackgroundStop = false
+                }
+                try await activeKit.startDiscovery()
+            },
             waitForBackgroundStop: waitForBackgroundStop
         )
+        if foregroundRestoreEpoch == epoch {
+            foregroundRestoreWaitingForBackgroundStop = false
+        }
         guard runLifecycle.acceptsWork(run),
               runLifecycle.phase == .running,
               foregroundRestoreEpoch == epoch,

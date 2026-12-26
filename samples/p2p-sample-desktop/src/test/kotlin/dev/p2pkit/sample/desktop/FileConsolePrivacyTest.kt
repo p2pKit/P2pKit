@@ -127,7 +127,7 @@ class FileConsolePrivacyTest {
                 homeDir = realHome,
                 prepareDestination = { throw IOException("failed at $canaryPath") }
             )
-            assertEquals(listOf("cannot prepare destination"), prepareOffer.rejectReasons)
+            assertEquals(listOf<String?>("cannot prepare destination"), prepareOffer.rejectReasons)
             assertFalse(prepareOffer.rejectReasons.single().orEmpty().contains(canaryPath))
 
             val acceptOffer = RejectCapturingOffer(acceptFailure = IOException("disk error at $canaryPath"))
@@ -136,7 +136,7 @@ class FileConsolePrivacyTest {
                 sessionId = "synthetic-session",
                 homeDir = realHome
             )
-            assertEquals(listOf("accept failed on receiver"), acceptOffer.rejectReasons)
+            assertEquals(listOf<String?>("accept failed on receiver"), acceptOffer.rejectReasons)
             assertFalse(acceptOffer.rejectReasons.single().orEmpty().contains(canaryPath))
         }
     }

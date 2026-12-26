@@ -110,8 +110,8 @@ grep -Fq 'dependency-verification-1.4.xsd' "$METADATA" ||
 [[ "$(grep -Fc '<verify-signatures>false</verify-signatures>' "$METADATA")" == "1" ]] ||
     fail "signature policy changed without an explicit repository-wide migration"
 
-if grep -Eq '<(trusted-artifacts|trusted-keys|ignored-keys|sha1|md5)([ >])' "$METADATA"; then
-    fail "broad trust, ignored signing keys, or a weak checksum entered verification metadata"
+if grep -Eq '<(trusted-artifacts|trusted-keys|ignored-keys|also-trust|sha1|md5)([ >])' "$METADATA"; then
+    fail "broad trust, alternate checksum, ignored signing keys, or a weak checksum entered verification metadata"
 fi
 
 entries="$(mktemp "${TMPDIR:-/tmp}/p2pkit-verification-entries.XXXXXX")"
