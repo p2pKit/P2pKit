@@ -219,16 +219,17 @@ kotlin {
             implementation(kotlin("test"))
             implementation(libs.kotlinx.coroutines.test)
         }
-        jvmMain.dependencies {
+        jvmAndroidMain.dependencies {
             implementation(embeddedJmdnsDependency)
+        }
+        jvmMain.dependencies {
             implementation(embeddedJmdnsSlf4j)
         }
         // Task #25 (v0.5): Android uses JmDNS instead of NsdManager to own the
         // mDNS cache in-process and unblock per-peer record invalidation that
         // the system NSD daemon does not expose. Pure-Java jar, no native
-        // bits, so Android bundles the same private producer as jvmMain.
+        // bits, so Android bundles the same private producer via jvmAndroidMain.
         androidMain.dependencies {
-            implementation(embeddedJmdnsDependency)
             implementation(embeddedJmdnsSlf4j)
         }
         getByName("androidHostTest").dependencies {

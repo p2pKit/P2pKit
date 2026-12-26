@@ -12,6 +12,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = 'scripts/diagnostics/TcpNoDelayLatency.java'
 SOURCES = [FIXTURE, 'scripts/run-tcp-nodelay-latency.py',
+    'library/p2p-transport-lan/src/jvmAndroidMain/kotlin/dev/p2pkit/transport/lan/SocketLanDataTransport.kt',
     'library/p2p-transport-lan/src/jvmMain/kotlin/dev/p2pkit/transport/lan/JvmLanDataTransport.kt',
     'library/p2p-transport-lan/src/androidMain/kotlin/dev/p2pkit/transport/lan/AndroidLanDataTransport.kt',
     'library/p2p-transport-lan/src/nativeInterop/cinterop/p2pkit_nw.h']

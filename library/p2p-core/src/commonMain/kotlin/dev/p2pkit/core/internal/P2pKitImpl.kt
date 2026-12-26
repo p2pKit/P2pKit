@@ -14,7 +14,6 @@ import dev.p2pkit.core.P2pSession
 import dev.p2pkit.core.P2pSessionProfile
 import dev.p2pkit.core.P2pState
 import dev.p2pkit.core.Peer
-import dev.p2pkit.core.PeerAuthorizationPolicy
 import dev.p2pkit.core.PeerFingerprint
 import dev.p2pkit.core.PeerId
 import dev.p2pkit.core.Platform
@@ -22,7 +21,6 @@ import dev.p2pkit.core.ReconnectPolicy
 import dev.p2pkit.core.SecurityMode
 import dev.p2pkit.core.TransportKind
 import dev.p2pkit.core.internal.security.AuthenticatedV2SecurityEngine
-import dev.p2pkit.core.internal.security.noise.SECURE_V2_MAX_APP_ID_UTF8_BYTES
 import dev.p2pkit.core.permission.P2pPermissionManager
 import dev.p2pkit.core.protocol.DefaultP2pProtocol
 import dev.p2pkit.core.protocol.ProtocolConstants
@@ -34,7 +32,6 @@ import dev.p2pkit.core.provisioning.UnsupportedNetworkProvisioningManager
 import dev.p2pkit.core.security.LocalSecureIdentity
 import dev.p2pkit.core.security.PlatformSecurityCryptography
 import dev.p2pkit.core.security.SecureIdentityService
-import dev.p2pkit.core.security.platformSecurityCryptography
 import dev.p2pkit.core.transfer.FileTransferConfig
 import dev.p2pkit.core.transport.DataTransport
 import dev.p2pkit.core.transport.DiscoveryTransport
@@ -43,7 +40,6 @@ import dev.p2pkit.core.transport.LocalPeerInfo
 import dev.p2pkit.core.transport.RegisteredTransportFactory
 import dev.p2pkit.core.transport.TransportCapability
 import dev.p2pkit.core.transport.TransportContext
-import dev.p2pkit.core.transport.TransportDescriptor
 import dev.p2pkit.core.transport.TransportPair
 import dev.p2pkit.core.transport.TransportSecurityProfile
 import kotlinx.coroutines.CancellationException
@@ -152,12 +148,6 @@ internal class P2pKitImpl(
     private val _state = MutableStateFlow<P2pState>(P2pState.Idle)
     override val state: StateFlow<P2pState> = _state.asStateFlow()
 
-    private val advertisingFeature = FeatureControl()
-    override val advertisingState: StateFlow<FeatureState> = advertisingFeature.state
-
-    private val discoveryFeature = FeatureControl()
-    override val discoveryState: StateFlow<FeatureState> = discoveryFeature.state
-
     private val transports: List<TransportPair>
     private val dataTransports: List<DataTransport>
     private val discoveryTransports: List<DiscoveryTransport>
@@ -219,6 +209,7 @@ internal class P2pKitImpl(
     private val lifecycleMutex = Mutex()
     private var lifecycleGeneration: Long = 0L
     private val stopCompletion = CompletableDeferred<Result<Unit>>()
+    private val featureController: FeatureLifecycleController
 
     init {
         require(featureOperationSettleTimeoutMillis > 0L) {
@@ -263,6 +254,22 @@ internal class P2pKitImpl(
         }
         dataTransports = transports.mapNotNull { it.data }
         discoveryTransports = transports.mapNotNull { it.discovery }
+        featureController = FeatureLifecycleController(
+            lifecycleMutex = lifecycleMutex,
+            isStoppedLocked = { stopped },
+            currentGenerationLocked = { lifecycleGeneration },
+            lifecycleIsActiveLocked = { expectedGeneration -> lifecycleIsActiveLocked(expectedGeneration) },
+            isLifecycleActive = { expectedGeneration -> isLifecycleActive(expectedGeneration) },
+            beginLifecycleOperation = { beginLifecycleOperation() },
+            ensureStarted = { generation -> ensureStarted(generation) },
+            lifecycleStoppedFailure = { lifecycleStoppedFailure() },
+            cleanupStaleResource = { label, cleanup -> cleanupStaleResource(label, cleanup) },
+            discoveryTransports = discoveryTransports,
+            permissions = permissions,
+            logger = logger,
+            featureOperationSettleTimeoutMillis = featureOperationSettleTimeoutMillis,
+            resourceCloseTimeoutMillis = RESOURCE_CLOSE_TIMEOUT_MS
+        )
         supportedTransportKinds = transportFactories
             .filter { TransportCapability.DATA in it.descriptor.capabilities }
             .map { it.descriptor.kind }
@@ -389,6 +396,8 @@ internal class P2pKitImpl(
         }
     }
 
+    override val advertisingState: StateFlow<FeatureState> get() = featureController.advertisingState
+    override val discoveryState: StateFlow<FeatureState> get() = featureController.discoveryState
     override val peers: StateFlow<List<Peer>> get() = peerRegistry.peers
     override val incomingSessions: SharedFlow<P2pSession> get() = sessionManager.incomingSessions
     override val sessions: StateFlow<List<P2pSession>> get() = sessionManager.sessions
@@ -613,425 +622,20 @@ internal class P2pKitImpl(
             securityProfile = securityProfile,
             fingerprint = localFingerprint
         )
-        startFeature(
-            control = advertisingFeature,
-            featureName = "advertising",
-            unsupportedReason = "No registered transport supports advertising",
-            startTransport = { it.startAdvertising(localInfo) },
-            stopTransport = { it.stopAdvertising() }
-        )
+        featureController.startAdvertising(localInfo)
     }
 
     override suspend fun stopAdvertising() {
-        stopFeature(advertisingFeature, "advertising") { it.stopAdvertising() }
+        featureController.stopAdvertising()
     }
 
     override suspend fun startDiscovery() {
-        startFeature(
-            control = discoveryFeature,
-            featureName = "discovery",
-            unsupportedReason = "No registered transport supports discovery",
-            startTransport = { it.startDiscovery() },
-            stopTransport = { it.stopDiscovery() }
-        )
+        featureController.startDiscovery()
     }
 
     override suspend fun stopDiscovery() {
-        stopFeature(discoveryFeature, "discovery") { it.stopDiscovery() }
+        featureController.stopDiscovery()
     }
-
-    private suspend fun startFeature(
-        control: FeatureControl,
-        featureName: String,
-        unsupportedReason: String,
-        startTransport: suspend (DiscoveryTransport) -> Unit,
-        stopTransport: suspend (DiscoveryTransport) -> Unit
-    ) {
-        control.operationMutex.withLock {
-            currentCoroutineContext().ensureActive()
-            val generation = beginLifecycleOperation()
-            val claim = lifecycleMutex.withLock {
-                if (!lifecycleIsActiveLocked(generation)) throw lifecycleStoppedFailure()
-                if (control.mutableState.value == FeatureState.Active) return@withLock null
-                val token = ++control.nextStartToken
-                control.activeStartToken = token
-                control.stopRequestedToken = null
-                control.mutableState.value = FeatureState.Starting
-                FeatureStart(token, control.cleanupRequired)
-            } ?: return
-
-            FeatureStartTransaction(
-                control, claim, generation, featureName, unsupportedReason, startTransport, stopTransport
-            ).execute()
-        }
-    }
-
-    /**
-     * Owns one feature-start claim and every resource it may have touched.
-     * Settlement returns an outcome; its error is thrown only outside the
-     * execution catch. Cancellation can therefore never re-enter rollback
-     * after a failure/stop path has already settled this transaction.
-     */
-    private inner class FeatureStartTransaction(
-        private val control: FeatureControl,
-        private val claim: FeatureStart,
-        private val generation: Long,
-        private val featureName: String,
-        private val unsupportedReason: String,
-        private val startTransport: suspend (DiscoveryTransport) -> Unit,
-        private val stopTransport: suspend (DiscoveryTransport) -> Unit
-    ) {
-        private val attempted = mutableListOf<DiscoveryTransport>()
-
-        suspend fun execute() {
-            val outcome = try {
-                performStart()
-            } catch (error: Throwable) {
-                fail(error)
-            }
-            // Cancellation received while an ordinary failure was settling
-            // still belongs to the caller. Preserve the settled failure as
-            // evidence, without replacing its state or repeating its cleanup.
-            val failure = outcome.exceptionOrNull()
-            if (failure !is CancellationException) {
-                try {
-                    currentCoroutineContext().ensureActive()
-                } catch (cancelled: CancellationException) {
-                    failure?.let(cancelled::addDistinctSuppressed)
-                    throw cancelled
-                }
-            }
-            outcome.getOrThrow()
-        }
-
-        private suspend fun performStart(): Result<Unit> {
-            prepareRetry()?.let { return it }
-            checkpoint()?.let { return it }
-
-            // Static support precedes runtime permissions and lazy kit startup.
-            if (discoveryTransports.isEmpty()) {
-                return complete(FeatureState.Unsupported(unsupportedReason))
-            }
-            val missing = permissions.missingPermissions().also {
-                currentCoroutineContext().ensureActive()
-            }
-            checkpoint()?.let { return it }
-            if (missing.isNotEmpty()) {
-                return complete(FeatureState.PermissionRequired(missing), P2pError.PermissionMissing(missing))
-            }
-
-            ensureStarted(generation)
-            currentCoroutineContext().ensureActive()
-            checkpoint()?.let { return it }
-            for (transport in discoveryTransports) {
-                checkpoint()?.let { return it }
-                attempted += transport
-                startTransport(transport)
-                currentCoroutineContext().ensureActive()
-                checkpoint()?.let { return it }
-            }
-            currentCoroutineContext().ensureActive()
-            return complete(FeatureState.Active)
-        }
-
-        private suspend fun prepareRetry(): Result<Unit>? {
-            if (!claim.cleanupRequired) return null
-            // Cancellation before preparation settles must compensate all
-            // possibly retained resources, not only a fresh start's subset.
-            attempted += discoveryTransports
-            val issues = stopDiscoveryResources(
-                "prepare $featureName retry",
-                preserveCancellation = false,
-                cleanup = stopTransport
-            )
-            if (issues.isNotEmpty()) {
-                val failure = cleanupError("prepare $featureName retry", issues)
-                return withContext(NonCancellable) {
-                    finishFeatureStart(control, claim.token, FeatureState.Failed(failure), cleanupRequired = true)
-                    Result.failure(failure)
-                }
-            }
-            lifecycleMutex.withLock {
-                if (control.activeStartToken == claim.token) control.cleanupRequired = false
-            }
-            attempted.clear()
-            return null
-        }
-
-        /** Null means continue; every other result has already discharged this claim. */
-        private suspend fun checkpoint(): Result<Unit>? {
-            val checkpoint = lifecycleMutex.withLock {
-                when {
-                    stopped -> FeatureStartCheckpoint.LifecycleStopped
-                    control.activeStartToken != claim.token -> FeatureStartCheckpoint.Stale
-                    control.stopRequestedToken == claim.token -> FeatureStartCheckpoint.StopRequested
-                    else -> FeatureStartCheckpoint.Continue
-                }
-            }
-            if (checkpoint == FeatureStartCheckpoint.Continue) return null
-            return settleCheckpoint(checkpoint)
-        }
-
-        private suspend fun complete(state: FeatureState, error: Throwable? = null): Result<Unit> =
-            when (completeFeatureStart(control, claim.token, state)) {
-                FeatureCompletion.Applied -> error?.let { Result.failure(it) } ?: Result.success(Unit)
-                FeatureCompletion.StopRequested -> checkNotNull(checkpoint())
-                FeatureCompletion.LifecycleStopped -> settleCheckpoint(FeatureStartCheckpoint.LifecycleStopped)
-                FeatureCompletion.Stale -> settleCheckpoint(FeatureStartCheckpoint.Stale)
-            }
-
-        private suspend fun settleCheckpoint(checkpoint: FeatureStartCheckpoint): Result<Unit> =
-            withContext(NonCancellable) {
-                val issues = rollbackDiscoveryOperation(featureName, attempted, stopTransport)
-                if (checkpoint == FeatureStartCheckpoint.StopRequested) {
-                    val failure = issues.takeIf { it.isNotEmpty() }
-                        ?.let { cleanupError("stop $featureName during startup", it) }
-                    finishFeatureStart(
-                        control,
-                        claim.token,
-                        failure?.let { FeatureState.Failed(it) } ?: FeatureState.Idle,
-                        cleanupRequired = failure != null
-                    )
-                    failure?.let { Result.failure(it) } ?: Result.success(Unit)
-                } else {
-                    // A terminal kit or bounded stop owns the public state.
-                    // Compensate late resources without replacing that state
-                    // or clearing the stop owner's retained-cleanup marker.
-                    val stale = checkpoint == FeatureStartCheckpoint.Stale
-                    val operation = "${if (stale) "stale" else "terminal"} $featureName startup rollback"
-                    logCleanupIssues(logger, operation, issues)
-                    val failure = if (stale) staleFeatureOperation(featureName) else lifecycleStoppedFailure()
-                    if (issues.isNotEmpty()) failure.addSuppressed(cleanupError(operation, issues))
-                    Result.failure(failure)
-                }
-            }
-
-        /** Bounded rollback and its final state/cleanup marker form one cancellation-atomic settlement. */
-        private suspend fun fail(error: Throwable): Result<Unit> = withContext(NonCancellable) {
-            val issues = rollbackDiscoveryOperation(featureName, attempted, stopTransport)
-            if (!isLifecycleActive(generation)) {
-                val stoppedFailure = lifecycleStoppedFailure()
-                // Select cancellation as the primary outcome before linking
-                // evidence. Wrapping it here would let execute() suppress the
-                // wrapper back onto the same cancellation, creating a cycle.
-                val failure = if (error is CancellationException) {
-                    error.also { it.addDistinctSuppressed(stoppedFailure) }
-                } else {
-                    stoppedFailure.also { it.addDistinctSuppressed(error) }
-                }
-                if (issues.isNotEmpty()) {
-                    failure.addSuppressed(cleanupError("terminal $featureName startup rollback", issues))
-                }
-                return@withContext Result.failure(failure)
-            }
-
-            if (error is CancellationException) {
-                val cleanupFailure = issues.takeIf { it.isNotEmpty() }
-                    ?.let { cleanupError("cancel $featureName startup", it) }
-                finishFeatureStart(
-                    control,
-                    claim.token,
-                    cleanupFailure?.let { FeatureState.Failed(it) } ?: FeatureState.Idle,
-                    cleanupRequired = cleanupFailure != null
-                )
-                cleanupFailure?.let(error::addDistinctSuppressed)
-                return@withContext Result.failure(error)
-            }
-
-            val baseError = if (error is P2pError) {
-                error
-            } else {
-                P2pError.ConnectionFailed(
-                    "start $featureName failed: ${error.message ?: error::class.simpleName}"
-                ).also { it.underlying = error }
-            }
-            val publicError = if (issues.isEmpty()) {
-                baseError
-            } else {
-                P2pError.ConnectionFailed(
-                    "start $featureName failed and rollback left ${issues.size} cleanup failure(s)"
-                ).also {
-                    it.underlying = CleanupAggregateException(
-                        "start $featureName and rollback",
-                        listOf(CleanupIssue("start $featureName", error)) + issues
-                    )
-                }
-            }
-            val stopWasRequested = lifecycleMutex.withLock {
-                control.activeStartToken == claim.token && control.stopRequestedToken == claim.token
-            }
-            finishFeatureStart(
-                control,
-                claim.token,
-                if (stopWasRequested && issues.isEmpty()) FeatureState.Idle else FeatureState.Failed(publicError),
-                cleanupRequired = issues.isNotEmpty()
-            )
-            Result.failure(publicError)
-        }
-    }
-
-    private suspend fun stopFeature(
-        control: FeatureControl,
-        featureName: String,
-        stopTransport: suspend (DiscoveryTransport) -> Unit
-    ) {
-        val request = lifecycleMutex.withLock {
-            if (stopped) throw lifecycleStoppedFailure()
-            when (control.mutableState.value) {
-                FeatureState.Idle -> return
-                is FeatureState.PermissionRequired,
-                is FeatureState.Unsupported -> {
-                    control.mutableState.value = FeatureState.Idle
-                    control.cleanupRequired = false
-                    return
-                }
-                else -> {
-                    control.stopCompletion?.let { existing ->
-                        return@withLock FeatureStopRequest.Join(existing)
-                    }
-                    val completion = CompletableDeferred<Result<Unit>>()
-                    control.stopCompletion = completion
-                    control.stopRequestedToken = control.activeStartToken
-                    control.mutableState.value = FeatureState.Stopping
-                    FeatureStopRequest.Own(
-                        lifecycleGeneration = this@P2pKitImpl.lifecycleGeneration,
-                        completion = completion
-                    )
-                }
-            }
-        }
-        if (request is FeatureStopRequest.Join) {
-            request.completion.await().getOrThrow()
-            return
-        }
-        request as FeatureStopRequest.Own
-        val lifecycleGeneration = request.lifecycleGeneration
-        var terminalFailure: Throwable? = null
-
-        try {
-            withContext(NonCancellable) {
-                val operationSettled = control.operationMutex.acquireWithin(
-                    featureOperationSettleTimeoutMillis
-                )
-                if (!operationSettled) {
-                    val cleanupIssues = stopDiscoveryResources(
-                        "stop $featureName after startup-settle timeout",
-                        preserveCancellation = false,
-                        cleanup = stopTransport
-                    )
-                    val timeoutIssue = CleanupIssue(
-                        resource = "$featureName startup operation",
-                        cause = IllegalStateException(
-                            "$featureName startup did not settle within " +
-                                "${featureOperationSettleTimeoutMillis}ms"
-                        ),
-                        deadlineExceeded = true
-                    )
-                    val failure = cleanupError(
-                        "stop $featureName",
-                        listOf(timeoutIssue) + cleanupIssues
-                    )
-                    lifecycleMutex.withLock {
-                        if (lifecycleIsActiveLocked(lifecycleGeneration)) {
-                            // Invalidate the late start token. If the original
-                            // startup eventually returns, its stale completion
-                            // path performs a second idempotent rollback.
-                            control.activeStartToken = null
-                            control.stopRequestedToken = null
-                            control.cleanupRequired = true
-                            control.mutableState.value = FeatureState.Failed(failure)
-                        }
-                    }
-                    throw failure
-                }
-                try {
-                    val needsCleanup = lifecycleMutex.withLock {
-                        if (!lifecycleIsActiveLocked(lifecycleGeneration)) throw lifecycleStoppedFailure()
-                        control.mutableState.value != FeatureState.Idle
-                    }
-                    if (needsCleanup) {
-                        val issues = stopDiscoveryResources(
-                            "stop $featureName",
-                            preserveCancellation = false,
-                            cleanup = stopTransport
-                        )
-                        val failure = issues.takeIf { it.isNotEmpty() }
-                            ?.let { cleanupError("stop $featureName", it) }
-                        lifecycleMutex.withLock {
-                            if (lifecycleIsActiveLocked(lifecycleGeneration)) {
-                                control.activeStartToken = null
-                                control.stopRequestedToken = null
-                                control.cleanupRequired = failure != null
-                                control.mutableState.value = if (failure == null) {
-                                    FeatureState.Idle
-                                } else {
-                                    FeatureState.Failed(failure)
-                                }
-                            }
-                        }
-                        if (failure != null) throw failure
-                    }
-                } finally {
-                    control.operationMutex.unlock()
-                }
-            }
-        } catch (failure: Throwable) {
-            terminalFailure = failure
-            throw failure
-        } finally {
-            withContext(NonCancellable) {
-                lifecycleMutex.withLock {
-                    if (control.stopCompletion === request.completion) {
-                        control.stopCompletion = null
-                    }
-                }
-                request.completion.complete(
-                    terminalFailure?.let { Result.failure(it) } ?: Result.success(Unit)
-                )
-            }
-        }
-    }
-
-    private suspend fun completeFeatureStart(
-        control: FeatureControl,
-        token: Long,
-        state: FeatureState
-    ): FeatureCompletion = lifecycleMutex.withLock {
-        when {
-            stopped -> FeatureCompletion.LifecycleStopped
-            control.activeStartToken != token -> FeatureCompletion.Stale
-            control.stopRequestedToken == token -> {
-                control.mutableState.value = FeatureState.Stopping
-                FeatureCompletion.StopRequested
-            }
-            else -> {
-                control.activeStartToken = null
-                control.stopRequestedToken = null
-                control.cleanupRequired = false
-                control.mutableState.value = state
-                FeatureCompletion.Applied
-            }
-        }
-    }
-
-    private suspend fun finishFeatureStart(
-        control: FeatureControl,
-        token: Long,
-        state: FeatureState,
-        cleanupRequired: Boolean
-    ) {
-        lifecycleMutex.withLock {
-            if (!stopped && control.activeStartToken == token) {
-                control.activeStartToken = null
-                control.stopRequestedToken = null
-                control.cleanupRequired = cleanupRequired
-                control.mutableState.value = state
-            }
-        }
-    }
-
-    private fun staleFeatureOperation(featureName: String): IllegalStateException =
-        IllegalStateException("Stale $featureName lifecycle operation")
 
     override suspend fun connect(peer: Peer): P2pSession {
         return connectInternal(peer, expectedFingerprint = null)
@@ -1117,8 +721,7 @@ internal class P2pKitImpl(
                     stopped = true
                     lifecycleGeneration += 1
                     _state.value = P2pState.Stopping
-                    markFeatureStoppingForKit(advertisingFeature)
-                    markFeatureStoppingForKit(discoveryFeature)
+                    featureController.markAllStoppingForKitLocked()
                     true
                 }
             }
@@ -1241,22 +844,6 @@ internal class P2pKitImpl(
                 }
             }
         }
-    }
-
-    private suspend fun rollbackDiscoveryOperation(
-        operation: String,
-        attempted: List<DiscoveryTransport>,
-        cleanup: suspend (DiscoveryTransport) -> Unit
-    ): List<CleanupIssue> {
-        val issues = mutableListOf<CleanupIssue>()
-        withContext(NonCancellable) {
-            for (transport in attempted.asReversed()) {
-                cleanupStaleResource("${transport.type} $operation") {
-                    cleanup(transport)
-                }?.let(issues::add)
-            }
-        }
-        return issues
     }
 
     /**
@@ -1437,16 +1024,7 @@ internal class P2pKitImpl(
      */
     private suspend fun teardownBoundResources(): List<CleanupIssue> {
         val issues = mutableListOf<CleanupIssue>()
-        val advertisingIssues = stopDiscoveryResources("stop advertising", preserveCancellation = false) {
-            it.stopAdvertising()
-        }
-        finishTerminalFeatureTeardown(advertisingFeature, "stop advertising", advertisingIssues)
-        issues += advertisingIssues
-        val discoveryIssues = stopDiscoveryResources("stop discovery", preserveCancellation = false) {
-            it.stopDiscovery()
-        }
-        finishTerminalFeatureTeardown(discoveryFeature, "stop discovery", discoveryIssues)
-        issues += discoveryIssues
+        issues += featureController.teardownAllFeatures()
         // Discovery/manual entries are process-local runtime state. Seal the
         // registry before clearing it so a late native discovery callback
         // cannot repopulate `peers` after the kit has begun terminal stop.
@@ -1469,69 +1047,6 @@ internal class P2pKitImpl(
             }?.let(issues::add)
         }
         return issues
-    }
-
-    private fun markFeatureStoppingForKit(control: FeatureControl) {
-        control.stopRequestedToken = control.activeStartToken
-        if (control.mutableState.value != FeatureState.Idle) {
-            control.mutableState.value = FeatureState.Stopping
-        }
-    }
-
-    private fun finishTerminalFeatureTeardown(
-        control: FeatureControl,
-        operation: String,
-        issues: List<CleanupIssue>
-    ) {
-        control.activeStartToken = null
-        control.stopRequestedToken = null
-        control.cleanupRequired = issues.isNotEmpty()
-        control.mutableState.value = if (issues.isEmpty()) {
-            FeatureState.Idle
-        } else {
-            FeatureState.Failed(cleanupError(operation, issues))
-        }
-    }
-
-    private suspend fun stopDiscoveryResources(
-        operation: String,
-        preserveCancellation: Boolean = true,
-        cleanup: suspend (DiscoveryTransport) -> Unit
-    ): List<CleanupIssue> {
-        val issues = mutableListOf<CleanupIssue>()
-        for (transport in discoveryTransports) {
-            captureCleanupIssue(
-                resource = "${transport.type} discovery transport",
-                timeoutMillis = RESOURCE_CLOSE_TIMEOUT_MS,
-                preserveCancellation = preserveCancellation
-            ) {
-                cleanup(transport)
-            }?.let(issues::add)
-        }
-        logCleanupIssues(logger, operation, issues)
-        return issues
-    }
-
-    private fun validateTransportPair(
-        descriptor: TransportDescriptor,
-        pair: TransportPair
-    ) {
-        val declaresData = TransportCapability.DATA in descriptor.capabilities
-        val declaresDiscovery = TransportCapability.DISCOVERY in descriptor.capabilities
-        val reason = when {
-            declaresData != (pair.data != null) ->
-                "descriptor DATA=$declaresData but built data path=${pair.data != null}"
-            declaresDiscovery != (pair.discovery != null) ->
-                "descriptor DISCOVERY=$declaresDiscovery but built discovery path=${pair.discovery != null}"
-            pair.data != null && pair.data.type != descriptor.kind ->
-                "descriptor kind ${descriptor.kind} does not match data kind ${pair.data.type}"
-            pair.discovery != null && pair.discovery.type != descriptor.kind ->
-                "descriptor kind ${descriptor.kind} does not match discovery kind ${pair.discovery.type}"
-            else -> null
-        }
-        if (reason != null) {
-            throw P2pError.TransportInitializationFailed(descriptor.kind, reason)
-        }
     }
 
     /**
@@ -1582,225 +1097,4 @@ internal class P2pKitImpl(
          */
         const val RESOURCE_CLOSE_TIMEOUT_MS: Long = 6_000
     }
-}
-
-private class FeatureControl {
-    val operationMutex: Mutex = Mutex()
-    val mutableState: MutableStateFlow<FeatureState> = MutableStateFlow(FeatureState.Idle)
-    val state: StateFlow<FeatureState> = mutableState.asStateFlow()
-
-    /** Guarded by P2pKitImpl.lifecycleMutex, except after terminal stop owns teardown. */
-    var nextStartToken: Long = 0L
-
-    /** Guarded by P2pKitImpl.lifecycleMutex, except after terminal stop owns teardown. */
-    var activeStartToken: Long? = null
-
-    /** Guarded by P2pKitImpl.lifecycleMutex, except after terminal stop owns teardown. */
-    var stopRequestedToken: Long? = null
-
-    /** Guarded by P2pKitImpl.lifecycleMutex, except after terminal stop owns teardown. */
-    var cleanupRequired: Boolean = false
-
-    /** Exact result shared by concurrent explicit feature-stop callers. */
-    var stopCompletion: CompletableDeferred<Result<Unit>>? = null
-}
-
-private data class FeatureStart(
-    val token: Long,
-    val cleanupRequired: Boolean
-)
-
-private sealed interface FeatureStopRequest {
-    class Own(
-        val lifecycleGeneration: Long,
-        val completion: CompletableDeferred<Result<Unit>>
-    ) : FeatureStopRequest
-
-    class Join(
-        val completion: CompletableDeferred<Result<Unit>>
-    ) : FeatureStopRequest
-}
-
-/** Bounds how long explicit feature stop waits for a concurrent start owner. */
-internal const val DEFAULT_FEATURE_OPERATION_SETTLE_TIMEOUT_MS: Long = 6_000
-
-private enum class FeatureCompletion {
-    Applied,
-    StopRequested,
-    LifecycleStopped,
-    Stale
-}
-
-private enum class FeatureStartCheckpoint {
-    Continue,
-    StopRequested,
-    LifecycleStopped,
-    Stale
-}
-
-/**
- * Builds a [P2pKitImpl] from collected DSL configuration. Called by
- * [dev.p2pkit.core.dsl.P2pKitBuilder.build]. Public so the DSL package can
- * reach it; internal-by-convention to the SDK.
- */
-internal fun newP2pKit(
-    appId: AppId,
-    deviceName: String,
-    transportFactories: List<RegisteredTransportFactory>,
-    keepAlive: KeepAliveConfig,
-    reconnectPolicy: ReconnectPolicy,
-    backgroundPolicy: BackgroundPolicy,
-    appKilledPolicy: AppKilledPolicy,
-    securityMode: SecurityMode,
-    provisioningConfig: NetworkProvisioningConfig,
-    provisioningFactory: NetworkProvisioningFactory?,
-    fileTransferConfig: FileTransferConfig,
-    logger: P2pLogger,
-    peerIdStorageOverride: PeerIdStorage? = null,
-    secureIdentityStorageOverride: SecureIdentityStorage? = null,
-    networkPathObserverOverride: NetworkPathObserver? = null,
-    permissionManagerOverride: dev.p2pkit.core.permission.P2pPermissionManager? = null,
-    strictSessionInvariants: Boolean = false,
-    sessionSetupTimeoutMillis: Long = DEFAULT_HANDSHAKE_TIMEOUT_MS,
-    beforeSessionCommitForTest: (suspend () -> Unit)? = null,
-    afterOutgoingConnectForTest: (suspend () -> Unit)? = null,
-    afterSessionSetupResultForTest: (suspend () -> Unit)? = null,
-    discoveryRefreshTimeoutMillis: Long = DEFAULT_DISCOVERY_REFRESH_TIMEOUT_MS,
-    featureOperationSettleTimeoutMillis: Long = DEFAULT_FEATURE_OPERATION_SETTLE_TIMEOUT_MS,
-    beforeTerminalWatcherRemovalForTest: (suspend () -> Unit)? = null,
-    securityCryptographyForTest: PlatformSecurityCryptography? = null,
-    sessionProfile: P2pSessionProfile? = null
-): P2pKit {
-    // Establish the failure-isolating boundary before identity storage,
-    // platform factories, transport construction, or any coroutine can log.
-    val safeLogger = logger.failureIsolated()
-    // Authorization is a whole-kit security decision. Snapshot caller-owned
-    // collections before any identity or transport becomes observable so a
-    // later mutation cannot silently change which remote keys are admitted.
-    val frozenSecurityMode = securityMode.snapshotForKitOwnership()
-    require(sessionProfile == null || frozenSecurityMode is SecurityMode.AuthenticatedV2) {
-        "A restricted session profile requires authenticated protocol v2"
-    }
-    val secureIdentityService: SecureIdentityService?
-    val secureIdentityUsage: SecureIdentityUsage?
-    val secureIdentity: LocalSecureIdentity?
-    val cryptography: PlatformSecurityCryptography?
-    val localPeerId: PeerId
-
-    @Suppress("DEPRECATION")
-    when (frozenSecurityMode) {
-        is SecurityMode.AuthenticatedV2 -> {
-            val appIdByteCount = appId.value.encodeToByteArray().size
-            if (appIdByteCount > SECURE_V2_MAX_APP_ID_UTF8_BYTES) {
-                throw P2pError.SecurityConfigurationInvalid(
-                    "Secure v2 AppId UTF-8 length exceeds $SECURE_V2_MAX_APP_ID_UTF8_BYTES bytes"
-                )
-            }
-            cryptography = securityCryptographyForTest ?: platformSecurityCryptography()
-            val secureIdentityStorage = secureIdentityStorageOverride
-                ?: defaultSecureIdentityStorage(appId, safeLogger)
-            secureIdentityService = SecureIdentityService(cryptography, secureIdentityStorage)
-            val usage = secureIdentityService.acquireUsage(appId)
-            val identity = try {
-                secureIdentityService.loadOrCreate(appId)
-            } catch (cause: Throwable) {
-                releaseIdentityAfterConstructionFailure(cause, identity = null, usage = usage)
-                throw cause
-            }
-            secureIdentityUsage = usage
-            secureIdentity = identity
-            localPeerId = identity.peerId
-        }
-        SecurityMode.NoneForMvp -> {
-            cryptography = null
-            secureIdentityService = null
-            secureIdentityUsage = null
-            secureIdentity = null
-            val peerIdStorage = peerIdStorageOverride ?: defaultPeerIdStorage(appId, safeLogger)
-            localPeerId = peerIdStorage.loadOrGenerate()
-        }
-    }
-    return try {
-        val validatedLocalPeerId = validateLocalPeerId(localPeerId)
-        val pathObserver = networkPathObserverOverride ?: defaultNetworkPathObserver(safeLogger)
-        val permissionManager = permissionManagerOverride ?: defaultPlatformPermissionManager(
-            safeLogger,
-            usesLan = transportFactories.any { it.descriptor.kind == TransportKind.LAN }
-        )
-        P2pKitImpl(
-            appId = appId,
-            deviceName = deviceName,
-            localPlatform = currentPlatform(),
-            localPeerId = validatedLocalPeerId,
-            localSecureIdentity = secureIdentity,
-            secureIdentityService = secureIdentityService,
-            secureIdentityUsage = secureIdentityUsage,
-            securityCryptography = cryptography,
-            transportFactories = transportFactories,
-            keepAlive = keepAlive,
-            reconnectPolicy = reconnectPolicy,
-            backgroundPolicy = backgroundPolicy,
-            appKilledPolicy = appKilledPolicy,
-            securityMode = frozenSecurityMode,
-            provisioningConfig = provisioningConfig,
-            provisioningFactory = provisioningFactory,
-            fileTransferConfig = fileTransferConfig,
-            permissions = permissionManager,
-            logger = safeLogger,
-            clock = ::systemTimeMillis,
-            monotonicClock = ::monotonicTimeMillis,
-            parentJob = null,
-            pathObserver = pathObserver,
-            strictSessionInvariants = strictSessionInvariants,
-            sessionSetupTimeoutMillis = sessionSetupTimeoutMillis,
-            beforeSessionCommitForTest = beforeSessionCommitForTest,
-            afterOutgoingConnectForTest = afterOutgoingConnectForTest,
-            afterSessionSetupResultForTest = afterSessionSetupResultForTest,
-            discoveryRefreshTimeoutMillis = discoveryRefreshTimeoutMillis,
-            featureOperationSettleTimeoutMillis = featureOperationSettleTimeoutMillis,
-            beforeTerminalWatcherRemovalForTest = beforeTerminalWatcherRemovalForTest,
-            sessionProfile = sessionProfile
-        )
-    } catch (cause: Throwable) {
-        releaseIdentityAfterConstructionFailure(cause, secureIdentity, secureIdentityUsage)
-        throw cause
-    }
-}
-
-/** Preserve the construction failure while attempting every identity cleanup. */
-private fun releaseIdentityAfterConstructionFailure(
-    primaryFailure: Throwable,
-    identity: LocalSecureIdentity?,
-    usage: SecureIdentityUsage?
-) {
-    try {
-        identity?.clearPrivate()
-    } catch (cleanupFailure: Throwable) {
-        primaryFailure.addDistinctSuppressed(cleanupFailure)
-    }
-    try {
-        usage?.release()
-    } catch (cleanupFailure: Throwable) {
-        primaryFailure.addDistinctSuppressed(cleanupFailure)
-    }
-}
-
-/** Avoid invalid self-suppression and duplicating an already-retained cause. */
-private fun Throwable.addDistinctSuppressed(additional: Throwable) {
-    if (additional !== this && additional !== cause) addSuppressed(additional)
-}
-
-@Suppress("DEPRECATION")
-@OptIn(dev.p2pkit.core.ExplicitSecurityRisk::class)
-private fun SecurityMode.snapshotForKitOwnership(): SecurityMode = when (this) {
-    is SecurityMode.AuthenticatedV2 -> copy(
-        authorization = when (val policy = authorization) {
-            is PeerAuthorizationPolicy.PinnedOnly -> policy.copy(
-                fingerprints = policy.fingerprints.toSet()
-            )
-            PeerAuthorizationPolicy.RejectUnknown -> policy
-            PeerAuthorizationPolicy.AcceptAnyAuthenticatedSameApp -> policy
-        }
-    )
-    SecurityMode.NoneForMvp -> this
 }
