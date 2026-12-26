@@ -1804,9 +1804,17 @@ class AndroidNetworkProvisioningManagerTest {
                 }
             )
         )
+        val firstCleanupFailedObserved = CompletableDeferred<Unit>()
         val observedEvents = CopyOnWriteArrayList<NetworkProvisioningEvent>()
-        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
-            mgr.events.collect { observedEvents += it }
+        val collector = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            mgr.events.collect { event ->
+                observedEvents += event
+                if (event is NetworkProvisioningEvent.Failed &&
+                    event.error is NetworkProvisioningError.CleanupFailed
+                ) {
+                    firstCleanupFailedObserved.complete(Unit)
+                }
+            }
         }
         try {
             assertIs<LocalNetworkResult.Started>(mgr.startLocalNetwork(LocalNetworkConfig()))
@@ -1819,6 +1827,7 @@ class AndroidNetworkProvisioningManagerTest {
                 mgr.stopLocalNetwork()
             }
             assertEquals(1, handle.closeAttempts)
+            withTimeout(2_000) { firstCleanupFailedObserved.await() }
 
             releaseSystemStop.complete(Unit)
             withTimeout(2_000) { systemStopFinished.await() }

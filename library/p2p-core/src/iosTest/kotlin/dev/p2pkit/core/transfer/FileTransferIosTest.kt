@@ -219,7 +219,7 @@ class FileTransferIosTest {
     }
 
     @Test
-    fun sendFileWithMimeTypeForwardsMetadataOnSecureAndLegacySessions() = runBlocking {
+    fun sendFileWithMimeTypeForwardsMetadataOnSecureAndLegacySessions() = runBlocking<Unit> {
         val dir = canonicalizePath(createTempDir())
         val stageDir = "$dir/stage"
         assertTrue(
@@ -363,7 +363,7 @@ class FileTransferIosTest {
     }
 
     @Test
-    fun durableDestinationThreeArgPublishesAtomicallyAndRetriesDualDirectorySync() = runBlocking {
+    fun durableDestinationThreeArgPublishesAtomicallyAndRetriesDualDirectorySync() = runBlocking<Unit> {
         val rawDir = createTempDir()
         val parent = canonicalizePath(rawDir)
         val stage = "$parent/owned-stage"
@@ -453,7 +453,7 @@ class FileTransferIosTest {
     }
 
     @Test
-    fun durableDestinationRejectsStagingSymlinksTraversalAndUnsafeTargets() = runBlocking {
+    fun durableDestinationRejectsStagingSymlinksTraversalAndUnsafeTargets() = runBlocking<Unit> {
         val parent = canonicalizePath(createTempDir())
         val stage = "$parent/stage"
         val nested = "$stage/nested"

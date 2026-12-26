@@ -136,7 +136,7 @@ class IosIndependentSecureV2PeerInteropTest {
     private val cryptography: PlatformSecurityCryptography = platformSecurityCryptography()
 
     @Test
-    fun iosInitiatorInteropWithIndependentPythonResponder() = runBlocking {
+    fun iosInitiatorInteropWithIndependentPythonResponder() = runBlocking<Unit> {
         assertTrue(isIosCryptoKitSliceBridgeActive(), "CryptoKit slice bridge must be active during live interop")
         val appIdValue = "p2pkit-ios-interop-${NSUUID().UUIDString.take(8)}"
         val started = brokerRpc(
@@ -265,7 +265,7 @@ class IosIndependentSecureV2PeerInteropTest {
     }
 
     @Test
-    fun independentPythonInitiatorInteropWithIosResponderAndNegativeInboundControls() = runBlocking {
+    fun independentPythonInitiatorInteropWithIosResponderAndNegativeInboundControls() = runBlocking<Unit> {
         val appIdValue = "p2pkit-ios-resp-${NSUUID().UUIDString.take(8)}"
         val pyIdentity = brokerRpc(
             buildJsonObject {
@@ -391,7 +391,7 @@ class IosIndependentSecureV2PeerInteropTest {
     }
 
     @Test
-    fun iosInitiatorRejectsAllTenNegativeScenarios() = runBlocking {
+    fun iosInitiatorRejectsAllTenNegativeScenarios() = runBlocking<Unit> {
         val appIdValue = "p2pkit-ios-neg-${NSUUID().UUIDString.take(8)}"
         val preSessionScenarios = listOf(
             "downgrade-v1-preface",
@@ -537,7 +537,7 @@ class IosIndependentSecureV2PeerInteropTest {
     }
 
     @Test
-    fun iosLivePeriodicRekeyInteropBothDirections() = runBlocking {
+    fun iosLivePeriodicRekeyInteropBothDirections() = runBlocking<Unit> {
         val appIdValue = "p2pkit-ios-rekey-${NSUUID().UUIDString.take(8)}"
         val driver = SecureV2HandshakeDriver(cryptography, rekeyIntervalRecords = REKEY_INTERVAL)
 
