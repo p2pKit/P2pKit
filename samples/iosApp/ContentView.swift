@@ -1924,15 +1924,17 @@ struct ContentView: View {
     ) {
         guard runLifecycle.acceptsWork(run) else { return }
         let key = TransferKey(sessionId: sessionId, transferId: transfer.id)
+        let (initialLabel, initialTerminal) = describeTransferState(transfer.state.value, direction: direction)
+        let initialBytes = (transfer.bytesTransferred.value as? KotlinLong)?.int64Value ?? 0
         transfers.append(TransferRow(
             id: key,
             peerName: transfer.peer.name,
             fileName: transfer.name,
             direction: direction,
-            stateLabel: "Offered",
-            bytes: 0,
+            stateLabel: initialLabel,
+            bytes: initialBytes,
             totalBytes: transfer.sizeBytes,
-            isTerminal: false,
+            isTerminal: initialTerminal,
             detail: detail,
             transfer: transfer
         ))
@@ -1941,7 +1943,7 @@ struct ContentView: View {
             var lastLabel = ""
             var cleanupCompleted = false
             while !Task.isCancelled && self.runLifecycle.owns(run) {
-                let (label, terminal) = describeTransferState(transfer.state.value)
+                let (label, terminal) = describeTransferState(transfer.state.value, direction: direction)
                 let bytes = (transfer.bytesTransferred.value as? KotlinLong)?.int64Value ?? 0
                 SessionTransferEntries.update(key, in: &transfers) { row in
                     row.stateLabel = label
@@ -1996,7 +1998,7 @@ struct ContentView: View {
                     SessionTransferEntries.trimTerminalHistory(in: &transfers) { $0.isTerminal }
                     break
                 }
-                try? await Task.sleep(nanoseconds: 200_000_000)
+                try? await Task.sleep(nanoseconds: 50_000_000)
             }
             // onTerminal is UI/diagnostics only; SDK source/destination cleanup
             // already ran before Stop retires watchers. Never publish into B.
@@ -2017,14 +2019,18 @@ struct ContentView: View {
 
     /// Map the bridged `FileTransferState` (arrives as `Any?` because
     /// `StateFlow`'s generic argument erases) to a UI label + terminal flag.
-    private func describeTransferState(_ value: Any?) -> (label: String, terminal: Bool) {
+    private func describeTransferState(
+        _ value: Any?,
+        direction: TransferRow.Direction
+    ) -> (label: String, terminal: Bool) {
         switch value {
         case is FileTransferState.Offered:
             return ("Offered", false)
         case is FileTransferState.Accepted:
             return ("Accepted", false)
         case let s as FileTransferState.Sending:
-            return ("Sending \(Int(s.progress * 100))%", false)
+            let verb = direction == .send ? "Sending" : "Receiving"
+            return ("\(verb) \(Int(s.progress * 100))%", false)
         case is FileTransferState.Completed:
             return ("Completed", true)
         case let s as FileTransferState.Rejected:

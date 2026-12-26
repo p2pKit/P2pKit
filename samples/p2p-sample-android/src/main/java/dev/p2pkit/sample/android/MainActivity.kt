@@ -1019,7 +1019,7 @@ private fun FileTransferRowView(row: FileTransferRow, onCancel: () -> Unit) {
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "$directionWord ${row.peerName} · ${state.label()}",
+                text = "$directionWord ${row.peerName} · ${state.label(row.direction)}",
                 style = MaterialTheme.typography.labelSmall,
                 // AUDIT-2026-06: B-G8-samples-android-07 — bound the line so a
                 // hostile remote reason can't blow up text layout.
@@ -1057,10 +1057,13 @@ private fun FileTransferRowView(row: FileTransferRow, onCancel: () -> Unit) {
 // AUDIT-2026-06: B-G8-samples-android-07 — remote-supplied reject/cancel
 // reasons and error messages are truncated before rendering (a hostile peer
 // can ship a reason bounded only by the 8 MiB frame limit).
-private fun FileTransferState.label(): String = when (this) {
+private fun FileTransferState.label(direction: FileTransferDirection): String = when (this) {
     is FileTransferState.Offered -> "offered"
     is FileTransferState.Accepted -> "accepted"
-    is FileTransferState.Sending -> "sending ${"%.0f".format(progress * 100)}%"
+    is FileTransferState.Sending -> {
+        val verb = if (direction == FileTransferDirection.Outgoing) "sending" else "receiving"
+        "$verb ${"%.0f".format(progress * 100)}%"
+    }
     is FileTransferState.Completed -> "completed"
     is FileTransferState.Rejected -> "rejected" + (reason?.let { " — ${it.take(200)}" } ?: "")
     is FileTransferState.Cancelled -> "cancelled" + (reason?.let { " — ${it.take(200)}" } ?: "")

@@ -2626,7 +2626,7 @@ private fun FileTransferRowView(row: FileTransferRow, onCancel: () -> Unit) {
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "${row.peerName} · ${state.label()}",
+                text = "${row.peerName} · ${state.label(row.direction)}",
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -2659,10 +2659,13 @@ private fun FileTransferRowView(row: FileTransferRow, onCancel: () -> Unit) {
     }
 }
 
-private fun FileTransferState.label(): String = when (this) {
+private fun FileTransferState.label(direction: FileTransferDirection): String = when (this) {
     is FileTransferState.Offered -> "offered"
     is FileTransferState.Accepted -> "accepted"
-    is FileTransferState.Sending -> "sending ${"%.0f".format(progress * 100)}%"
+    is FileTransferState.Sending -> {
+        val verb = if (direction == FileTransferDirection.Outgoing) "sending" else "receiving"
+        "$verb ${"%.0f".format(progress * 100)}%"
+    }
     is FileTransferState.Completed -> "completed"
     is FileTransferState.Rejected -> "rejected" + (reason?.let { " — ${it.take(200)}" } ?: "")
     is FileTransferState.Cancelled -> "cancelled" + (reason?.let { " — ${it.take(200)}" } ?: "")

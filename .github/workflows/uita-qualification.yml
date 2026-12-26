@@ -412,7 +412,14 @@ jobs:
         if: always()
         run: |
           if [[ -d "$RUNNER_TEMP/uita-android" ]]; then
-            adb -s emulator-5554 logcat -d -v threadtime -s P2pKitLAN:V P2pKitFrame:V p2pkit:V AndroidRuntime:E System.err:W libc:E DEBUG:I > "$RUNNER_TEMP/uita-android/app.log" 2>&1 || true
+            APP_PID="$(adb -s emulator-5554 shell pidof -s dev.p2pkit.sample.android 2>/dev/null | tr -d '\r' || true)"
+            {
+              adb -s emulator-5554 logcat -d -v threadtime -s P2pKitLAN:V P2pKitFrame:V p2pkit:V AndroidRuntime:E libc:E DEBUG:I || true
+              if [[ -n "$APP_PID" ]]; then
+                echo "=== app System.err (pid=$APP_PID) ==="
+                adb -s emulator-5554 logcat -d -v threadtime --pid="$APP_PID" -s System.err:W || true
+              fi
+            } > "$RUNNER_TEMP/uita-android/app.log" 2>&1
             adb -s emulator-5554 logcat -d -v threadtime > "$RUNNER_TEMP/uita-android/logcat-full.log" 2>&1 || true
           fi
       - name: Scrub token
