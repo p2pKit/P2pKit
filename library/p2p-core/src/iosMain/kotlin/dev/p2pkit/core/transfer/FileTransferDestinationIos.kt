@@ -29,7 +29,9 @@ import platform.Security.kSecRandomDefault
 import platform.posix.EEXIST
 import platform.posix.EINTR
 import platform.posix.ENOENT
+import platform.posix.O_CLOEXEC
 import platform.posix.O_CREAT
+import platform.posix.O_DIRECTORY
 import platform.posix.O_EXCL
 import platform.posix.O_NOFOLLOW
 import platform.posix.O_RDONLY
@@ -69,6 +71,7 @@ import platform.posix.write
  * The standard receive path retains 64 MiB of usable space after the advertised
  * file size fits; use the overload to choose a different headroom.
  */
+@Throws(Exception::class)
 public fun durableFileDestination(targetPath: String): FileTransferDestination =
     durableFileDestination(targetPath, DEFAULT_DURABLE_DESTINATION_MINIMUM_FREE_SPACE_BYTES)
 
@@ -81,6 +84,7 @@ public fun durableFileDestination(targetPath: String): FileTransferDestination =
  * is a preflight rather than a reservation: other processes can still change
  * filesystem capacity while a transfer is running.
  */
+@Throws(Exception::class)
 public fun durableFileDestination(
     targetPath: String,
     minimumFreeSpaceBytes: Long
@@ -101,6 +105,7 @@ public fun durableFileDestination(
  * segment in [stagingDirectoryPath] is rejected. Commit fsyncs both the target
  * parent directory and the distinct staging directory before returning.
  */
+@Throws(Exception::class)
 public fun durableFileDestination(
     targetPath: String,
     stagingDirectoryPath: String,
@@ -534,7 +539,7 @@ private fun createPrivateStagingFile(parentDir: String, targetName: String): Pai
     val prefix = iosTempPrefix(targetName)
     val entropy = ByteArray(12)
     val hex = CharArray(entropy.size * 2)
-    val flags = O_WRONLY or O_CREAT or O_EXCL or O_NOFOLLOW
+    val flags = O_WRONLY or O_CREAT or O_EXCL or O_NOFOLLOW or O_CLOEXEC
     val mode = S_IRUSR or S_IWUSR
     repeat(32) {
         val status = entropy.usePinned { pinned ->
@@ -565,7 +570,7 @@ private fun createPrivateStagingFile(parentDir: String, targetName: String): Pai
 private fun syncDirectory(directoryPath: String) {
     var fd: Int
     while (true) {
-        fd = open(directoryPath, O_RDONLY)
+        fd = open(directoryPath, O_RDONLY or O_DIRECTORY or O_NOFOLLOW or O_CLOEXEC)
         if (fd >= 0) break
         val code = errno
         if (code == EINTR) continue

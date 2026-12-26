@@ -408,8 +408,9 @@ private fun resolveWindowsStagingDirectory(
     probe: JvmStagingPathProbe,
 ): File {
     // Inspect every component without following links or normalizing `..`.
-    // Leaf must be a plain directory; strict ancestors may be verified volume mount points.
-    var encounteredVolumeMountPoint = false
+    // Leaf must be a plain directory; strict ancestors may be verified volume mount points
+    // or a Windows filesystem root reporting `isOther == true`.
+    val verifiedMounts = mutableListOf<VerifiedWindowsMount>()
     var isLeaf = true
     var component: Path? = rawPath
     while (component != null) {
@@ -426,13 +427,17 @@ private fun resolveWindowsStagingDirectory(
                 require(componentStore != parentStore) {
                     "Staging must be a non-symlink directory"
                 }
-                val realFollow = probe.toRealPath(component, followLinks = true)
-                val realNoFollow = probe.toRealPath(component, followLinks = false)
-                require(realFollow == realNoFollow || realFollow.nameCount == 0) {
+                val mountRealFollow = probe.toRealPath(component, followLinks = true)
+                val mountRealNoFollow = probe.toRealPath(component, followLinks = false)
+                require(mountRealFollow == mountRealNoFollow || mountRealFollow.nameCount == 0) {
                     "Staging must be a non-symlink directory"
                 }
+                verifiedMounts += VerifiedWindowsMount(
+                    component = component,
+                    realNoFollow = mountRealNoFollow,
+                    realFollow = mountRealFollow,
+                )
             }
-            encounteredVolumeMountPoint = true
         }
         isLeaf = false
         component = component.parent
@@ -442,17 +447,65 @@ private fun resolveWindowsStagingDirectory(
     require(probe.fileStoreIdentity(rawPath) == parentStore) {
         "Staging and target must use the same filesystem"
     }
+    // Verify no unflagged reparse point or redirect exists above any verified mount,
+    // between nested mounts, or downstream of the innermost verified mount.
+    var activeMount: VerifiedWindowsMount? = null
+    for (mount in verifiedMounts.asReversed()) {
+        val mountParent = checkNotNull(mount.component.parent)
+        verifyWindowsRealPathSuffixEquivalence(
+            realNoFollow = probe.toRealPath(mountParent, followLinks = false),
+            realFollow = probe.toRealPath(mountParent, followLinks = true),
+            activeMount = activeMount,
+            requireStrictDescendant = false,
+        )
+        activeMount = mount
+    }
     val realNoFollow = probe.toRealPath(rawPath, followLinks = false)
     val realFollow = probe.toRealPath(rawPath, followLinks = true)
-    if (!encounteredVolumeMountPoint) {
-        require(realNoFollow == realFollow) { "Staging must be a non-symlink directory" }
-    }
+    verifyWindowsRealPathSuffixEquivalence(
+        realNoFollow = realNoFollow,
+        realFollow = realFollow,
+        activeMount = activeMount,
+        requireStrictDescendant = true,
+    )
     if (realFollow != rawPath) {
         require(probe.fileStoreIdentity(realFollow) == parentStore) {
             "Staging and target must use the same filesystem"
         }
     }
     return realFollow.toFile()
+}
+
+private data class VerifiedWindowsMount(
+    val component: Path,
+    val realNoFollow: Path,
+    val realFollow: Path,
+)
+
+private fun verifyWindowsRealPathSuffixEquivalence(
+    realNoFollow: Path,
+    realFollow: Path,
+    activeMount: VerifiedWindowsMount?,
+    requireStrictDescendant: Boolean,
+) {
+    if (activeMount == null) {
+        require(realNoFollow == realFollow) { "Staging must be a non-symlink directory" }
+        return
+    }
+    require(realNoFollow.startsWith(activeMount.realNoFollow)) {
+        "Staging must be a non-symlink directory"
+    }
+    if (requireStrictDescendant) {
+        require(realNoFollow != activeMount.realNoFollow) {
+            "Staging must be a non-symlink directory"
+        }
+    }
+    val expectedFollow = if (realNoFollow == activeMount.realNoFollow) {
+        activeMount.realFollow
+    } else {
+        activeMount.realFollow.resolve(activeMount.realNoFollow.relativize(realNoFollow))
+    }
+    require(realFollow == expectedFollow) { "Staging must be a non-symlink directory" }
 }
 
 private fun resolvePosixStagingDirectory(

@@ -56,13 +56,13 @@ import platform.Foundation.NSLock
  * - [createManualPeer] registers a synthetic peer keyed by
  *   `TransportHint(host, port)` so the iOS LAN data transport can dial
  *   it via `nw_endpoint_create_host` — see
- *   [IosLanDataTransport.connect]'s manual-IP fallback branch.
+ *   `IosLanDataTransport.connect`'s manual-IP fallback branch.
  *
  * Address enumeration runs off the caller's dispatcher on `Dispatchers.IO`
  * as a moment-in-time `getifaddrs` snapshot rather than a path subscription.
- * It includes active Wi-Fi/wired/AWDL IPv4 and IPv6 unicast addresses,
+ * It includes active Wi-Fi/wired IPv4 and IPv6 unicast addresses,
  * preserves a validated zone on IPv6 link-local values, and excludes loopback,
- * wildcard, multicast, broadcast, cellular, and VPN tunnel candidates.
+ * wildcard, multicast, broadcast, AWDL/LLW, cellular, and VPN tunnel candidates.
  *
  * When a TCP port is bound, [getManualConnectionInfo] still returns a non-null
  * [ManualConnectionInfo] even if `hostAddresses` is empty (when no eligible

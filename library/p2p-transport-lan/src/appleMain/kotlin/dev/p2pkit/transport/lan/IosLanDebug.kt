@@ -13,7 +13,7 @@ import platform.Foundation.timeIntervalSince1970
  *
  * Why this exists: `:p2p-core`'s `TransportContext` does NOT carry the
  * kit's `P2pLogger` down to transport implementations, so
- * [IosLanDiscoveryTransport] / [IosLanDataTransport] can't easily report
+ * `IosLanDiscoveryTransport` / `IosLanDataTransport` can't easily report
  * per-event detail back to the consuming Swift app. Adding a logger to
  * `TransportContext` is a larger SDK change; this singleton is the
  * minimum-impact path to surface what NWBrowser/NWListener/NWConnection
@@ -26,8 +26,9 @@ import platform.Foundation.timeIntervalSince1970
  * try await IosLanDebug.shared.events.collect(collector: collector)
  * ```
  *
- * Diagnostic UIs may opt into a 200-entry replay so a subscriber attached
- * shortly after startup still sees early browser-state events.
+ * Diagnostic UIs may opt into a 200-entry replay via [retainHistory] so a
+ * subscriber attached shortly after startup still sees early browser-state
+ * events.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 public object IosLanDebug {

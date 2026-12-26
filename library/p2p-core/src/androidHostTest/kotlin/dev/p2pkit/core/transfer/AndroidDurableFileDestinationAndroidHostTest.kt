@@ -111,6 +111,9 @@ class AndroidDurableFileDestinationAndroidHostTest {
             ".p2pkit-a_b_c_d_e_f_g_h_i_j_k_l_.",
             tempPrefix("a/b\\c:d*e?f\"g<h>i|j\u0000k\nl\u007F")
         )
+        assertEquals(".p2pkit-a_b_c.", tempPrefix("a\uD83Db\uDE00c"))
+        assertEquals(".p2pkit-doc-\uD83D\uDE00.bin.", tempPrefix("doc-\uD83D\uDE00.bin"))
+        assertEquals(".p2pkit-file.", tempPrefix(""))
 
         withTempDirectory("p2pkit-android-atomic-open-") { directory ->
             var attempts = 0
@@ -459,6 +462,54 @@ class AndroidDurableFileDestinationAndroidHostTest {
         if (Files.getFileStore(staging).supportsFileAttributeView(PosixFileAttributeView::class.java)) {
             Files.setPosixFilePermissions(staging, PosixFilePermissions.fromString("rw-------"))
         }
+    }
+
+    @Test
+    fun openAndroidDirectoryForSyncVerifiesDirectoryAndClosesOnFailure() {
+        val opened = FileDescriptor()
+        var closeCount = 0
+        val returned = openAndroidDirectoryForSync(
+            path = "/fake/dir",
+            openFd = { opened },
+            isDirectoryFd = { true },
+            closeFd = { closeCount += 1 },
+        )
+        assertSame(opened, returned)
+        assertEquals(0, closeCount)
+
+        val closeFailure = IOException("injected close failure")
+        var closedNonDir = false
+        val notDirError = assertFailsWith<IOException> {
+            openAndroidDirectoryForSync(
+                path = "/fake/file",
+                openFd = { opened },
+                isDirectoryFd = { false },
+                closeFd = { fd ->
+                    assertSame(opened, fd)
+                    closedNonDir = true
+                    throw closeFailure
+                },
+            )
+        }
+        assertTrue(closedNonDir)
+        assertTrue(notDirError.message.orEmpty().contains("not a directory"))
+        assertEquals(listOf(closeFailure), notDirError.suppressedExceptions)
+
+        val fstatFailure = IOException("injected fstat failure")
+        var closedOnFstatError = false
+        val propagated = assertFailsWith<IOException> {
+            openAndroidDirectoryForSync(
+                path = "/fake/broken",
+                openFd = { opened },
+                isDirectoryFd = { throw fstatFailure },
+                closeFd = { fd ->
+                    assertSame(opened, fd)
+                    closedOnFstatError = true
+                },
+            )
+        }
+        assertSame(fstatFailure, propagated)
+        assertTrue(closedOnFstatError)
     }
 
     @Test

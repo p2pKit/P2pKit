@@ -30,23 +30,22 @@ private val STAGING_RANDOM: SecureRandom = SecureRandom()
 private const val STAGING_HEX_CHARS: String = "0123456789abcdef"
 
 internal fun tempPrefix(targetName: String): String {
-    var end = minOf(targetName.length, MAX_TEMP_PREFIX_NAME_CHARS)
-    if (end > 0 && targetName[end - 1].isHighSurrogate()) {
-        end -= 1
-    }
-    val truncated = targetName.substring(0, end)
-    // Sanitize path separators, NTFS ADS colon, and invalid filename characters
-    // after surrogate-boundary truncation so staging temp files stay portable across volumes.
-    val sanitized = buildString(truncated.length) {
-        for (ch in truncated) {
-            append(
-                when (ch) {
-                    '/', '\\', ':', '*', '?', '"', '<', '>', '|' -> '_'
-                    else -> if (ch.code < 0x20 || ch.code == 0x7F) '_' else ch
-                }
-            )
+    val sanitized = buildString(minOf(targetName.length, MAX_TEMP_PREFIX_NAME_CHARS)) {
+        var index = 0
+        while (index < targetName.length) {
+            val ch = targetName[index]
+            if (ch.isHighSurrogate() && index + 1 < targetName.length && targetName[index + 1].isLowSurrogate()) {
+                if (length + 2 > MAX_TEMP_PREFIX_NAME_CHARS) break
+                append(ch)
+                append(targetName[index + 1])
+                index += 2
+                continue
+            }
+            if (length + 1 > MAX_TEMP_PREFIX_NAME_CHARS) break
+            append(if (ch.isLetterOrDigit() || ch == '.' || ch == '-' || ch == '_') ch else '_')
+            index += 1
         }
-    }
+    }.ifEmpty { "file" }
     return ".p2pkit-$sanitized."
 }
 

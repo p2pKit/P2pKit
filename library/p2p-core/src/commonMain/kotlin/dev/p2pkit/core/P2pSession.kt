@@ -307,15 +307,20 @@ public interface P2pSession {
  *
  * Unlike calling `incoming.collect { ... }` directly, this helper watches
  * [P2pSession.state] concurrently so collection ends cleanly when the session
- * reaches a terminal state rather than suspending indefinitely.
+ * reaches a terminal state rather than suspending indefinitely. Reaching a
+ * terminal state cancels the collection scope immediately, which also cancels
+ * any in-flight suspending [onMessage] invocation and does not drain messages
+ * emitted concurrently with termination; that internal terminal cancellation
+ * is consumed so this helper returns normally.
  *
  * - If [P2pSession.state] is already [ConnectionState.Closed] or
  *   [ConnectionState.Failed], returns immediately without subscribing to
  *   [P2pSession.incoming] (unless the calling coroutine is already cancelled).
  * - Non-terminal state transitions (such as [ConnectionState.Reconnecting] or
  *   [ConnectionState.Closing]) keep collection active.
- * - Any exception thrown by [onMessage] — including [CancellationException] —
- *   cancels the state watcher and propagates unchanged.
+ * - Any exception thrown by [onMessage] — including a caller-thrown
+ *   [CancellationException] — cancels the state watcher and propagates
+ *   unchanged.
  * - Cancelling the calling coroutine cancels both collection and the state
  *   watcher and propagates [CancellationException].
  */

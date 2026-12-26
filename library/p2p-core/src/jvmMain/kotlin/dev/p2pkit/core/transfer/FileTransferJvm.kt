@@ -2,8 +2,13 @@ package dev.p2pkit.core.transfer
 
 import dev.p2pkit.core.P2pSession
 import dev.p2pkit.core.internal.P2pSessionImpl
+import dev.p2pkit.core.internal.blockingFileReadDispatcher
 import dev.p2pkit.core.internal.security.Sha256Hasher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.io.Buffer
 import kotlinx.io.RawSource
@@ -14,15 +19,17 @@ import java.io.FileInputStream
 /**
  * Send a file from the local filesystem to the peer.
  *
- * Secure SDK sessions hash one opened file on [Dispatchers.IO], retain no
- * stream while the offer is pending, and reopen [file] only after acceptance.
- * Before sending any payload, the reopened descriptor's size and SHA-256 are
- * verified against preparation, then that same descriptor is rewound. A path
- * substitution or edit whose changed content is present at reopen fails as
- * `SOURCE_CHANGED` without transmitting it. This adds a full read before
- * transmission, within the configured `offerTimeoutMillis` source-open budget.
- * Verification reads at most the prepared length plus one byte, even if the
- * source grows. Slow or large-file reads may require a higher timeout.
+ * File validation, legacy stream opening, and secure-session preparation all
+ * run off the caller thread on [Dispatchers.IO]. Secure SDK sessions hash one
+ * opened file, retain no stream while the offer is pending, and reopen [file]
+ * only after acceptance. Before sending any payload, the reopened descriptor's
+ * size and SHA-256 are verified against preparation, then that same descriptor
+ * is rewound. A path substitution or edit whose changed content is present at
+ * reopen fails as `SOURCE_CHANGED` without transmitting it. This adds a full
+ * read before transmission, within the configured `offerTimeoutMillis`
+ * source-open budget. Verification reads at most the prepared length plus one
+ * byte, even if the source grows. Slow or large-file reads may require a higher
+ * timeout.
  *
  * This is not an immutable filesystem snapshot: in-place writes after that
  * verification can still be transmitted before the streaming rehash detects
@@ -51,20 +58,59 @@ public suspend fun P2pSession.sendFile(file: File): P2pFileTransfer =
  */
 @Suppress("DEPRECATION")
 public suspend fun P2pSession.sendFile(file: File, mimeType: String?): P2pFileTransfer {
-    require(file.exists()) { "File does not exist: ${file.absolutePath}" }
-    require(file.isFile) { "Not a regular file: ${file.absolutePath}" }
     if (this !is P2pSessionImpl || !usesAuthenticatedFileTransfer) {
-        val stream = file.inputStream()
-        val source = stream.asSource()
+        val (sizeBytes, source) = openLegacyJvmFileSourceOffCaller(file)
         return try {
-            sendFile(file.name, stream.channel.size(), mimeType, source)
+            sendFile(file.name, sizeBytes, mimeType, source)
         } catch (e: Throwable) {
             runCatching { source.close() }
             throw e
         }
     }
-    val prepared = withContext(Dispatchers.IO) { prepareJvmFileSource(file) }
+    val prepared = withContext(blockingFileReadDispatcher()) {
+        require(file.exists()) { "File does not exist: ${file.absolutePath}" }
+        require(file.isFile) { "Not a regular file: ${file.absolutePath}" }
+        prepareJvmFileSource(file)
+    }
     return sendFile(name = file.name, mimeType = mimeType, source = prepared)
+}
+
+private suspend fun openLegacyJvmFileSourceOffCaller(file: File): Pair<Long, RawSource> {
+    currentCoroutineContext().ensureActive()
+    var openedSource: RawSource? = null
+    var openedSize = 0L
+    var openFailure: Throwable? = null
+    try {
+        withContext(blockingFileReadDispatcher() + NonCancellable) {
+            try {
+                require(file.exists()) { "File does not exist: ${file.absolutePath}" }
+                require(file.isFile) { "Not a regular file: ${file.absolutePath}" }
+                val stream = file.inputStream()
+                val source = stream.asSource()
+                openedSize = try {
+                    stream.channel.size()
+                } catch (e: Throwable) {
+                    runCatching { source.close() }
+                    throw e
+                }
+                openedSource = source
+            } catch (e: Throwable) {
+                openFailure = e
+            }
+        }
+    } catch (cancelled: CancellationException) {
+        openedSource?.let { runCatching { it.close() } }
+        throw cancelled
+    }
+    openFailure?.let { throw it }
+    val source = checkNotNull(openedSource)
+    try {
+        currentCoroutineContext().ensureActive()
+    } catch (cancelled: CancellationException) {
+        runCatching { source.close() }
+        throw cancelled
+    }
+    return openedSize to source
 }
 
 /** No descriptor is retained while an offer is pending; every open validates its own handle. */
@@ -103,7 +149,7 @@ internal fun prepareJvmFileSource(
 private const val JVM_FILE_BUFFER_BYTES: Int = 256 * 1024
 
 /**
- * Direct-stream SHA-256 into the platform hardware hasher with a single 64 KiB
+ * Direct-stream SHA-256 into the platform hardware hasher with a single 256 KiB
  * reusable scratch buffer — avoids kotlinx.io 8 KiB segment splitting and
  * per-chunk ByteArray allocations while preserving the exact `expectedSizeBytes + 1`
  * growth-probe cap.

@@ -45,8 +45,8 @@ import kotlinx.coroutines.flow.StateFlow
  * native cleanup; a subsequent cleanup failure emits a separate typed event
  * and remains owned for retry. An in-flight acquisition can still succeed.
  *
- * Construction takes a [WifiManagerWrapper] seam for testability. The
- * production factory wires in [WifiManagerWrapperImpl]; tests inject a
+ * Construction takes an internal `WifiManagerWrapper` seam for testability.
+ * The production factory wires in `WifiManagerWrapperImpl`; tests inject a
  * fake so the host JVM can exercise the state machine without Robolectric.
  */
 @OptIn(ExperimentalP2pApi::class)

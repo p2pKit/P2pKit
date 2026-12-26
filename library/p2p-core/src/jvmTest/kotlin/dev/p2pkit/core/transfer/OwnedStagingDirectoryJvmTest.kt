@@ -441,6 +441,231 @@ class OwnedStagingDirectoryJvmTest {
         }
     }
 
+    @Test
+    fun windowsRootIsOtherStillRejectsDownstreamRedirectsAndLeafRoot() = withDirectories { parent, stage ->
+        val root = parent.toPath().root
+        val redirectedTarget = parent.toPath().resolve("escaped")
+
+        // Root reporting isOther == true must NOT disable realNoFollow == realFollow downstream.
+        val rootOtherWithRedirect = windowsProbe(
+            path = stage.toPath(),
+            parentPath = parent.toPath(),
+            overrides = mapOf(
+                root to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true)
+            ),
+            stores = allAncestorsMap(stage.toPath(), "vol-c") + mapOf(redirectedTarget to "vol-c"),
+            realFollow = mapOf(stage.toPath() to redirectedTarget),
+            realNoFollow = mapOf(stage.toPath() to stage.toPath()),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(stage, parent, "Windows 11", rootOtherWithRedirect)
+        }
+
+        // Root itself reporting isOther == true cannot be used as the leaf staging directory.
+        val leafRootOther = windowsProbe(
+            path = root,
+            parentPath = parent.toPath(),
+            overrides = mapOf(
+                root to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true)
+            ),
+            stores = mapOf(root to "vol-c", parent.toPath() to "vol-c"),
+            realFollow = mapOf(root to root),
+            realNoFollow = mapOf(root to root),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(root.toFile(), parent, "Windows 11", leafRootOther)
+        }
+    }
+
+    @Test
+    fun windowsVerifiedVolumeMountStillEnforcesSuffixAndAncestorEquivalence() = withDirectories { parent, _ ->
+        val root = parent.toPath().root
+        val mount = parent.toPath().resolve("DevDrive")
+        val sub = mount.resolve("sub")
+        val mountedStage = sub.resolve("stage")
+        val mountedParent = mount.resolve("downloads")
+
+        // 1. Unflagged redirect downstream of a root-resolving verified volume mount -> rejected.
+        val escapedRootStage = root.resolve("escaped").resolve("stage")
+        val downstreamRedirectRootMount = windowsProbe(
+            path = mountedStage,
+            parentPath = mountedParent,
+            overrides = mapOf(
+                mount to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true)
+            ),
+            stores = allAncestorsMap(parent.toPath(), "vol-c") + mapOf(
+                mount to "vol-dev",
+                sub to "vol-dev",
+                mountedStage to "vol-dev",
+                mountedParent to "vol-dev",
+                escapedRootStage to "vol-dev",
+            ),
+            realFollow = mapOf(mount to root, mountedStage to escapedRootStage),
+            realNoFollow = mapOf(mount to mount, mountedStage to mountedStage),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(
+                mountedStage.toFile(), mountedParent.toFile(), "Windows 11", downstreamRedirectRootMount
+            )
+        }
+
+        // 2. Unflagged redirect downstream of a self-resolving verified volume mount -> rejected.
+        val escapedMountStage = mount.resolve("escaped").resolve("stage")
+        val downstreamRedirectSameMount = windowsProbe(
+            path = mountedStage,
+            parentPath = mountedParent,
+            overrides = mapOf(
+                mount to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true)
+            ),
+            stores = allAncestorsMap(parent.toPath(), "vol-c") + mapOf(
+                mount to "vol-dev",
+                sub to "vol-dev",
+                mountedStage to "vol-dev",
+                mountedParent to "vol-dev",
+                escapedMountStage to "vol-dev",
+            ),
+            realFollow = mapOf(mount to mount, mountedStage to escapedMountStage),
+            realNoFollow = mapOf(mount to mount, mountedStage to mountedStage),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(
+                mountedStage.toFile(), mountedParent.toFile(), "Windows 11", downstreamRedirectSameMount
+            )
+        }
+
+        // 3. Unflagged redirect ABOVE a verified volume mount -> rejected.
+        val redirectedParent = root.resolve("redirected-parent")
+        val upstreamRedirectAboveMount = windowsProbe(
+            path = mountedStage,
+            parentPath = mountedParent,
+            overrides = mapOf(
+                mount to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true)
+            ),
+            stores = allAncestorsMap(parent.toPath(), "vol-c") + mapOf(
+                mount to "vol-dev",
+                sub to "vol-dev",
+                mountedStage to "vol-dev",
+                mountedParent to "vol-dev",
+                root.resolve("sub").resolve("stage") to "vol-dev",
+            ),
+            realFollow = mapOf(
+                parent.toPath() to redirectedParent,
+                mount to root,
+                mountedStage to root.resolve("sub").resolve("stage"),
+            ),
+            realNoFollow = mapOf(
+                parent.toPath() to parent.toPath(),
+                mount to mount,
+                mountedStage to mountedStage,
+            ),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(
+                mountedStage.toFile(), mountedParent.toFile(), "Windows 11", upstreamRedirectAboveMount
+            )
+        }
+
+        // 4. Short 8.3 names below a verified volume mount pass when suffix equivalence holds.
+        val shortStage = mount.resolve("SUB~1").resolve("STAGE~1")
+        val expandedNoFollow = mount.resolve("sub_long").resolve("stage_long")
+        val expandedFollow = root.resolve("sub_long").resolve("stage_long")
+        val shortBelowMountProbe = windowsProbe(
+            path = shortStage,
+            parentPath = mountedParent,
+            overrides = mapOf(
+                mount to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true)
+            ),
+            stores = allAncestorsMap(parent.toPath(), "vol-c") + mapOf(
+                mount to "vol-dev",
+                mount.resolve("SUB~1") to "vol-dev",
+                shortStage to "vol-dev",
+                mountedParent to "vol-dev",
+                expandedFollow to "vol-dev",
+            ),
+            realFollow = mapOf(mount to root, shortStage to expandedFollow),
+            realNoFollow = mapOf(mount to mount, shortStage to expandedNoFollow),
+        )
+        assertEquals(
+            expandedFollow.toFile(),
+            resolveJvmStagingDirectory(
+                shortStage.toFile(), mountedParent.toFile(), "Windows 11", shortBelowMountProbe
+            )
+        )
+
+        // 5. Nested verified mounts accept matching suffix and reject redirects between mounts.
+        val innerMount = sub.resolve("InnerDrive")
+        val innerStage = innerMount.resolve("stage")
+        val innerParent = innerMount.resolve("downloads")
+        val nestedValidProbe = windowsProbe(
+            path = innerStage,
+            parentPath = innerParent,
+            overrides = mapOf(
+                mount to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true),
+                innerMount to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true),
+            ),
+            stores = allAncestorsMap(parent.toPath(), "vol-c") + mapOf(
+                mount to "vol-dev",
+                sub to "vol-dev",
+                innerMount to "vol-inner",
+                innerStage to "vol-inner",
+                innerParent to "vol-inner",
+                root.resolve("stage") to "vol-inner",
+            ),
+            realFollow = mapOf(
+                mount to root,
+                sub to root.resolve("sub"),
+                innerMount to root,
+                innerStage to root.resolve("stage"),
+            ),
+            realNoFollow = mapOf(
+                mount to mount,
+                sub to sub,
+                innerMount to innerMount,
+                innerStage to innerStage,
+            ),
+        )
+        assertEquals(
+            root.resolve("stage").toFile(),
+            resolveJvmStagingDirectory(
+                innerStage.toFile(), innerParent.toFile(), "Windows 11", nestedValidProbe
+            )
+        )
+
+        val nestedBetweenRedirectProbe = windowsProbe(
+            path = innerStage,
+            parentPath = innerParent,
+            overrides = mapOf(
+                mount to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true),
+                innerMount to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true),
+            ),
+            stores = allAncestorsMap(parent.toPath(), "vol-c") + mapOf(
+                mount to "vol-dev",
+                sub to "vol-dev",
+                innerMount to "vol-inner",
+                innerStage to "vol-inner",
+                innerParent to "vol-inner",
+                root.resolve("stage") to "vol-inner",
+            ),
+            realFollow = mapOf(
+                mount to root,
+                sub to root.resolve("escaped-between"),
+                innerMount to root,
+                innerStage to root.resolve("stage"),
+            ),
+            realNoFollow = mapOf(
+                mount to mount,
+                sub to sub,
+                innerMount to innerMount,
+                innerStage to innerStage,
+            ),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(
+                innerStage.toFile(), innerParent.toFile(), "Windows 11", nestedBetweenRedirectProbe
+            )
+        }
+    }
+
     private fun darwinProbe(
         root: Path,
         prefix: String,

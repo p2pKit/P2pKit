@@ -46,11 +46,14 @@ import dev.p2pkit.core.dsl.NetworkProvisioningConfigBuilder
  *  - otherwise `ACCESS_FINE_LOCATION`
  *  - and the install-time `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE`, and
  *    `CHANGE_NETWORK_STATE` entries. The latter three cannot be requested at
- *    runtime; the Android permission manager logs a diagnostic when they are
+ *    runtime; [AndroidP2pPermissionManager] logs a diagnostic when they are
  *    absent from the merged application manifest.
  *
- * P2pKit reports missing perms via `P2pKit.permissions`; the host app
- * triggers the OS prompt itself. The library never requests them.
+ * Query [AndroidP2pPermissionManager] directly before provisioning calls to
+ * check missing provisioning runtime permissions (the default
+ * `P2pKit.permissions` reports only LAN permissions so advertising and
+ * discovery are not over-gated); the host app triggers the OS prompt itself.
+ * The library never requests them.
  */
 public fun NetworkProvisioningConfigBuilder.android(applicationContext: Context) {
     register(AndroidProvisioningFactory(applicationContext))

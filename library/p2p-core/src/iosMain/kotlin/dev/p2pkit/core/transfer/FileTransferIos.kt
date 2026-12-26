@@ -16,6 +16,7 @@ import kotlinx.io.Buffer
 import kotlinx.io.IOException
 import kotlinx.io.RawSource
 import platform.posix.EINTR
+import platform.posix.O_CLOEXEC
 import platform.posix.O_NONBLOCK
 import platform.posix.O_RDONLY
 import platform.posix.SEEK_SET
@@ -144,7 +145,7 @@ private fun statRegularFileSize(filePath: String): Long = memScoped {
 private fun openReadOnlyRegularFile(filePath: String): Int {
     // O_NONBLOCK prevents blocking indefinitely if filePath was swapped for a FIFO/named pipe
     // before fstat() verifies S_IFREG. On Darwin regular files, O_NONBLOCK has no effect on reads.
-    val fd = open(filePath, O_RDONLY or O_NONBLOCK)
+    val fd = open(filePath, O_RDONLY or O_NONBLOCK or O_CLOEXEC)
     if (fd < 0) {
         throw IOException("Failed to open file $filePath (errno=$errno)")
     }
