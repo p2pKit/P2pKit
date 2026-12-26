@@ -195,6 +195,23 @@ class UiDriver:
                 return cand
         return None
 
+    def _tesseract_env(self, tess: str) -> Dict[str, str]:
+        env = dict(os.environ)
+        if not env.get("TESSDATA_PREFIX"):
+            tessdata = Path(tess).parent / "tessdata"
+            if tessdata.is_dir():
+                env["TESSDATA_PREFIX"] = str(tessdata)
+        return env
+
+    def _log_tesseract_failure(self, kind: str, rc: int, stderr: str) -> None:
+        count = getattr(self, "_tess_err_count", 0)
+        if count < 3:
+            self._tess_err_count = count + 1
+            print(
+                f"[UITA:{self.target}] tesseract {kind} failed rc={rc} stderr={stderr.strip()[:240]!r}",
+                flush=True,
+            )
+
     def _run_tesseract_tsv(
         self, tess: str, img_path: Path, *, scale: int = 1, is_button_pass: bool = False
     ) -> List[Dict[str, Any]]:
@@ -202,10 +219,14 @@ class UiDriver:
             [tess, str(img_path), "stdout", "--psm", "11", "tsv"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=self._tesseract_env(tess),
             timeout=25,
             check=False,
         )
         if proc.returncode != 0:
+            self._log_tesseract_failure("tsv", proc.returncode, proc.stderr or "")
             return []
         words: List[Dict[str, Any]] = []
         lines: Dict[Tuple[str, str, str], List[Tuple[str, int, int, int, int]]] = {}
@@ -273,10 +294,14 @@ class UiDriver:
             [tess, str(img_path), "stdout", "--psm", "7"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=self._tesseract_env(tess),
             timeout=15,
             check=False,
         )
         if proc.returncode != 0:
+            self._log_tesseract_failure("line", proc.returncode, proc.stderr or "")
             return ""
         return " ".join(proc.stdout.split()).strip()
 
@@ -387,6 +412,9 @@ class UiDriver:
         """Extract OCR text boxes from 2x normal grayscale plus cropped 3x single-line button OCR."""
         tess = self._tesseract_bin()
         if not tess:
+            if not getattr(self, "_tess_missing_logged", False):
+                self._tess_missing_logged = True
+                print(f"[UITA:{self.target}] tesseract binary not found on PATH or standard paths", flush=True)
             return []
         raw = self.ui.screenshot()
         png = raw["png"] if isinstance(raw, dict) else raw
@@ -400,7 +428,8 @@ class UiDriver:
             try:
                 from PIL import Image  # type: ignore
 
-                im = Image.open(img_path).convert("RGB")
+                with Image.open(img_path) as raw_im:
+                    im = raw_im.convert("RGB")
                 gray = im.convert("L")
                 scale = 2
                 w, h = gray.size
@@ -899,13 +928,19 @@ class UiDriver:
 def run_desktop_flow(drv: UiDriver, peer_cli: PeerClient, peer_info: Dict[str, Any]) -> None:
     if drv.target == "desktop-windows":
         try:
-            resp = drv.ui.action("windows.list", {})
-            payload = resp.get("result") if isinstance(resp, dict) and isinstance(resp.get("result"), dict) else resp
-            wins = payload.get("windows", []) if isinstance(payload, dict) else []
-            win = next(
-                (w for w in wins if "p2pkit" in str(w.get("title") or w.get("name") or "").lower()),
-                None,
-            )
+            wins: List[Dict[str, Any]] = []
+            win = None
+            for _ in range(8):
+                resp = drv.ui.action("windows.list", {})
+                payload = resp.get("result") if isinstance(resp, dict) and isinstance(resp.get("result"), dict) else resp
+                wins = payload.get("windows", []) if isinstance(payload, dict) else []
+                win = next(
+                    (w for w in wins if "p2pkit" in str(w.get("title") or w.get("name") or "").lower()),
+                    None,
+                )
+                if win and win.get("id"):
+                    break
+                time.sleep(0.5)
             if win and win.get("id"):
                 drv.ui.action("windows.focus", {"id": win["id"]})
                 drv.ui.action("windows.move_resize", {"id": win["id"], "x": 0, "y": 0, "width": 1024, "height": 716})

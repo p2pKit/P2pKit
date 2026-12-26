@@ -3,6 +3,39 @@
 This file records release-facing behavior. Historical internal milestone tags,
 audits, trackers, and implementation evidence remain under `docs/archive/`.
 
+## 0.9.0 — Unreleased
+
+- Add additive `0.9.0` API ergonomics across `p2p-core` and `p2p-transport-lan`
+  (#610): `P2pSession.collectIncomingWhileOpen`, Swift/Apple snapshot and
+  state-name helpers (`pendingFileOffersSnapshot`, `stateName`/`kitStateName`,
+  `advertisingStateName`, `discoveryStateName`, `networkPathStatusName`),
+  cross-platform `sendFile(file, mimeType)` on JVM/Android/iOS and 3-arg
+  `durableFileDestination(targetPath, stagingDirectoryPath, minimumFreeSpaceBytes)`
+  on iOS, diagnostic `toString()` on `P2pSessionProfile`, `BoundedReconnect`,
+  `PayloadBudget`, and privacy-redacted `ProvisioningContext`, plus value
+  `equals`/`hashCode` on `BoundedReconnect`.
+- Deliver `-1 RTT` zero-deadlock pipelined `secure-v2` handshakes (backward
+  compatible with sequential peers), iOS CryptoKit slice-based AEAD acceleration
+  with zero intermediate ciphertext copies, and `p2p-core` `jvmAndroidMain`
+  source-set consolidation (#611).
+- Harden `secure-v2` cryptography (#612): implement Noise Rev. 34 §11.3 periodic
+  `Rekey()` across transport ciphers with independent Python/JVM/Android/iOS
+  interoperability tests, validate RFC 7748 low-order X25519 points, and route
+  `MessageId.random` and session/protocol randomness through platform CSPRNG
+  (`PlatformSecureRandom`).
+- Improve platform portability and host-test coverage (#613): handle macOS/iOS
+  root-owned system prefix aliases (`/var`, `/tmp`, `/etc`), Android SELinux
+  `EACCES` ancestors and `/data/data/<pkg>` rewrites, and Windows Dev Drive
+  volume mount points / 8.3 short paths in `durableFileDestination` and sample
+  staging helpers; reduce `profile_win32.c` nested stack frames via a gated
+  scratch arena; add `IosNetworkPathObserver` tests, offline Robolectric SDK 35
+  `AndroidSecureIdentityStorage` and `p2p-rpc` loopback host tests, and live
+  Darwin `AppleRpcLoopbackTest`.
+- Fix concurrency, lifecycle, and rollback bugs across file transfer
+  cancellation/rollback (#646, #654), Android provisioning state persistence
+  (#647), `RpcHost` failure ownership (#648), Android LAN transport stop/epoch
+  ownership (#649), and iOS LAN native listener recovery (#650, #651).
+
 ## 0.8.0-rc16 — development release candidate (2026-12-17)
 
 - Migrate the published Maven Central namespace across all five library modules

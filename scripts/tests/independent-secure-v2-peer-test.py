@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import socket
 import sys
+import tempfile
 import threading
 import unittest
 
@@ -159,6 +161,198 @@ class RfcVectorAndSelfInteropTests(unittest.TestCase):
                 peer.establish_secure_v2(cli, "initiator", app_id, init_priv, scenario="roundtrip")
         t.join(timeout=5.0)
         self.assertTrue(errors)
+
+    def test_rfc7748_all_fourteen_low_order_points_and_non_canonical_u_coordinates(self) -> None:
+        alice_priv = bytes.fromhex(
+            "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"
+        )
+        alice_pub = bytes.fromhex(
+            "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
+        )
+        bob_pub = bytes.fromhex(
+            "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"
+        )
+        expected_shared = bytes.fromhex(
+            "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+        )
+
+        low_order_hex = [
+            "00" * 32,
+            "01" + "00" * 31,
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+            "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+            "ec" + "ff" * 30 + "7f",
+            "ed" + "ff" * 30 + "7f",
+            "ee" + "ff" * 30 + "7f",
+            "00" * 31 + "80",
+            "01" + "00" * 30 + "80",
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b880",
+            "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f11d7",
+            "ec" + "ff" * 31,
+            "ed" + "ff" * 31,
+            "ee" + "ff" * 31,
+        ]
+        self.assertEqual(len(low_order_hex), 14)
+
+        prologue = peer.encode_prologue(
+            "dev.p2pkit.test.loworder",
+            peer.encode_preface("initiator"),
+            peer.encode_preface("responder"),
+        )
+        for hex_pt in low_order_hex:
+            pt = bytes.fromhex(hex_pt)
+            with self.subTest(point=hex_pt):
+                self.assertEqual(peer.x25519(alice_priv, pt), b"\x00" * 32)
+                resp = peer.NoiseXXState("responder", bytes(range(1, 33)), prologue)
+                resp.read_m1(pt)
+                with self.assertRaisesRegex(ValueError, "All-zero"):
+                    resp.write_m2()
+
+                init = peer.NoiseXXState("initiator", bytes(range(33, 65)), prologue)
+                init.write_m1()
+                with self.assertRaisesRegex(ValueError, "All-zero"):
+                    init.read_m2(pt + b"\x00" * 64)
+
+        # Four non-canonical valid u-coordinates (bit 255 set and/or u >= 2^255 - 19).
+        for variant_hex in (
+            "f6" + "ff" * 30 + "7f",  # 9 + p
+            "09" + "00" * 30 + "80",  # 9 | 2^255
+            "f6" + "ff" * 30 + "ff",  # (9 + p) | 2^255
+        ):
+            self.assertEqual(peer.x25519(alice_priv, bytes.fromhex(variant_hex)), alice_pub)
+        bob_pub_high_bit = bytearray(bob_pub)
+        bob_pub_high_bit[31] |= 0x80
+        self.assertEqual(peer.x25519(alice_priv, bytes(bob_pub_high_bit)), expected_shared)
+
+    def test_noise_rekey_known_answer_vector_and_nonce_preservation(self) -> None:
+        k0 = bytes(range(32))
+        k1_expected = bytes.fromhex(
+            "50835543a205b22c9323f2022bc4f67d838f90e61d5ccf33c4513e01f85b5042"
+        )
+        k2_expected = bytes.fromhex(
+            "30fe3726fa0f864af01d15663c77f95e490e30143788af57e90d56fb9aa71609"
+        )
+        expected_cts = [
+            "6add211c9d842fe5b366747746b37745dd2b9e2601",
+            "ed32907284919871c54979c020ec17d1129472708f",
+            "f6fe8bbad55c50c675d31c7dc89061fd089006daf7",
+            "a9ae762090cf29a78cb3a6f9a7f37491d769a641cf",
+            "3e01bd8c9b0b4424a6809b2aa20f515283f104f902",
+        ]
+
+        sender = peer.NoiseCipherState(k0, rekey_interval=2)
+        receiver = peer.NoiseCipherState(k0, rekey_interval=2)
+        cts = []
+        for idx, expected_hex in enumerate(expected_cts):
+            pt = f"rec-{idx}".encode("utf-8")
+            ct = sender.encrypt_with_ad(b"", pt)
+            self.assertEqual(ct.hex(), expected_hex)
+            self.assertEqual(receiver.decrypt_with_ad(b"", ct), pt)
+            if idx == 1:
+                self.assertEqual(sender.key, k1_expected)
+                self.assertEqual(sender.nonce, 2)
+            elif idx == 3:
+                self.assertEqual(sender.key, k2_expected)
+                self.assertEqual(sender.nonce, 4)
+            cts.append(ct)
+        self.assertEqual(sender.rekey_count, 2)
+        self.assertEqual(receiver.rekey_count, 2)
+
+        # Un-rekeyed k0 at n=2 fails, and reset-nonce k1 at n=0 also fails.
+        stale_k0 = peer.NoiseCipherState(k0, rekey_interval=0)
+        stale_k0.nonce = 2
+        with self.assertRaises(ValueError):
+            stale_k0.decrypt_with_ad(b"", cts[2])
+
+        reset_k1 = peer.NoiseCipherState(k1_expected, rekey_interval=0)
+        with self.assertRaises(ValueError):
+            reset_k1.decrypt_with_ad(b"", cts[2])
+
+    def test_broker_roundtrip_rekey_low_order_and_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            receipt = Path(tmpdir) / "broker-receipt.json"
+            broker = peer.InteropBroker(host="127.0.0.1", port=0, receipt_path=str(receipt))
+            broker_thread = threading.Thread(
+                target=broker.serve_forever, kwargs={"print_ready": False}, daemon=True
+            )
+            broker_thread.start()
+            while broker.bound_port == 0:
+                threading.Event().wait(0.01)
+
+            def rpc(payload: dict) -> dict:
+                with socket.create_connection(("127.0.0.1", broker.bound_port), timeout=5.0) as sock:
+                    sock.settimeout(10.0)
+                    sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+                    line = sock.makefile("r", encoding="utf-8").readline()
+                    return json.loads(line)
+
+            app_id = "dev.p2pkit.test.broker"
+            resp_key = "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"
+            init_key = "303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f"
+
+            self.assertEqual(rpc({"op": "ping"}), {"ok": True})
+            ident = rpc({"op": "identity", "appId": app_id, "staticKeyHex": resp_key})
+            self.assertTrue(ident["ok"])
+            self.assertTrue(ident["identity"]["fingerprint"].startswith("p2f1-"))
+
+            # 1. Raw multi-rekey loopback test through broker (rekey every 4 records).
+            started = rpc(
+                {
+                    "op": "start_server",
+                    "appId": app_id,
+                    "staticKeyHex": resp_key,
+                    "scenario": "raw-rekey-roundtrip",
+                    "rekeyInterval": 4,
+                }
+            )
+            self.assertTrue(started["ok"])
+            with socket.create_connection(("127.0.0.1", started["port"]), timeout=5.0) as cli:
+                cli.settimeout(5.0)
+                conn, _, _ = peer.establish_secure_v2(
+                    cli,
+                    "initiator",
+                    app_id,
+                    bytes.fromhex(init_key),
+                    scenario="raw-rekey-roundtrip",
+                    rekey_interval=4,
+                )
+                for idx in range(14):
+                    msg = f"probe-{idx}".encode("utf-8")
+                    conn.send_record(msg)
+                    self.assertEqual(conn.recv_record(), b"rekey-echo:" + msg)
+                conn.send_record(b"DONE")
+                self.assertEqual(conn.recv_record(), b"ACK-DONE")
+                self.assertGreaterEqual(conn.send_c.rekey_count, 3)
+                self.assertGreaterEqual(conn.recv_c.rekey_count, 3)
+            srv_res = rpc({"op": "await_result", "sessionId": started["sessionId"]})
+            self.assertEqual(srv_res["exitCode"], 0)
+            self.assertEqual(srv_res["result"]["recordCount"], 14)
+            self.assertGreaterEqual(srv_res["result"]["rekeySendCount"], 3)
+            self.assertGreaterEqual(srv_res["result"]["rekeyRecvCount"], 3)
+
+            # 2. Low-order Flight 2 negative scenario through broker.
+            low_srv = rpc(
+                {
+                    "op": "start_server",
+                    "appId": app_id,
+                    "staticKeyHex": resp_key,
+                    "scenario": "low-order-flight2",
+                }
+            )
+            with socket.create_connection(("127.0.0.1", low_srv["port"]), timeout=5.0) as cli:
+                cli.settimeout(5.0)
+                with self.assertRaisesRegex(ValueError, "All-zero"):
+                    peer.establish_secure_v2(
+                        cli, "initiator", app_id, bytes.fromhex(init_key), scenario="roundtrip"
+                    )
+            low_res = rpc({"op": "await_result", "sessionId": low_srv["sessionId"]})
+            self.assertEqual(low_res["exitCode"], 0)
+
+            self.assertEqual(rpc({"op": "shutdown"}), {"ok": True})
+            broker_thread.join(timeout=5.0)
+            self.assertTrue(receipt.is_file())
+            receipt_data = json.loads(receipt.read_text(encoding="utf-8"))
+            self.assertEqual(receipt_data["eventCount"], 2)
 
 
 if __name__ == "__main__":

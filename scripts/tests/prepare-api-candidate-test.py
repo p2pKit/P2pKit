@@ -117,9 +117,16 @@ class CandidateTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, generation)
         return invoke
 
-    def execute(self, **options):
+    def execute(self, *, environment=None, **options):
         with contextlib.redirect_stdout(self.log):
-            return A.execute(self.controller, self.sha, self.output, self.temporary, run=self.model(**options))
+            return A.execute(
+                self.controller,
+                self.sha,
+                self.output,
+                self.temporary,
+                run=self.model(**options),
+                environment={} if environment is None else environment,
+            )
 
     def assert_retired(self, *, controller_unchanged=True):
         self.assertFalse(list(self.temporary.glob("core-api-worktree-*")))
@@ -200,7 +207,7 @@ class CandidateTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0)
         with contextlib.redirect_stdout(self.log):
             result = A.execute(self.controller, self.sha, self.output, self.temporary,
-                               module="p2p-rpc", run=generation)
+                               module="p2p-rpc", run=generation, environment={})
         self.assertEqual("RPC_API_CANDIDATE_REVIEW_ONLY", result["scope"])
         self.assertEqual("p2p-rpc", result["module"])
         self.assertEqual(list(files), result["changedFiles"])
@@ -212,6 +219,66 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(original, A.snapshot(self.controller, "p2p-rpc"))
         self.assertFalse(list(self.temporary.glob("rpc-api-worktree-*")))
         self.assertEqual(4, len(calls))
+
+    def test_transport_lan_candidate_uses_explicit_package_and_transport_lan_tasks(self):
+        files = A.api_files("p2p-transport-lan")
+        for name in files:
+            path = self.controller / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(api(name.endswith(".klib.api"))
+                             .replace(b"p2pkit.core", b"p2pkit.transport.lan")
+                             .replace(b"p2pkit/core", b"p2pkit/transport/lan"))
+        self.command(self.controller, "add", ".")
+        self.command(self.controller, "commit", "--quiet", "-m", "Synthetic LAN transport baseline")
+        self.sha = A.git(self.controller, "rev-parse", "HEAD").decode().strip()
+        original = A.snapshot(self.controller, "p2p-transport-lan")
+        calls = []
+
+        def generation(argv, **options):
+            calls.append(argv)
+            if argv[-1] != "--stop" and argv[0] != "bash":
+                self.assertEqual(
+                    [":p2p-transport-lan:updateKotlinAbi", ":p2p-transport-lan:updateAndroidAbi"],
+                    argv[-2:],
+                )
+                for name in files:
+                    (Path(options["cwd"]) / name).write_bytes(
+                        api(name.endswith(".klib.api"), True)
+                        .replace(b"p2pkit.core", b"p2pkit.transport.lan")
+                        .replace(b"p2pkit/core", b"p2pkit/transport/lan")
+                    )
+            return subprocess.CompletedProcess(argv, 0)
+
+        with contextlib.redirect_stdout(self.log):
+            result = A.execute(self.controller, self.sha, self.output, self.temporary,
+                               module="p2p-transport-lan", run=generation, environment={})
+        self.assertEqual("TRANSPORT_LAN_API_CANDIDATE_REVIEW_ONLY", result["scope"])
+        self.assertEqual("p2p-transport-lan", result["module"])
+        self.assertEqual(list(files), result["changedFiles"])
+        self.assertEqual("transport-lan-api-candidate.patch", result["patch"]["path"])
+        self.assertEqual({"transport-lan-api-candidate.patch", "transport-lan-api-candidate.json"},
+                         {path.name for path in self.output.iterdir()})
+        self.command(self.controller, "apply", "--check", "-",
+                     input=(self.output / "transport-lan-api-candidate.patch").read_bytes())
+        self.assertEqual(original, A.snapshot(self.controller, "p2p-transport-lan"))
+        self.assertFalse(list(self.temporary.glob("transport-lan-api-worktree-*")))
+        self.assertEqual(4, len(calls))
+
+    def test_darwinkit_overlay_switches_dependency_verification_to_lenient(self):
+        result = self.execute(environment={"DARWINKIT_IOS_ALL_ACTIVE": "1"})
+        candidate = Path(self.calls[0][1]["cwd"])
+        self.assertEqual(
+            [str(candidate / "gradlew"), "--no-daemon", "--console=plain", "--no-build-cache",
+             "--no-configuration-cache", "--dependency-verification", "lenient", "--max-workers=2", "--no-parallel",
+             ":p2p-core:updateKotlinAbi", ":p2p-core:updateAndroidAbi"],
+            self.calls[2][0],
+        )
+        self.assertEqual("lenient", result["dependencyVerification"])
+        self.assertEqual("strict", A.dependency_verification_mode({}))
+        self.assertEqual("strict", A.dependency_verification_mode({"DARWINKIT_IOS_ALL_ACTIVE": "0"}))
+        self.assertEqual("strict", A.dependency_verification_mode({"DARWINKIT_IOS_ALL_ACTIVE": "true"}))
+        self.assertEqual("lenient", A.dependency_verification_mode({"DARWINKIT_IOS_ALL_ACTIVE": "1"}))
+        self.assert_retired()
 
     def test_unsupported_module_refuses_before_git_or_execution(self):
         for module in ("other", "../p2p-core", "p2p-rpc; echo wrong", "p2p-rpc\n"):
@@ -442,7 +509,11 @@ class RequestAndWorkflowTests(unittest.TestCase):
         self.assertEqual(["source_sha", "module"], list(inputs))
         self.assertEqual("choice", inputs["module"]["type"])
         self.assertEqual("p2p-core", inputs["module"]["default"])
-        self.assertEqual(["p2p-core", "p2p-rpc"], inputs["module"]["options"])
+        self.assertEqual(["p2p-core", "p2p-transport-lan", "p2p-rpc"], inputs["module"]["options"])
+        self.assertEqual(
+            "${{ inputs.module == 'p2p-rpc' && 'rpc' || inputs.module == 'p2p-transport-lan' && 'transport-lan' || 'core' }}",
+            job["env"]["API_CANDIDATE_PREFIX"],
+        )
         self.assertEqual("string", inputs["source_sha"]["type"])
         self.assertIs(True, inputs["source_sha"]["required"])
         self.assertNotIn("default", inputs["source_sha"])
@@ -542,9 +613,11 @@ class RequestAndWorkflowTests(unittest.TestCase):
             self.assertNotIn("**", upload["with"]["path"])
 
     def test_existing_four_real_baselines_pass_dump_shape_without_a_build(self):
-        baselines = A.api_bytes(ROOT)
-        self.assertEqual(set(A.API_FILES), set(baselines))
-        self.assertTrue(all(baselines.values()))
+        for module in A.SUPPORTED_MODULES:
+            with self.subTest(module=module):
+                baselines = A.api_bytes(ROOT, module)
+                self.assertEqual(set(A.api_files(module)), set(baselines))
+                self.assertTrue(all(baselines.values()))
 
     def test_source_ci_runs_fixture_controls_once_without_adding_a_generation_component(self):
         spec = importlib.util.spec_from_file_location("api_candidate_ci", ROOT / "scripts/ci_component.py")

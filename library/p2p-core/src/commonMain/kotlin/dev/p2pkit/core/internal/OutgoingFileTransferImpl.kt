@@ -73,6 +73,10 @@ internal class OutgoingFileTransferImpl(
         }
     }
 
+    /** Deterministic contention seam for cancellation-terminalization tests. */
+    internal suspend fun <T> withLifecycleLockForTest(block: suspend () -> T): T =
+        lifecycleLock.withLock { block() }
+
     /** Synchronous ownership-race hook used by the direct latch regression. */
     internal fun closeSourceOnce() {
         takeSourceForClose()?.let { runCatching { it.close() } }

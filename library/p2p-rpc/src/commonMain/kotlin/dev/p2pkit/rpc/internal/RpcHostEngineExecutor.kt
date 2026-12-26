@@ -152,6 +152,7 @@ internal class RpcHostEngineExecutor(
         var authorizationFailure: Throwable? = null
         try {
             // Returning cached or new results requires current application authorization, not only transport trust.
+            // A closing host will never deliver replies, so readyTrustedLink returns null and skips authorization.
             val candidate = store.readyTrustedLink(record.key.peer)
             val authorized = candidate != null && try {
                 if (record.authorizationScope != null) {

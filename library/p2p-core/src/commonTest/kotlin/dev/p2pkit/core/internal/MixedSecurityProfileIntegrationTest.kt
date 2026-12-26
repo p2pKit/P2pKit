@@ -121,8 +121,14 @@ class MixedSecurityProfileIntegrationTest {
                 val legacyFailure = if (secureOutgoing) incomingFailure else outgoingFailure
                 // The secure endpoint rejects legacy magic before Noise or plaintext HELLO processing.
                 assertIs<NoiseProtocolException>(assertIs<P2pError.AuthenticationFailed>(secureFailure).cause)
-                // No version reply is sent. EOF is a typed connection failure, not a setup deadline.
-                assertIs<ClosedReceiveChannelException>(assertIs<P2pError.ConnectionFailed>(legacyFailure).cause)
+                // No version reply is sent. When secure is outgoing, its pipelined 50-byte initial
+                // flight crosses the 36-byte legacy header threshold so legacy rejects the P2KS magic
+                // immediately; when secure is incoming it writes 0 bytes and closes cleanly.
+                if (secureOutgoing) {
+                    assertIs<P2pError.ProtocolError>(legacyFailure)
+                } else {
+                    assertIs<ClosedReceiveChannelException>(assertIs<P2pError.ConnectionFailed>(legacyFailure).cause)
+                }
                 assertEquals(ConnectionState.Closed, pair.a.state.value)
                 assertEquals(ConnectionState.Closed, pair.b.state.value)
                 assertTrue(outgoing.sessions.value.isEmpty())
@@ -132,10 +138,15 @@ class MixedSecurityProfileIntegrationTest {
 
                 val secureRaw = if (secureOutgoing) pair.a else pair.b
                 val legacyRaw = if (secureOutgoing) pair.b else pair.a
-                assertContentEquals(
-                    if (secureOutgoing) WireGoldenBytes.read("preface-initiator") else ByteArray(0),
-                    secureRaw.writtenChunks.fold(ByteArray(0)) { all, bytes -> all + bytes },
-                )
+                val secureWritten = secureRaw.writtenChunks.fold(ByteArray(0)) { all, bytes -> all + bytes }
+                if (secureOutgoing) {
+                    // Pipelined initial flight: 16B initiator preface + 2B length (0x0020) + 32B ephemeral key.
+                    assertEquals(50, secureWritten.size)
+                    assertContentEquals(WireGoldenBytes.read("preface-initiator"), secureWritten.copyOfRange(0, 16))
+                    assertContentEquals(byteArrayOf(0, 32), secureWritten.copyOfRange(16, 18))
+                } else {
+                    assertContentEquals(ByteArray(0), secureWritten)
+                }
                 // Exactly one legacy HELLO, no DATA/FILE_DATA/CLOSE/fallback stream on either endpoint.
                 val legacyFrame = FrameCodec.decode(legacyRaw.writtenChunks.single(), expectedVersion = 1)
                 assertEquals(PacketType.HELLO, legacyFrame.type)

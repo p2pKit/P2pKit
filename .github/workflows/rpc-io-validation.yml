@@ -138,7 +138,11 @@ jobs:
             echo "X86SIM_OCR=0"
             echo "X86SIM_NO_AUTO_AOT=1"
             echo "X86SIM_APP_AOT=0"
-            echo "A64_BOOTWATCH=0"
+            echo "A64_BOOTWATCH=1"
+            echo "A64_STALL_NOFRAME=240"
+            echo "A64_STALL_HOME=300"
+            echo "A64_STALL_IDLE=45"
+            echo "A64_DROP=com.apple.PosterBoard"
           } >> "$GITHUB_ENV"
       - name: Install DarwinKit v1.2.3 toolchain on ubuntu-24.04
         if: ${{ matrix.part == 'macos' || matrix.part == 'macos-abi' || matrix.part == 'ios-phone' }}

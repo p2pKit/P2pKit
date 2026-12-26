@@ -47,9 +47,25 @@ import platform.posix.stat
  * @throws IllegalArgumentException if [filePath] is blank, does not exist, or
  *   is not a regular file
  */
+@Throws(Exception::class)
+public suspend fun P2pSession.sendFile(filePath: String): P2pFileTransfer =
+    sendFile(filePath = filePath, mimeType = null)
+
+/**
+ * Send a file from the local iOS filesystem to the peer with an optional
+ * [mimeType] advertised in the offer.
+ *
+ * Follows the same preparation, reopen-verification, and legacy-fallback
+ * contract as `sendFile(filePath)`. Passing `null` for [mimeType] omits MIME
+ * type metadata from the offer; invalid MIME type strings are rejected during
+ * offer validation.
+ *
+ * @throws IllegalArgumentException if [filePath] is blank, does not exist, or
+ *   is not a regular file
+ */
 @Suppress("DEPRECATION")
 @Throws(Exception::class)
-public suspend fun P2pSession.sendFile(filePath: String): P2pFileTransfer {
+public suspend fun P2pSession.sendFile(filePath: String, mimeType: String?): P2pFileTransfer {
     require(filePath.isNotBlank()) { "File path must not be blank" }
     require('\u0000' !in filePath) { "File path must not contain NUL bytes" }
     val fileName = filePath.substringAfterLast('/')
@@ -63,7 +79,7 @@ public suspend fun P2pSession.sendFile(filePath: String): P2pFileTransfer {
             size to PosixFdRawSource(fd)
         }
         return try {
-            sendFile(fileName, initialSize, null, source)
+            sendFile(fileName, initialSize, mimeType, source)
         } catch (e: Throwable) {
             runCatching { source.close() }
             throw e
@@ -73,7 +89,7 @@ public suspend fun P2pSession.sendFile(filePath: String): P2pFileTransfer {
         statRegularFileSize(filePath)
         prepareIosFileSource(filePath)
     }
-    return sendFile(name = fileName, mimeType = null, source = prepared)
+    return sendFile(name = fileName, mimeType = mimeType, source = prepared)
 }
 
 /** No descriptor is retained while an offer is pending; every open validates its own handle. */

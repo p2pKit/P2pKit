@@ -1,9 +1,14 @@
 package dev.p2pkit.transport.lan
 
-import dev.p2pkit.core.ConnectionState
+import dev.p2pkit.core.FeatureState
+import dev.p2pkit.core.NetworkPathStatus
 import dev.p2pkit.core.P2pKit
 import dev.p2pkit.core.P2pSession
+import dev.p2pkit.core.P2pState
 import dev.p2pkit.core.Peer
+import dev.p2pkit.core.transfer.P2pFileOffer
+import kotlin.experimental.ExperimentalObjCName
+import kotlin.native.ObjCName
 
 /**
  * Swift-friendly snapshot accessors for the kit's reactive state.
@@ -19,8 +24,8 @@ import dev.p2pkit.core.Peer
  * gymnastics. Use these from Swift for every poll/refresh:
  *
  * ```swift
- * let peers: [Peer] = kit.peersSnapshot() as? [Peer] ?? []
- * let sessions: [P2pSession] = kit.sessionsSnapshot() as? [P2pSession] ?? []
+ * let peers: [Peer] = IosSwiftHelpersKt.peersSnapshot(kit)
+ * let sessions: [P2pSession] = IosSwiftHelpersKt.sessionsSnapshot(kit)
  * ```
  *
  * The helpers are pure read operations — no caching, no side effects.
@@ -31,6 +36,16 @@ import dev.p2pkit.core.Peer
 public fun P2pKit.peersSnapshot(): List<Peer> = peers.value.toList()
 
 public fun P2pKit.sessionsSnapshot(): List<P2pSession> = sessions.value.toList()
+
+/**
+ * Swift-friendly snapshot of [P2pSession.pendingFileOffers].
+ *
+ * Same generic-erasure rationale as [peersSnapshot]: `session.pendingFileOffers`
+ * is `StateFlow<List<P2pFileOffer>>`, whose `.value` bridges to Swift as `Any?`.
+ * Returning a concrete `List<P2pFileOffer>` bridges directly to `[P2pFileOffer]`.
+ */
+public fun P2pSession.pendingFileOffersSnapshot(): List<P2pFileOffer> =
+    pendingFileOffers.value.toList()
 
 /**
  * Swift-friendly `ConnectionState.name`. Same generic-erasure trap as
@@ -46,3 +61,59 @@ public fun P2pKit.sessionsSnapshot(): List<P2pSession> = sessions.value.toList()
  * `String`, no Optional wrapper, no cast needed.
  */
 public fun P2pSession.stateName(): String = state.value.name
+
+/**
+ * Swift-friendly stable variant name for [P2pKit.state] ([P2pState]).
+ *
+ * Returns `"Idle"`, `"Starting"`, `"Running"`, `"Stopping"`, `"Stopped"`, or
+ * `"Failed"` (without embedding any error payload). Exported to ObjC/Swift as
+ * `kitStateName` so it does not collide with `P2pSession.stateName()` on the
+ * generated `IosSwiftHelpersKt` facade.
+ */
+@OptIn(ExperimentalObjCName::class)
+@ObjCName(name = "kitStateName", swiftName = "kitStateName")
+public fun P2pKit.stateName(): String = when (state.value) {
+    P2pState.Idle -> "Idle"
+    P2pState.Starting -> "Starting"
+    P2pState.Running -> "Running"
+    P2pState.Stopping -> "Stopping"
+    P2pState.Stopped -> "Stopped"
+    is P2pState.Failed -> "Failed"
+}
+
+/**
+ * Swift-friendly stable variant name for [P2pKit.advertisingState] ([FeatureState]).
+ *
+ * Returns `"Idle"`, `"Starting"`, `"Active"`, `"Stopping"`,
+ * `"PermissionRequired"`, `"Unsupported"`, or `"Failed"`.
+ */
+public fun P2pKit.advertisingStateName(): String = advertisingState.value.featureStateName()
+
+/**
+ * Swift-friendly stable variant name for [P2pKit.discoveryState] ([FeatureState]).
+ *
+ * Returns `"Idle"`, `"Starting"`, `"Active"`, `"Stopping"`,
+ * `"PermissionRequired"`, `"Unsupported"`, or `"Failed"`.
+ */
+public fun P2pKit.discoveryStateName(): String = discoveryState.value.featureStateName()
+
+/**
+ * Swift-friendly stable variant name for [P2pKit.networkPathStatus] ([NetworkPathStatus]).
+ *
+ * Returns `"Unknown"`, `"Satisfied"`, or `"Unsatisfied"`.
+ */
+public fun P2pKit.networkPathStatusName(): String = when (networkPathStatus.value) {
+    NetworkPathStatus.Unknown -> "Unknown"
+    NetworkPathStatus.Satisfied -> "Satisfied"
+    NetworkPathStatus.Unsatisfied -> "Unsatisfied"
+}
+
+private fun FeatureState.featureStateName(): String = when (this) {
+    FeatureState.Idle -> "Idle"
+    FeatureState.Starting -> "Starting"
+    FeatureState.Active -> "Active"
+    FeatureState.Stopping -> "Stopping"
+    is FeatureState.PermissionRequired -> "PermissionRequired"
+    is FeatureState.Unsupported -> "Unsupported"
+    is FeatureState.Failed -> "Failed"
+}

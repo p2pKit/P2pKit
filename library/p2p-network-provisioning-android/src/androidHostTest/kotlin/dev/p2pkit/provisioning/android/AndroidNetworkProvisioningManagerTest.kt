@@ -25,6 +25,7 @@ import dev.p2pkit.core.provisioning.ProvisioningContext
 import dev.p2pkit.core.provisioning.WifiCredentials
 import dev.p2pkit.core.provisioning.WifiPassword
 import dev.p2pkit.core.provisioning.WifiSecurityType
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -41,6 +42,7 @@ import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
@@ -1709,6 +1711,150 @@ class AndroidNetworkProvisioningManagerTest {
             dev.p2pkit.core.permission.P2pPermission.NearbyWifiDevices,
             requiredProvisioningRuntimePermission(deviceSdk = 33, targetSdk = 33)
         )
+    }
+
+    @Test
+    fun racingSystemStopDoesNotStealFailedStopLocalNetworkRetention() = runBlocking<Unit> {
+        val systemStopEntered = CompletableDeferred<Unit>()
+        val releaseSystemStop = CompletableDeferred<Unit>()
+        val systemStopFinished = CompletableDeferred<Unit>()
+        val wifi = FakeWifiManagerWrapper(
+            behavior = FakeWifiManagerWrapper.Behavior.Start(
+                credentials = testCreds,
+                apHosts = listOf("192.168.43.1"),
+                closeFailures = 1
+            )
+        )
+        val mgr = AndroidNetworkProvisioningManager(
+            ctx(),
+            wifi,
+            ProvisioningLifecycleHooks(
+                beforeHotspotSystemStopCleanup = {
+                    systemStopEntered.complete(Unit)
+                    releaseSystemStop.await()
+                },
+                afterHotspotSystemStopCleanup = {
+                    systemStopFinished.complete(Unit)
+                }
+            )
+        )
+        try {
+            assertIs<LocalNetworkResult.Started>(mgr.startLocalNetwork(LocalNetworkConfig()))
+            val handle = assertNotNull(wifi.lastHandle)
+
+            handle.simulateSystemStop("OS stopped hotspot")
+            withTimeout(2_000) { systemStopEntered.await() }
+
+            // Explicit stop consumes the system-stop retention, fails close(), and re-retains it.
+            assertFailsWith<NetworkProvisioningError.CleanupFailed> {
+                mgr.stopLocalNetwork()
+            }
+            assertEquals(1, handle.closeAttempts)
+            assertFalse(handle.isClosed)
+            val failedState = assertIs<NetworkProvisioningState.Failed>(mgr.state.value)
+            assertIs<NetworkProvisioningError.CleanupFailed>(failedState.error)
+
+            // Releasing the racing handleSystemStop must NOT steal or double-retry the re-retained handle.
+            releaseSystemStop.complete(Unit)
+            withTimeout(2_000) { systemStopFinished.await() }
+            assertEquals(1, handle.closeAttempts)
+            assertFalse(handle.isClosed)
+            assertIs<NetworkProvisioningError.CleanupFailed>(
+                assertIs<NetworkProvisioningState.Failed>(mgr.state.value).error
+            )
+
+            // Retained cleanup still blocks new hotspot starts until explicit stop succeeds.
+            val blockedStart = assertIs<LocalNetworkResult.Failed>(
+                mgr.startLocalNetwork(LocalNetworkConfig())
+            )
+            assertIs<NetworkProvisioningError.CleanupFailed>(blockedStart.error)
+
+            mgr.stopLocalNetwork()
+            assertEquals(2, handle.closeAttempts)
+            assertTrue(handle.isClosed)
+            assertEquals(NetworkProvisioningState.Idle, mgr.state.value)
+        } finally {
+            releaseSystemStop.complete(Unit)
+            mgr.close()
+        }
+    }
+
+    @Test
+    fun racingSystemStopDoesNotEmitDuplicateCleanupFailedAfterExplicitStopFailure() = runBlocking<Unit> {
+        val systemStopEntered = CompletableDeferred<Unit>()
+        val releaseSystemStop = CompletableDeferred<Unit>()
+        val systemStopFinished = CompletableDeferred<Unit>()
+        val wifi = FakeWifiManagerWrapper(
+            behavior = FakeWifiManagerWrapper.Behavior.Start(
+                credentials = testCreds,
+                apHosts = listOf("192.168.43.1"),
+                closeFailures = 2
+            )
+        )
+        val mgr = AndroidNetworkProvisioningManager(
+            ctx(),
+            wifi,
+            ProvisioningLifecycleHooks(
+                beforeHotspotSystemStopCleanup = {
+                    systemStopEntered.complete(Unit)
+                    releaseSystemStop.await()
+                },
+                afterHotspotSystemStopCleanup = {
+                    systemStopFinished.complete(Unit)
+                }
+            )
+        )
+        val firstCleanupFailedObserved = CompletableDeferred<Unit>()
+        val observedEvents = CopyOnWriteArrayList<NetworkProvisioningEvent>()
+        val collector = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            mgr.events.collect { event ->
+                observedEvents += event
+                if (event is NetworkProvisioningEvent.Failed &&
+                    event.error is NetworkProvisioningError.CleanupFailed
+                ) {
+                    firstCleanupFailedObserved.complete(Unit)
+                }
+            }
+        }
+        try {
+            assertIs<LocalNetworkResult.Started>(mgr.startLocalNetwork(LocalNetworkConfig()))
+            val handle = assertNotNull(wifi.lastHandle)
+
+            handle.simulateSystemStop("OS stopped hotspot")
+            withTimeout(2_000) { systemStopEntered.await() }
+
+            assertFailsWith<NetworkProvisioningError.CleanupFailed> {
+                mgr.stopLocalNetwork()
+            }
+            assertEquals(1, handle.closeAttempts)
+            withTimeout(2_000) { firstCleanupFailedObserved.await() }
+
+            releaseSystemStop.complete(Unit)
+            withTimeout(2_000) { systemStopFinished.await() }
+
+            assertEquals(1, handle.closeAttempts)
+            val cleanupFailedEvents = observedEvents.filterIsInstance<NetworkProvisioningEvent.Failed>()
+                .filter { it.error is NetworkProvisioningError.CleanupFailed }
+            assertEquals(
+                1,
+                cleanupFailedEvents.size,
+                "racing handleSystemStop must not retry cleanup or emit a duplicate CleanupFailed event"
+            )
+
+            assertFailsWith<NetworkProvisioningError.CleanupFailed> {
+                mgr.stopLocalNetwork()
+            }
+            assertEquals(2, handle.closeAttempts)
+
+            mgr.stopLocalNetwork()
+            assertEquals(3, handle.closeAttempts)
+            assertTrue(handle.isClosed)
+            assertEquals(NetworkProvisioningState.Idle, mgr.state.value)
+        } finally {
+            releaseSystemStop.complete(Unit)
+            collector.cancelAndJoin()
+            mgr.close()
+        }
     }
 }
 

@@ -2,16 +2,23 @@ package dev.p2pkit.core.transfer
 
 import dev.p2pkit.core.AppId
 import dev.p2pkit.core.ExplicitSecurityRisk
+import dev.p2pkit.core.FileTransferFailureKind
+import dev.p2pkit.core.P2pError
 import dev.p2pkit.core.P2pKit
 import dev.p2pkit.core.P2pLogger
 import dev.p2pkit.core.Peer
+import dev.p2pkit.core.PeerAuthorizationPolicy
 import dev.p2pkit.core.PeerId
 import dev.p2pkit.core.Platform
 import dev.p2pkit.core.SecurityMode
 import dev.p2pkit.core.TransportKind
 import dev.p2pkit.core.internal.InMemoryPeerIdStorage
+import dev.p2pkit.core.testfixtures.CopyingRawConnection
 import dev.p2pkit.core.testfixtures.FakeConnectionPair
 import dev.p2pkit.core.testfixtures.FakeDataTransport
+import dev.p2pkit.core.testfixtures.MemorySecureIdentityStorage
+import dev.p2pkit.core.testfixtures.createSecureTestKit
+import dev.p2pkit.core.testfixtures.peerForSecureKit
 import dev.p2pkit.core.testfixtures.withTestKit
 import dev.p2pkit.core.transport.RawConnection
 import dev.p2pkit.core.transport.TransportContext
@@ -35,6 +42,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -139,6 +147,112 @@ class FileTransferJvmTest {
                 }
                 assertIs<FileTransferState.Completed>(transfer.state.value)
                 assertContentEquals(payload, sink.readByteArray())
+            }
+        }
+    }
+
+    @Test
+    fun sendFileWithMimeTypeForwardsMetadataOnLegacyAndSecureSessions() = runBlocking {
+        // Legacy session path: explicit mimeType and explicit null both forward accurately.
+        val legacyPair = FakeConnectionPair()
+        withTestKit(create = { recorder -> outgoingKit("Alice", legacyPair.a, recording = recorder) }) { alice ->
+            withTestKit(create = { recorder -> incomingKit("Bob", legacyPair.b, recording = recorder) }) { bob ->
+                val outgoingDeferred = async { alice.connect(syntheticPeer("bob-id", "Bob")) }
+                val incomingSession = withTimeout(5_000) { bob.incomingSessions.first() }
+                val outgoing = withTimeout(5_000) { outgoingDeferred.await() }
+
+                val payload = ByteArray(1024) { ((it * 7 + 3) and 0xFF).toByte() }
+                val pdfFile = tempFile(payload, "report.pdf")
+                val typedTransfer = outgoing.sendFile(pdfFile, "application/pdf")
+                val typedOffer = withTimeout(5_000) {
+                    incomingSession.pendingFileOffers.first { offers ->
+                        offers.any { it.id == typedTransfer.id }
+                    }.single { it.id == typedTransfer.id }
+                }
+                assertEquals("application/pdf", typedOffer.mimeType)
+                assertEquals("application/pdf", typedTransfer.mimeType)
+
+                val sink = Buffer()
+                val typedIncoming = typedOffer.accept(sink)
+                withTimeout(5_000) { typedTransfer.state.first { it.isTerminal() } }
+                withTimeout(5_000) { typedIncoming.state.first { it.isTerminal() } }
+                assertIs<FileTransferState.Completed>(typedTransfer.state.value)
+                assertContentEquals(payload, sink.readByteArray())
+
+                val nullMimeTransfer = outgoing.sendFile(pdfFile, null)
+                val nullMimeOffer = withTimeout(5_000) {
+                    incomingSession.pendingFileOffers.first { offers ->
+                        offers.any { it.id == nullMimeTransfer.id }
+                    }.single { it.id == nullMimeTransfer.id }
+                }
+                assertNull(nullMimeOffer.mimeType)
+                assertNull(nullMimeTransfer.mimeType)
+                nullMimeOffer.reject("done")
+                withTimeout(5_000) { nullMimeTransfer.state.first { it.isTerminal() } }
+            }
+        }
+
+        // Secure authenticated v2 session path: mimeType, 1-arg null default, and invalid MIME rejection.
+        val securePair = FakeConnectionPair()
+        val appId = AppId("com.example.jvm-ft-mime-secure")
+        val targetDir = Files.createTempDirectory("p2pkit-jvmft-mime-dst-").toFile()
+        tempFiles.add(targetDir)
+        withTestKit(create = { recorder ->
+            createSecureTestKit(
+                appId = appId,
+                name = "Alice",
+                store = MemorySecureIdentityStorage(),
+                transport = FakeDataTransport(outgoingConnection = { CopyingRawConnection(securePair.a) }),
+                authorization = PeerAuthorizationPolicy.AcceptAnyAuthenticatedSameApp
+            ) { logger = recorder }
+        }) { alice ->
+            withTestKit(create = { recorder ->
+                createSecureTestKit(
+                    appId = appId,
+                    name = "Bob",
+                    store = MemorySecureIdentityStorage(),
+                    transport = FakeDataTransport(preStagedIncoming = listOf(CopyingRawConnection(securePair.b))),
+                    authorization = PeerAuthorizationPolicy.AcceptAnyAuthenticatedSameApp
+                ) { logger = recorder }
+            }) { bob ->
+                val outgoingDeferred = async { alice.connect(peerForSecureKit(bob)) }
+                val incomingSession = withTimeout(5_000) { bob.incomingSessions.first() }
+                val outgoing = withTimeout(5_000) { outgoingDeferred.await() }
+
+                val payload = ByteArray(2048) { ((it * 13 + 1) and 0xFF).toByte() }
+                val pdfFile = tempFile(payload, "invoice.pdf")
+                val transfer = outgoing.sendFile(pdfFile, "application/pdf")
+                val offer = withTimeout(5_000) {
+                    incomingSession.pendingFileOffers.first { offers ->
+                        offers.any { it.id == transfer.id }
+                    }.single { it.id == transfer.id }
+                }
+                assertEquals("application/pdf", offer.mimeType)
+                assertEquals("application/pdf", transfer.mimeType)
+
+                val receivedFile = File(targetDir, "invoice.pdf")
+                val incoming = offer.accept(durableFileDestination(receivedFile, minimumFreeSpaceBytes = 0L))
+                withTimeout(5_000) { transfer.state.first { it.isTerminal() } }
+                withTimeout(5_000) { incoming.state.first { it.isTerminal() } }
+                assertIs<FileTransferState.Completed>(transfer.state.value)
+                assertIs<FileTransferState.Completed>(incoming.state.value)
+                assertContentEquals(payload, receivedFile.readBytes())
+
+                val defaultTransfer = outgoing.sendFile(pdfFile)
+                val defaultOffer = withTimeout(5_000) {
+                    incomingSession.pendingFileOffers.first { offers ->
+                        offers.any { it.id == defaultTransfer.id }
+                    }.single { it.id == defaultTransfer.id }
+                }
+                assertNull(defaultOffer.mimeType)
+                assertNull(defaultTransfer.mimeType)
+                defaultOffer.reject("done")
+                withTimeout(5_000) { defaultTransfer.state.first { it.isTerminal() } }
+
+                val invalidError = assertFailsWith<P2pError.FileTransferFailed> {
+                    outgoing.sendFile(pdfFile, "application/pdf\ninvalid")
+                }
+                assertEquals(FileTransferFailureKind.INVALID_METADATA, invalidError.kind)
             }
         }
     }

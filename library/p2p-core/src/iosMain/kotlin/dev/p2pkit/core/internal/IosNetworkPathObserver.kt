@@ -29,6 +29,63 @@ import platform.Network.nw_path_status_satisfied
 import platform.Network.nw_path_status_unsatisfied
 import platform.Network.nw_path_uses_interface_type
 import platform.darwin.dispatch_queue_create
+import platform.darwin.dispatch_queue_t
+
+/** Decoded Apple `nw_path_t` facts passed from [IosNetworkPathMonitor] into the observer. */
+internal data class IosNetworkPathSnapshot(
+    val isSatisfied: Boolean,
+    val isUnsatisfied: Boolean,
+    val usesCellular: Boolean,
+    val usesWifi: Boolean,
+    val usesWired: Boolean,
+    val usesOther: Boolean,
+)
+
+/** Internal seam over Apple `nw_path_monitor_t` for deterministic unit tests. */
+internal interface IosNetworkPathMonitor {
+    fun prohibitCellular()
+    fun start(onUpdate: (IosNetworkPathSnapshot) -> Unit)
+    fun cancel()
+}
+
+private class DarwinNetworkPathMonitor(
+    private val monitor: nw_path_monitor_t,
+    private val queue: dispatch_queue_t,
+) : IosNetworkPathMonitor {
+    override fun prohibitCellular() {
+        nw_path_monitor_prohibit_interface_type(monitor, nw_interface_type_cellular)
+    }
+
+    override fun start(onUpdate: (IosNetworkPathSnapshot) -> Unit) {
+        nw_path_monitor_set_queue(monitor, queue)
+        nw_path_monitor_set_update_handler(monitor) { path ->
+            val s = nw_path_get_status(path)
+            onUpdate(
+                IosNetworkPathSnapshot(
+                    isSatisfied = s == nw_path_status_satisfied,
+                    isUnsatisfied = s == nw_path_status_unsatisfied,
+                    usesCellular = nw_path_uses_interface_type(path, nw_interface_type_cellular),
+                    usesWifi = nw_path_uses_interface_type(path, nw_interface_type_wifi),
+                    usesWired = nw_path_uses_interface_type(path, nw_interface_type_wired),
+                    usesOther = nw_path_uses_interface_type(path, nw_interface_type_other),
+                )
+            )
+            return@nw_path_monitor_set_update_handler
+        }
+        nw_path_monitor_start(monitor)
+    }
+
+    override fun cancel() {
+        nw_path_monitor_cancel(monitor)
+    }
+}
+
+private fun defaultIosNetworkPathMonitorFactory(): () -> IosNetworkPathMonitor? {
+    val queue: dispatch_queue_t = dispatch_queue_create("dev.p2pkit.nwpath", null)
+    return {
+        nw_path_monitor_create()?.let { DarwinNetworkPathMonitor(it, queue) }
+    }
+}
 
 /**
  * iOS / macOS network-path observer backed by Apple's `nw_path_monitor_t`.
@@ -50,8 +107,9 @@ import platform.darwin.dispatch_queue_create
  * it would wake reconnect to re-dial peers unreachable over cellular. A path
  * carrying Wi-Fi or wired (even alongside cellular) stays `Satisfied`.
  *
- * Closing a monitor clears retained status to `Unknown`; a generation token
- * prevents late callbacks from that cancelled monitor from changing state
+ * Closing a monitor detaches its generation and clears retained status to
+ * `Unknown` before cancelling the native monitor, preventing concurrent or
+ * late callbacks from that cancelled monitor from changing state during or
  * after close or after a subsequent restart.
  *
  * **Lambda return-type hazard:** the update handler block must return
@@ -64,64 +122,70 @@ import platform.darwin.dispatch_queue_create
  * `Unit` expression as unused under `-Werror`, while the labeled return keeps
  * the required void control flow explicit.
  */
-internal class IosNetworkPathObserver(
-    private val logger: P2pLogger
+internal class IosNetworkPathObserver internal constructor(
+    private val logger: P2pLogger,
+    private val monitorFactory: () -> IosNetworkPathMonitor?,
 ) : NetworkPathObserver {
+
+    constructor(logger: P2pLogger) : this(
+        logger = logger,
+        monitorFactory = defaultIosNetworkPathMonitorFactory(),
+    )
 
     private val _status = MutableStateFlow<NetworkPathStatus>(NetworkPathStatus.Unknown)
     override val status: StateFlow<NetworkPathStatus> = _status.asStateFlow()
 
-    private val queue = dispatch_queue_create("dev.p2pkit.nwpath", null)
     private val startMutex = Mutex()
     private val callbackStateLock = NSLock()
     private val callbackState = NetworkPathCallbackState<Unit>()
 
     @Volatile
-    private var monitor: nw_path_monitor_t = null
+    private var monitor: IosNetworkPathMonitor? = null
 
     override suspend fun start() = startMutex.withLock {
         if (monitor != null) return@withLock
-        val m = nw_path_monitor_create() ?: run {
+        val m = monitorFactory() ?: run {
             logger.warn("nw_path_monitor_create returned null; path observer will report Unknown")
             return@withLock
         }
-        // Mirror the LAN transport's cellular prohibition so offline Wi-Fi, Personal Hotspot,
-        // and AWDL paths are evaluated independently of the internet cellular default route.
-        nw_path_monitor_prohibit_interface_type(m, nw_interface_type_cellular)
-        nw_path_monitor_set_queue(m, queue)
         val generation = checkNotNull(withCallbackStateLock { callbackState.begin() })
-        nw_path_monitor_set_update_handler(m) { path ->
-            val s = nw_path_get_status(path)
-            val usesCellular = nw_path_uses_interface_type(path, nw_interface_type_cellular)
-            val usesWifi = nw_path_uses_interface_type(path, nw_interface_type_wifi)
-            val usesWired = nw_path_uses_interface_type(path, nw_interface_type_wired)
-            val usesOther = nw_path_uses_interface_type(path, nw_interface_type_other)
-            val mapped = mapIosNetworkPathStatus(
-                isSatisfied = s == nw_path_status_satisfied,
-                isUnsatisfied = s == nw_path_status_unsatisfied,
-                usesCellular = usesCellular,
-                usesWifi = usesWifi,
-                usesWired = usesWired,
-                usesOther = usesOther,
-            )
-            withCallbackStateLock {
-                callbackState.publish(generation, mapped)?.let { _status.value = it }
+        try {
+            // Mirror the LAN transport's cellular prohibition so offline Wi-Fi, Personal Hotspot,
+            // and AWDL paths are evaluated independently of the internet cellular default route.
+            m.prohibitCellular()
+            m.start { snapshot ->
+                val mapped = mapIosNetworkPathStatus(
+                    isSatisfied = snapshot.isSatisfied,
+                    isUnsatisfied = snapshot.isUnsatisfied,
+                    usesCellular = snapshot.usesCellular,
+                    usesWifi = snapshot.usesWifi,
+                    usesWired = snapshot.usesWired,
+                    usesOther = snapshot.usesOther,
+                )
+                withCallbackStateLock {
+                    callbackState.publish(generation, mapped)?.let { _status.value = it }
+                }
             }
-            return@nw_path_monitor_set_update_handler
+            monitor = m
+        } catch (failure: Throwable) {
+            withCallbackStateLock {
+                callbackState.detach(generation)?.let { _status.value = it }
+            }
+            runCatching { m.cancel() }
+            throw failure
         }
-        nw_path_monitor_start(m)
-        monitor = m
     }
 
     override suspend fun close() = startMutex.withLock {
         val m = monitor ?: return@withLock
         val generation = checkNotNull(withCallbackStateLock { callbackState.currentGeneration() })
-        nw_path_monitor_cancel(m)
         monitor = null
+        // Detach before cancelling so a callback firing concurrently with or synchronously
+        // during cancel() cannot observe the old generation or overwrite Unknown.
         withCallbackStateLock {
             callbackState.detach(generation)?.let { _status.value = it }
         }
-        Unit
+        m.cancel()
     }
 
     private inline fun <T> withCallbackStateLock(block: () -> T): T {

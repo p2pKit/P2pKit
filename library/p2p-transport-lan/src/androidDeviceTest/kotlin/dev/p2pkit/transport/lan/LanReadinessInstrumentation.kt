@@ -35,14 +35,20 @@ import org.json.JSONObject
  */
 class LanReadinessInstrumentation : Instrumentation() {
     private var phase = "start"
+    private var launchArguments: Bundle? = null
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        launchArguments = arguments
         start()
     }
 
     override fun onStart() {
         super.onStart()
+        if (launchArguments?.getString("mode") == "secure-v2-interop") {
+            runAndroidIndependentSecureV2Interop(this, launchArguments)
+            return
+        }
         val results = JSONArray()
         var failure: Throwable? = null
         try {

@@ -77,10 +77,13 @@ internal class AndroidProvisioningStateStore(
     private var handle: HotspotHandle? = null
     private var stopWatch: Job? = null
 
+    private data class RetainedHotspotCleanup(val resource: HotspotHandle, val token: Long)
+
     @kotlin.concurrent.Volatile
     private var joinHandle: JoinHandle? = null
     private var joinReleaseWatch: Job? = null
-    private val retainedHotspotCleanup = mutableListOf<HotspotHandle>()
+    private var nextHotspotCleanupToken: Long = 0L
+    private val retainedHotspotCleanup = mutableListOf<RetainedHotspotCleanup>()
     private val retainedJoinCleanup = mutableListOf<JoinHandle>()
     private var explicitCloseInProgress: Boolean = false
     private var closeAttempt: CompletableDeferred<Throwable?>? = null
@@ -193,7 +196,7 @@ internal class AndroidProvisioningStateStore(
         val resources = identityDistinct(
             buildList<HotspotHandle> {
                 handle?.let { add(it) }
-                addAll(retainedHotspotCleanup)
+                retainedHotspotCleanup.forEach { add(it.resource) }
             }
         )
         if (resources.isEmpty()) return null
@@ -241,19 +244,20 @@ internal class AndroidProvisioningStateStore(
         return error
     }
 
-    internal fun beginHotspotSystemStop(firing: HotspotHandle, reason: HotspotStopReason): Boolean =
+    internal fun beginHotspotSystemStop(firing: HotspotHandle, reason: HotspotStopReason): Long? =
         synchronized(handleLock) {
-            if (handle !== firing) return false
+            if (handle !== firing) return null
             handle = null
             stopWatch = null
-            retainedHotspotCleanup += firing
+            val cleanupToken = retainHotspotLocked(firing)
             publishResourceFailure(firing, NetworkProvisioningError.HotspotStopped(reason.source))
-            true
+            cleanupToken
         }
 
-    internal fun claimRetainedHotspot(firing: HotspotHandle): Boolean = synchronized(handleLock) {
-        retainedHotspotCleanup.removeAll { it === firing }
-    }
+    internal fun claimRetainedHotspot(firing: HotspotHandle, expectedToken: Long): Boolean =
+        synchronized(handleLock) {
+            retainedHotspotCleanup.removeAll { it.resource === firing && it.token == expectedToken }
+        }
 
     internal fun beginJoinSystemRelease(firing: JoinHandle, reason: String): Boolean =
         synchronized(handleLock) {
@@ -378,8 +382,8 @@ internal class AndroidProvisioningStateStore(
     internal fun closeHotspotOrRetain(resource: HotspotHandle, context: String): Throwable? {
         val failure = runCatching(resource::close).exceptionOrNull()
         synchronized(handleLock) {
-            retainedHotspotCleanup.removeAll { it === resource }
-            if (failure != null) retainedHotspotCleanup += resource
+            retainedHotspotCleanup.removeAll { it.resource === resource }
+            if (failure != null) retainHotspotLocked(resource)
         }
         if (failure != null) {
             ctx.logger.warn("provisioning: hotspot cleanup failed during $context; retained for retry", failure)
@@ -525,12 +529,20 @@ internal class AndroidProvisioningStateStore(
         block()
     }
 
+    /** Called only while handleLock is held. */
+    private fun retainHotspotLocked(resource: HotspotHandle): Long {
+        retainedHotspotCleanup.removeAll { it.resource === resource }
+        val token = ++nextHotspotCleanupToken
+        retainedHotspotCleanup += RetainedHotspotCleanup(resource, token)
+        return token
+    }
+
     private fun closeOwnedHandles(): List<Throwable> {
         val owned = synchronized(handleLock) {
             val hotspots = identityDistinct(
                 buildList<HotspotHandle> {
                     handle?.let { add(it) }
-                    addAll(retainedHotspotCleanup)
+                    retainedHotspotCleanup.forEach { add(it.resource) }
                 }
             )
             val joins = identityDistinct(

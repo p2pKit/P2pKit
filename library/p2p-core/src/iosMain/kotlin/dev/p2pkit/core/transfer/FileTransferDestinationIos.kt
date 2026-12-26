@@ -12,6 +12,7 @@ import kotlinx.cinterop.alloc
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
+import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.io.Buffer
@@ -33,15 +34,22 @@ import platform.posix.O_EXCL
 import platform.posix.O_NOFOLLOW
 import platform.posix.O_RDONLY
 import platform.posix.O_WRONLY
+import platform.posix.PATH_MAX
 import platform.posix.S_IFDIR
+import platform.posix.S_IFLNK
 import platform.posix.S_IFMT
+import platform.posix.S_IFREG
 import platform.posix.S_IRUSR
 import platform.posix.S_IWUSR
 import platform.posix.close
 import platform.posix.errno
 import platform.posix.fcntl
+import platform.posix.free
 import platform.posix.fsync
+import platform.posix.lstat
 import platform.posix.open
+import platform.posix.readlink
+import platform.posix.realpath
 import platform.posix.rename
 import platform.posix.stat
 import platform.posix.unlink
@@ -81,14 +89,60 @@ public fun durableFileDestination(
     minimumFreeSpaceBytes = minimumFreeSpaceBytes
 )
 
+/**
+ * Stage in an exclusively application-owned, existing non-symlink directory at
+ * [stagingDirectoryPath] on the target's filesystem.
+ *
+ * The directory must already exist and reside on the same filesystem device as
+ * [targetPath]; atomic rename has no copy fallback. Darwin's root-owned system
+ * prefix aliases (`/var` -> `/private/var`, `/tmp` -> `/private/tmp`, and
+ * `/etc` -> `/private/etc`) are verified via `lstat`/`readlink` before
+ * rewriting only that leading prefix; any other symbolic link or `.`/`..`
+ * segment in [stagingDirectoryPath] is rejected. Commit fsyncs both the target
+ * parent directory and the distinct staging directory before returning.
+ */
+public fun durableFileDestination(
+    targetPath: String,
+    stagingDirectoryPath: String,
+    minimumFreeSpaceBytes: Long
+): FileTransferDestination = IosDurableFileDestination(
+    targetPath = targetPath,
+    minimumFreeSpaceBytes = minimumFreeSpaceBytes,
+    stagingDirectoryPath = stagingDirectoryPath
+)
+
+internal data class IosLstatInfo(
+    val modeType: Int,
+    val uid: UInt,
+    val dev: Int,
+    val ino: ULong
+) {
+    val isDirectory: Boolean get() = modeType == S_IFDIR
+    val isSymlink: Boolean get() = modeType == S_IFLNK
+    val isRegularFile: Boolean get() = modeType == S_IFREG
+}
+
+internal sealed class IosLstatResult {
+    data class Found(val info: IosLstatInfo) : IosLstatResult()
+    data object NotFound : IosLstatResult()
+    data class Error(val errorCode: Int) : IosLstatResult()
+}
+
 internal class IosDurableFileDestination(
     targetPath: String,
     private val minimumFreeSpaceBytes: Long = DEFAULT_DURABLE_DESTINATION_MINIMUM_FREE_SPACE_BYTES,
     private val usableSpaceProvider: (String) -> Long = ::iosUsableSpaceBytes,
-    private val syncDirectoryFn: (String) -> Unit = ::syncDirectory
+    private val syncDirectoryFn: (String) -> Unit = ::syncDirectory,
+    stagingDirectoryPath: String? = null,
+    private val sameFileSystem: (String, String) -> Boolean = ::iosSameFileSystem,
+    private val sameDirectoryIdentity: (String, String) -> Boolean = ::iosSameDirectoryIdentity,
+    private val lstatProbe: (String) -> IosLstatResult = ::iosLstat,
+    private val readlinkProbe: (String) -> String? = ::iosReadlink,
+    private val realpathProbe: (String) -> String? = ::iosRealpath
 ) : FileTransferDestination, StorageCapacityCheckingFileTransferDestination {
     private val normalizedTarget: String
     private val parentDir: String
+    private val stagingDir: String
     private val targetFileName: String
     private val lock = NSLock()
     private var stagingPath: String? = null
@@ -98,6 +152,7 @@ internal class IosDurableFileDestination(
     init {
         require(targetPath.isNotBlank()) { "Target path must not be blank" }
         require('\u0000' !in targetPath) { "Target path must not contain NUL bytes" }
+        require(!targetPath.endsWith('/')) { "Target path must name a file: $targetPath" }
         require(minimumFreeSpaceBytes >= 0) { "minimumFreeSpaceBytes must be non-negative" }
         val trimmed = targetPath.trimEnd('/')
         val slash = trimmed.lastIndexOf('/')
@@ -111,6 +166,21 @@ internal class IosDurableFileDestination(
         }
         requireDirectoryExists(parentDir)
         normalizedTarget = trimmed
+        requireTargetNotSymlinkOrDirectory(normalizedTarget, lstatProbe)
+        stagingDir = if (stagingDirectoryPath != null) {
+            val validated = validateIosStagingDirectoryPath(
+                stagingDirectoryPath = stagingDirectoryPath,
+                lstatProbe = lstatProbe,
+                readlinkProbe = readlinkProbe,
+                realpathProbe = realpathProbe
+            )
+            require(sameFileSystem(parentDir, validated)) {
+                "Staging and target must use the same filesystem"
+            }
+            validated
+        } else {
+            parentDir
+        }
     }
 
     override fun requireAvailableStorage(expectedSizeBytes: Long) = withLock {
@@ -131,7 +201,7 @@ internal class IosDurableFileDestination(
     override fun openSink(): RawSink = withLock {
         check(state == IosDestinationState.NEW) { "Destination cannot open sink in state $state" }
         try {
-            val (path, fd) = createPrivateStagingFile(parentDir, targetFileName)
+            val (path, fd) = createPrivateStagingFile(stagingDir, targetFileName)
             val createdSink = PosixFdRawSink(fd)
             stagingPath = path
             sink = createdSink
@@ -153,7 +223,7 @@ internal class IosDurableFileDestination(
                 IosDestinationState.NEW ->
                     throw IllegalStateException("Cannot commit destination before openSink()")
                 IosDestinationState.PUBLISHED -> {
-                    syncDirectoryFn(parentDir)
+                    syncAffectedDirectories()
                     state = IosDestinationState.COMMITTED
                     return@withLock
                 }
@@ -171,8 +241,15 @@ internal class IosDurableFileDestination(
             }
             stagingPath = null
             state = IosDestinationState.PUBLISHED
-            syncDirectoryFn(parentDir)
+            syncAffectedDirectories()
             state = IosDestinationState.COMMITTED
+        }
+    }
+
+    private fun syncAffectedDirectories() {
+        syncDirectoryFn(parentDir)
+        if (!sameDirectoryIdentity(parentDir, stagingDir)) {
+            syncDirectoryFn(stagingDir)
         }
     }
 
@@ -271,11 +348,152 @@ internal fun darwinFullSync(fd: Int): Int {
     }
 }
 
+private val DARWIN_SYSTEM_SYMLINK_PREFIXES: Set<String> = setOf("var", "tmp", "etc")
+
 private fun requireDirectoryExists(path: String) = memScoped {
     val info = alloc<stat>()
     if (stat(path, info.ptr) != 0 || (info.st_mode.toInt() and S_IFMT) != S_IFDIR) {
         throw IllegalArgumentException("Target parent is not a directory: $path")
     }
+}
+
+private fun requireTargetNotSymlinkOrDirectory(
+    targetPath: String,
+    lstatProbe: (String) -> IosLstatResult
+) {
+    when (val entry = lstatProbe(targetPath)) {
+        IosLstatResult.NotFound -> Unit
+        is IosLstatResult.Found -> {
+            require(entry.info.isRegularFile) {
+                "Target path must not be a symbolic link, directory, or special file: $targetPath"
+            }
+        }
+        is IosLstatResult.Error -> {
+            throw IllegalArgumentException(
+                "Cannot inspect target path $targetPath (errno=${entry.errorCode})"
+            )
+        }
+    }
+}
+
+internal fun validateIosStagingDirectoryPath(
+    stagingDirectoryPath: String,
+    lstatProbe: (String) -> IosLstatResult = ::iosLstat,
+    readlinkProbe: (String) -> String? = ::iosReadlink,
+    realpathProbe: (String) -> String? = ::iosRealpath
+): String {
+    require(stagingDirectoryPath.isNotBlank()) { "Staging directory path must not be blank" }
+    require('\u0000' !in stagingDirectoryPath) { "Staging directory path must not contain NUL bytes" }
+    require(stagingDirectoryPath.startsWith('/')) {
+        "Staging directory path must be absolute: $stagingDirectoryPath"
+    }
+    val rawComponents = stagingDirectoryPath.split('/').filter { it.isNotEmpty() }
+    val effectiveComponents = rewriteDarwinSystemPrefix(rawComponents, lstatProbe, readlinkProbe)
+    requireUnlinkedDirectoryComponents(effectiveComponents, lstatProbe)
+    val effectivePath = if (effectiveComponents.isEmpty()) {
+        "/"
+    } else {
+        "/" + effectiveComponents.joinToString("/")
+    }
+    val canonical = realpathProbe(effectivePath)
+    require(canonical == effectivePath) { "Staging must be a non-symlink directory" }
+    return effectivePath
+}
+
+private fun rewriteDarwinSystemPrefix(
+    rawComponents: List<String>,
+    lstatProbe: (String) -> IosLstatResult,
+    readlinkProbe: (String) -> String?
+): List<String> {
+    if (rawComponents.isEmpty()) return rawComponents
+    val first = rawComponents[0]
+    if (first !in DARWIN_SYSTEM_SYMLINK_PREFIXES) return rawComponents
+    if (rawComponents.size >= 2 && rawComponents[1] == "..") return rawComponents
+
+    val aliasInfo = (lstatProbe("/$first") as? IosLstatResult.Found)?.info ?: return rawComponents
+    if (!aliasInfo.isSymlink || aliasInfo.uid != 0u) return rawComponents
+    val linkTarget = readlinkProbe("/$first")
+    if (linkTarget != "private/$first" && linkTarget != "/private/$first") return rawComponents
+
+    val privateInfo = (lstatProbe("/private") as? IosLstatResult.Found)?.info ?: return rawComponents
+    if (!privateInfo.isDirectory || privateInfo.uid != 0u) return rawComponents
+    val targetDirInfo = (lstatProbe("/private/$first") as? IosLstatResult.Found)?.info ?: return rawComponents
+    if (!targetDirInfo.isDirectory || targetDirInfo.uid != 0u) return rawComponents
+
+    return listOf("private", first) + rawComponents.drop(1)
+}
+
+private fun requireUnlinkedDirectoryComponents(
+    components: List<String>,
+    lstatProbe: (String) -> IosLstatResult
+) {
+    val rootEntry = lstatProbe("/")
+    require(rootEntry is IosLstatResult.Found && rootEntry.info.isDirectory) {
+        "Staging must be a non-symlink directory"
+    }
+    val prefix = StringBuilder()
+    for (component in components) {
+        require(component != "." && component != "..") {
+            "Staging directory path must not contain '.' or '..' segments"
+        }
+        prefix.append('/').append(component)
+        val entry = lstatProbe(prefix.toString())
+        require(entry is IosLstatResult.Found && entry.info.isDirectory) {
+            "Staging must be a non-symlink directory"
+        }
+    }
+}
+
+private fun iosLstat(path: String): IosLstatResult = memScoped {
+    val info = alloc<stat>()
+    if (lstat(path, info.ptr) != 0) {
+        val code = errno
+        return if (code == ENOENT) IosLstatResult.NotFound else IosLstatResult.Error(code)
+    }
+    IosLstatResult.Found(
+        IosLstatInfo(
+            modeType = info.st_mode.toInt() and S_IFMT,
+            uid = info.st_uid,
+            dev = info.st_dev,
+            ino = info.st_ino
+        )
+    )
+}
+
+private fun iosReadlink(path: String): String? {
+    val buffer = ByteArray(maxOf(PATH_MAX, 1024))
+    val length = buffer.usePinned { pinned ->
+        readlink(path, pinned.addressOf(0), buffer.size.toULong())
+    }
+    if (length <= 0L || length >= buffer.size.toLong()) return null
+    return buffer.decodeToString(0, length.toInt())
+}
+
+private fun iosRealpath(path: String): String? {
+    val resolved = realpath(path, null) ?: return null
+    return try {
+        resolved.toKString()
+    } finally {
+        free(resolved)
+    }
+}
+
+private fun iosSameFileSystem(firstPath: String, secondPath: String): Boolean = memScoped {
+    val first = alloc<stat>()
+    val second = alloc<stat>()
+    if (stat(firstPath, first.ptr) != 0 || stat(secondPath, second.ptr) != 0) {
+        return false
+    }
+    first.st_dev == second.st_dev
+}
+
+private fun iosSameDirectoryIdentity(firstPath: String, secondPath: String): Boolean = memScoped {
+    val first = alloc<stat>()
+    val second = alloc<stat>()
+    if (stat(firstPath, first.ptr) != 0 || stat(secondPath, second.ptr) != 0) {
+        return firstPath == secondPath
+    }
+    first.st_dev == second.st_dev && first.st_ino == second.st_ino
 }
 
 private fun iosUsableSpaceBytes(path: String): Long = memScoped {
@@ -330,7 +548,8 @@ private fun createPrivateStagingFile(parentDir: String, targetName: String): Pai
             hex[i * 2] = IOS_HEX_CHARS[v ushr 4]
             hex[i * 2 + 1] = IOS_HEX_CHARS[v and 0x0F]
         }
-        val candidate = "$parentDir/$prefix${hex.concatToString()}.part"
+        val dirPrefix = if (parentDir == "/") "" else parentDir
+        val candidate = "$dirPrefix/$prefix${hex.concatToString()}.part"
         val fd = open(candidate, flags, mode)
         if (fd >= 0) {
             return candidate to fd

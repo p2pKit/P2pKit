@@ -5,9 +5,12 @@ import dev.p2pkit.build.GitCommitValueSource
 import dev.p2pkit.build.GitDirtyValueSource
 import dev.p2pkit.build.P2pPomMetadata
 import dev.p2pkit.build.VerifyBuildInfoTask
-import org.gradle.api.tasks.testing.Test
 import kotlinx.validation.KotlinApiBuildTask
+import org.gradle.api.tasks.testing.Test
+import org.gradle.process.CommandLineArgumentProvider
+import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeTest
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+import java.time.Duration
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -122,7 +125,11 @@ kotlin {
     iosArm64()
     iosSimulatorArm64()
 
+    applyDefaultHierarchyTemplate()
     sourceSets {
+        val jvmAndroidMain = create("jvmAndroidMain") { dependsOn(commonMain.get()) }
+        jvmMain { dependsOn(jvmAndroidMain) }
+        androidMain { dependsOn(jvmAndroidMain) }
         commonMain {
             kotlin.srcDir(generateBuildInfo)
             dependencies {
@@ -142,6 +149,7 @@ kotlin {
         }
         getByName("androidHostTest").dependencies {
             implementation(kotlin("test"))
+            implementation(libs.robolectric.runner)
         }
         iosMain.dependencies {
             implementation(libs.cryptography.provider.cryptokit)
@@ -174,17 +182,63 @@ tasks.named<KotlinApiBuildTask>("buildAndroidAbi") {
     inputClassesDirs.from(compileAndroidMain.flatMap { it.destinationDirectory })
 }
 
-// Android KMP host tests execute against the compile-time android.jar stubs,
-// not a device/runtime implementation. Run only suites that deliberately use
-// Android-source-set code without invoking framework methods; common tests run
-// in full on JVM and the arm64 iOS Simulator instead.
+// Resolve the pinned pre-instrumented Robolectric SDK 35 jar through Gradle's
+// locked/verified dependency graph so Android host tests run completely offline.
+val robolectricSdk35 = configurations.create("robolectricSdk35") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+    dependencies.add(project.dependencies.create(libs.robolectric.sdk35.get()))
+}
+val prepareRobolectricSdks = tasks.register<Sync>("prepareRobolectricSdks") {
+    from(robolectricSdk35)
+    into(layout.buildDirectory.dir("robolectric-sdks"))
+}
+
+// Run Android-source-set host suites (including offline Robolectric SDK 35
+// storage suites); common tests run in full on JVM and the iOS simulator instead.
 tasks.withType<Test>().configureEach {
     if (name == "testAndroidHostTest") {
         filter {
             includeTestsMatching("*AndroidHostTest")
             isFailOnNoMatchingTests = true
         }
+        dependsOn(prepareRobolectricSdks)
+        // Task dependencies alone do not invalidate a cached Test result when an
+        // SDK changes: the framework JAR bytes must also be explicit test inputs.
+        inputs.files(robolectricSdk35)
+            .withPropertyName("robolectricFrameworks")
+            .withNormalizer(ClasspathNormalizer::class.java)
+        // Robolectric must not download unchecked runtime JARs outside Gradle.
+        systemProperty("robolectric.offline", "true")
+        systemProperty("robolectric.usePreinstrumentedJars", "true")
+        val robolectricDir = prepareRobolectricSdks.map { it.destinationDir }
+        val temporaryFiles = layout.buildDirectory.dir("host-test-tmp")
+        jvmArgumentProviders.add(
+            CommandLineArgumentProvider {
+                listOf(
+                    "-Drobolectric.dependency.dir=${robolectricDir.get().absolutePath}",
+                    "-Djava.io.tmpdir=${temporaryFiles.get().asFile.absolutePath}",
+                )
+            }
+        )
+        doFirst {
+            val directory = temporaryFiles.get().asFile
+            check(directory.isDirectory || directory.mkdirs()) {
+                "Cannot create host-test temporary directory"
+            }
+        }
+        maxParallelForks = 1
+        maxHeapSize = "1g"
+        timeout.set(Duration.ofMinutes(4))
     }
+}
+
+// Exclude the broker-driven iOS independent secure-v2 interop suite from default
+// Gradle KotlinNativeTest tasks; scripts/darwinkit-ios-linux.sh launches the
+// Python interop broker and invokes test.kexe directly inside x86sim.
+tasks.withType<KotlinNativeTest>().configureEach {
+    filter.excludeTestsMatching("dev.p2pkit.core.security.IosIndependentSecureV2PeerInteropTest")
 }
 
 dokka {

@@ -771,6 +771,8 @@ final class dev.p2pkit.core.provisioning/ProvisioningContext { // dev.p2pkit.cor
         final fun <get-manualPeerRegistrar>(): dev.p2pkit.core.provisioning/ManualPeerRegistrar // dev.p2pkit.core.provisioning/ProvisioningContext.manualPeerRegistrar.<get-manualPeerRegistrar>|<get-manualPeerRegistrar>(){}[0]
     final val parentJob // dev.p2pkit.core.provisioning/ProvisioningContext.parentJob|{}parentJob[0]
         final fun <get-parentJob>(): kotlinx.coroutines/Job? // dev.p2pkit.core.provisioning/ProvisioningContext.parentJob.<get-parentJob>|<get-parentJob>(){}[0]
+
+    final fun toString(): kotlin/String // dev.p2pkit.core.provisioning/ProvisioningContext.toString|toString(){}[0]
 }
 
 final class dev.p2pkit.core.provisioning/UnsupportedNetworkProvisioningManager : dev.p2pkit.core.provisioning/NetworkProvisioningManager { // dev.p2pkit.core.provisioning/UnsupportedNetworkProvisioningManager|null[0]
@@ -1011,6 +1013,10 @@ final class dev.p2pkit.core/BoundedReconnect { // dev.p2pkit.core/BoundedReconne
         final fun <get-maximumDelayMillis>(): kotlin/Long // dev.p2pkit.core/BoundedReconnect.maximumDelayMillis.<get-maximumDelayMillis>|<get-maximumDelayMillis>(){}[0]
     final val windowMillis // dev.p2pkit.core/BoundedReconnect.windowMillis|{}windowMillis[0]
         final fun <get-windowMillis>(): kotlin/Long // dev.p2pkit.core/BoundedReconnect.windowMillis.<get-windowMillis>|<get-windowMillis>(){}[0]
+
+    final fun equals(kotlin/Any?): kotlin/Boolean // dev.p2pkit.core/BoundedReconnect.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // dev.p2pkit.core/BoundedReconnect.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // dev.p2pkit.core/BoundedReconnect.toString|toString(){}[0]
 }
 
 final class dev.p2pkit.core/KeepAliveConfig { // dev.p2pkit.core/KeepAliveConfig|null[0]
@@ -1050,6 +1056,8 @@ final class dev.p2pkit.core/P2pSessionProfile { // dev.p2pkit.core/P2pSessionPro
         final fun <get-payloadBudget>(): dev.p2pkit.core/PayloadBudget // dev.p2pkit.core/P2pSessionProfile.payloadBudget.<get-payloadBudget>|<get-payloadBudget>(){}[0]
     final val reconnect // dev.p2pkit.core/P2pSessionProfile.reconnect|{}reconnect[0]
         final fun <get-reconnect>(): dev.p2pkit.core/BoundedReconnect // dev.p2pkit.core/P2pSessionProfile.reconnect.<get-reconnect>|<get-reconnect>(){}[0]
+
+    final fun toString(): kotlin/String // dev.p2pkit.core/P2pSessionProfile.toString|toString(){}[0]
 }
 
 final class dev.p2pkit.core/PayloadBudget { // dev.p2pkit.core/PayloadBudget|null[0]
@@ -1060,6 +1068,7 @@ final class dev.p2pkit.core/PayloadBudget { // dev.p2pkit.core/PayloadBudget|nul
     final val retainedBytes // dev.p2pkit.core/PayloadBudget.retainedBytes|{}retainedBytes[0]
         final fun <get-retainedBytes>(): kotlinx.coroutines.flow/StateFlow<kotlin/Long> // dev.p2pkit.core/PayloadBudget.retainedBytes.<get-retainedBytes>|<get-retainedBytes>(){}[0]
 
+    final fun toString(): kotlin/String // dev.p2pkit.core/PayloadBudget.toString|toString(){}[0]
     final fun tryReserve(kotlin/Long): dev.p2pkit.core/PayloadLease? // dev.p2pkit.core/PayloadBudget.tryReserve|tryReserve(kotlin.Long){}[0]
 }
 
@@ -2240,4 +2249,7 @@ final fun dev.p2pkit.core.security/payloadSha256(kotlin/ByteArray): kotlin/ByteA
 final fun dev.p2pkit.core.security/resetIosSecureIdentity(dev.p2pkit.core/AppId) // dev.p2pkit.core.security/resetIosSecureIdentity|resetIosSecureIdentity(dev.p2pkit.core.AppId){}[0]
 final fun dev.p2pkit.core.transfer/durableFileDestination(kotlin/String): dev.p2pkit.core.transfer/FileTransferDestination // dev.p2pkit.core.transfer/durableFileDestination|durableFileDestination(kotlin.String){}[0]
 final fun dev.p2pkit.core.transfer/durableFileDestination(kotlin/String, kotlin/Long): dev.p2pkit.core.transfer/FileTransferDestination // dev.p2pkit.core.transfer/durableFileDestination|durableFileDestination(kotlin.String;kotlin.Long){}[0]
+final fun dev.p2pkit.core.transfer/durableFileDestination(kotlin/String, kotlin/String, kotlin/Long): dev.p2pkit.core.transfer/FileTransferDestination // dev.p2pkit.core.transfer/durableFileDestination|durableFileDestination(kotlin.String;kotlin.String;kotlin.Long){}[0]
 final suspend fun (dev.p2pkit.core/P2pSession).dev.p2pkit.core.transfer/sendFile(kotlin/String): dev.p2pkit.core.transfer/P2pFileTransfer // dev.p2pkit.core.transfer/sendFile|sendFile@dev.p2pkit.core.P2pSession(kotlin.String){}[0]
+final suspend fun (dev.p2pkit.core/P2pSession).dev.p2pkit.core.transfer/sendFile(kotlin/String, kotlin/String?): dev.p2pkit.core.transfer/P2pFileTransfer // dev.p2pkit.core.transfer/sendFile|sendFile@dev.p2pkit.core.P2pSession(kotlin.String;kotlin.String?){}[0]
+final suspend fun (dev.p2pkit.core/P2pSession).dev.p2pkit.core/collectIncomingWhileOpen(kotlin.coroutines/SuspendFunction1<dev.p2pkit.core/P2pMessage, kotlin/Unit>) // dev.p2pkit.core/collectIncomingWhileOpen|collectIncomingWhileOpen@dev.p2pkit.core.P2pSession(kotlin.coroutines.SuspendFunction1<dev.p2pkit.core.P2pMessage,kotlin.Unit>){}[0]

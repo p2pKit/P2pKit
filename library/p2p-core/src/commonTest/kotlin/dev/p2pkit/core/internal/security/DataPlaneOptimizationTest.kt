@@ -1,6 +1,9 @@
 package dev.p2pkit.core.internal.security
 
+import dev.p2pkit.core.internal.security.noise.NOISE_AEAD_TAG_SIZE_BYTES
+import dev.p2pkit.core.internal.security.noise.NoiseAuthenticationException
 import dev.p2pkit.core.internal.security.noise.NoiseCipherState
+import dev.p2pkit.core.internal.security.noise.SECURE_RECORD_HEADER_SIZE_BYTES
 import dev.p2pkit.core.internal.security.noise.SECURE_RECORD_MAX_PLAINTEXT_BYTES
 import dev.p2pkit.core.internal.security.noise.SecureRecordFrame
 import dev.p2pkit.core.protocol.Frame
@@ -72,6 +75,77 @@ class DataPlaneOptimizationTest {
                 assertContentEquals(backing.copyOfRange(offset, offset + length), decrypted)
             }
             assertNotNull(crypto.newChaCha20Poly1305Cipher(key)).destroy()
+        } finally {
+            sender.destroy()
+            receiver.destroy()
+        }
+    }
+
+    @Test
+    fun noiseAeadCipherInPlaceFramesAndOffsetDecryptPreserveSentinelsAndRejectTampering() {
+        val crypto = platformSecurityCryptography()
+        val key = ByteArray(32) { (0x80 + it).toByte() }
+        val sender = NoiseCipherState(crypto).apply { initializeKey(key) }
+        val receiver = NoiseCipherState(crypto).apply { initializeKey(key) }
+        try {
+            val backing = ByteArray(SECURE_RECORD_MAX_PLAINTEXT_BYTES + 64) { ((it * 29 + 11) and 0xFF).toByte() }
+            val aads = listOf(ByteArray(0), "slice-aad".encodeToByteArray())
+            val cases = listOf(
+                0 to 0,
+                backing.size to 0,
+                9 to 1,
+                13 to 257,
+                21 to SECURE_RECORD_MAX_PLAINTEXT_BYTES,
+            )
+            for (aad in aads) {
+                for ((offset, length) in cases) {
+                    val outOffset = 11
+                    val expectedFrameLen = SECURE_RECORD_HEADER_SIZE_BYTES + length + NOISE_AEAD_TAG_SIZE_BYTES
+                    val out = ByteArray(outOffset + expectedFrameLen + 7) { 0x5A.toByte() }
+                    val written = sender.encryptIntoLengthPrefixedFrame(
+                        associatedData = aad,
+                        plaintext = backing,
+                        plaintextOffset = offset,
+                        plaintextLength = length,
+                        output = out,
+                        outputOffset = outOffset,
+                    )
+                    assertEquals(expectedFrameLen, written)
+                    for (i in 0 until outOffset) assertEquals(0x5A.toByte(), out[i])
+                    for (i in (outOffset + written) until out.size) assertEquals(0x5A.toByte(), out[i])
+
+                    val ctOffset = outOffset + SECURE_RECORD_HEADER_SIZE_BYTES
+                    val ctLength = length + NOISE_AEAD_TAG_SIZE_BYTES
+                    val decrypted = receiver.decryptWithAd(aad, out, ctOffset, ctLength)
+                    assertContentEquals(backing.copyOfRange(offset, offset + length), decrypted)
+                }
+            }
+
+            // Tampered tag and tampered AAD must fail authentication.
+            val sampleFrame = sender.encryptIntoLengthPrefixedFrame(
+                associatedData = "auth-aad".encodeToByteArray(),
+                plaintext = "tamper-target".encodeToByteArray(),
+            )
+            val ct = SecureRecordFrame.decode(sampleFrame)
+            val tamperedTag = ct.copyOf().apply { this[lastIndex] = (this[lastIndex].toInt() xor 0x01).toByte() }
+            val tagProbeReceiver = NoiseCipherState(crypto).apply { initializeKey(key) }
+            val aadProbeReceiver = NoiseCipherState(crypto).apply { initializeKey(key) }
+            try {
+                // Advance nonces to match sender's current nonce (aads.size * cases.size).
+                repeat(aads.size * cases.size) {
+                    tagProbeReceiver.encryptWithAd(ByteArray(0), ByteArray(0))
+                    aadProbeReceiver.encryptWithAd(ByteArray(0), ByteArray(0))
+                }
+                assertFailsWith<NoiseAuthenticationException> {
+                    tagProbeReceiver.decryptWithAd("auth-aad".encodeToByteArray(), tamperedTag)
+                }
+                assertFailsWith<NoiseAuthenticationException> {
+                    aadProbeReceiver.decryptWithAd("wrong-aad".encodeToByteArray(), ct)
+                }
+            } finally {
+                tagProbeReceiver.destroy()
+                aadProbeReceiver.destroy()
+            }
         } finally {
             sender.destroy()
             receiver.destroy()

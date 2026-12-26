@@ -73,10 +73,33 @@ typedef struct {
     pwp_directory_sync sync;
     int stage_created, stage_validated, directory_sync_access, namespace_uncertain;
 } pwp_entry;
+/* Serialized scratch arena inside static pwp_context (guarded by non-reentrant SRWLOCK gate).
+ * Disjoint lifetime slots keep worst-case nested stack frames well below 6 KiB (safe on -Xss256k):
+ *  - outer_path: composite outer operations (write_record, delete_record, open_root local_path)
+ *  - work_path: single-operation / inner-locked path joins (never live across nested work_path callers)
+ *  - verify_path: bootstrap_verify expected path while outer_path and work_path are live
+ *  - inspect_final / inspect_streams: leaf inspect_mode() only
+ *  - dir_buffer: collect_names() directory enumeration batches only
+ *  - token_user / token_owner: process_user() token queries only */
+typedef struct {
+    WCHAR outer_path[PWP_PATH_LIMIT];
+    WCHAR work_path[PWP_PATH_LIMIT];
+    WCHAR verify_path[PWP_PATH_LIMIT];
+    WCHAR inspect_final[PWP_PATH_LIMIT];
+    _Alignas(8) unsigned char inspect_streams[4096];
+    _Alignas(8) unsigned char dir_buffer[PWP_DIRECTORY_BUFFER_LIMIT];
+    _Alignas(void *) unsigned char token_user[PWP_TOKEN_BUFFER_LIMIT];
+    _Alignas(void *) unsigned char token_owner[PWP_TOKEN_BUFFER_LIMIT];
+} pwp_scratch;
+_Static_assert(sizeof(pwp_scratch) ==
+               4u * PWP_PATH_LIMIT * sizeof(WCHAR) + 4096u + PWP_DIRECTORY_BUFFER_LIMIT +
+               2u * PWP_TOKEN_BUFFER_LIMIT,
+               "Unexpected scratch arena layout");
 typedef struct {
     pwp_owner owner;
     pwp_roles roles;
     pwp_entry entries[PWP_HANDLE_LIMIT];
+    pwp_scratch scratch;
     unsigned char user[SECURITY_MAX_SID_SIZE], system[SECURITY_MAX_SID_SIZE];
     DWORD user_length;
     uint64_t root;
@@ -156,19 +179,21 @@ static int process_user(void) {
     if (reserve(&owned) != PWP_OK) return 0;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) { (void)retire(owned); return 0; }
     if (attach(owned, token) != PWP_OK) { state.failed = 1; return 0; }
-    _Alignas(void *) unsigned char user_buffer[PWP_TOKEN_BUFFER_LIMIT] = {0};
-    _Alignas(void *) unsigned char owner_buffer[PWP_TOKEN_BUFFER_LIMIT] = {0};
+    memset(state.scratch.token_user, 0, sizeof(state.scratch.token_user));
+    memset(state.scratch.token_owner, 0, sizeof(state.scratch.token_owner));
     DWORD user_size = 0, owner_size = 0;
-    int ok = GetTokenInformation(token, TokenUser, user_buffer, sizeof(user_buffer), &user_size) &&
-        GetTokenInformation(token, TokenOwner, owner_buffer, sizeof(owner_buffer), &owner_size) &&
-        user_size >= sizeof(TOKEN_USER) && user_size <= sizeof(user_buffer) &&
-        owner_size >= sizeof(TOKEN_OWNER) && owner_size <= sizeof(owner_buffer);
+    int ok = GetTokenInformation(token, TokenUser, state.scratch.token_user,
+                                 (DWORD)sizeof(state.scratch.token_user), &user_size) &&
+        GetTokenInformation(token, TokenOwner, state.scratch.token_owner,
+                            (DWORD)sizeof(state.scratch.token_owner), &owner_size) &&
+        user_size >= sizeof(TOKEN_USER) && user_size <= sizeof(state.scratch.token_user) &&
+        owner_size >= sizeof(TOKEN_OWNER) && owner_size <= sizeof(state.scratch.token_owner);
     if (ok) {
         TOKEN_USER user_header; TOKEN_OWNER owner_header;
-        memcpy(&user_header, user_buffer, sizeof(user_header));
-        memcpy(&owner_header, owner_buffer, sizeof(owner_header));
-        PSID user = token_sid_view(user_buffer, user_size, sizeof(user_header), user_header.User.Sid);
-        PSID owner = token_sid_view(owner_buffer, owner_size, sizeof(owner_header), owner_header.Owner);
+        memcpy(&user_header, state.scratch.token_user, sizeof(user_header));
+        memcpy(&owner_header, state.scratch.token_owner, sizeof(owner_header));
+        PSID user = token_sid_view(state.scratch.token_user, user_size, sizeof(user_header), user_header.User.Sid);
+        PSID owner = token_sid_view(state.scratch.token_owner, owner_size, sizeof(owner_header), owner_header.Owner);
         ok = user && owner && EqualSid(user, owner) &&
             !IsWellKnownSid(user, WinLocalSystemSid) && !IsWellKnownSid(user, WinBuiltinAdministratorsSid);
         if (ok) {
@@ -178,7 +203,8 @@ static int process_user(void) {
     }
     DWORD system_size = sizeof(state.system);
     if (ok) ok = CreateWellKnownSid(WinLocalSystemSid, NULL, state.system, &system_size);
-    pwp_clear(user_buffer, sizeof(user_buffer)); pwp_clear(owner_buffer, sizeof(owner_buffer));
+    pwp_clear(state.scratch.token_user, sizeof(state.scratch.token_user));
+    pwp_clear(state.scratch.token_owner, sizeof(state.scratch.token_owner));
     return retire(owned) == PWP_OK && ok;
 }
 static int security_descriptor(SECURITY_DESCRIPTOR *sd, ACL *acl, DWORD size, int directory) {
@@ -249,29 +275,39 @@ static int inspect_mode(HANDLE handle, const WCHAR *path, int directory, int pri
                                                    &case_info, sizeof(case_info)) != 0;
         if (!pwp_directory_case_policy(queried, case_info.Flags)) return 0;
     }
-    WCHAR final[PWP_PATH_LIMIT];
-    DWORD length = GetFinalPathNameByHandleW(handle, final, PWP_PATH_LIMIT, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    int ok = 0, used_streams = 0;
+    memset(state.scratch.inspect_final, 0, sizeof(state.scratch.inspect_final));
+    DWORD length = GetFinalPathNameByHandleW(handle, state.scratch.inspect_final, PWP_PATH_LIMIT,
+                                             FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
     if (!length || length >= PWP_PATH_LIMIT ||
-        !pwp_final_path((const uint16_t *)path, wcslen(path), (const uint16_t *)final, length)) return 0;
+        !pwp_final_path((const uint16_t *)path, wcslen(path),
+                        (const uint16_t *)state.scratch.inspect_final, length)) goto done;
     WCHAR filesystem[32]; DWORD volume_flags = 0;
     if (!GetVolumeInformationByHandleW(handle, NULL, 0, NULL, NULL, &volume_flags, filesystem, 32) ||
         wcscmp(filesystem, L"NTFS") || !(volume_flags & FILE_PERSISTENT_ACLS) ||
-        !(volume_flags & FILE_NAMED_STREAMS)) return 0;
+        !(volume_flags & FILE_NAMED_STREAMS)) goto done;
     if (private_file) {
-        if (!private_security(handle, directory)) return 0;
-        _Alignas(8) unsigned char streams[4096] = {0};
-        if (!GetFileInformationByHandleEx(handle, FileStreamInfo, streams, sizeof(streams))) {
+        if (!private_security(handle, directory)) goto done;
+        used_streams = 1;
+        memset(state.scratch.inspect_streams, 0, sizeof(state.scratch.inspect_streams));
+        if (!GetFileInformationByHandleEx(handle, FileStreamInfo, state.scratch.inspect_streams,
+                                          (DWORD)sizeof(state.scratch.inspect_streams))) {
             if (GetLastError() != ERROR_HANDLE_EOF ||
-                !pwp_stream_record(NULL, 0, (uint64_t)standard.EndOfFile.QuadPart, directory)) return 0;
-        } else if (!pwp_stream_record(streams, sizeof(streams), (uint64_t)standard.EndOfFile.QuadPart, directory)) return 0;
+                !pwp_stream_record(NULL, 0, (uint64_t)standard.EndOfFile.QuadPart, directory)) goto done;
+        } else if (!pwp_stream_record(state.scratch.inspect_streams, sizeof(state.scratch.inspect_streams),
+                                      (uint64_t)standard.EndOfFile.QuadPart, directory)) goto done;
     }
     uint64_t high = 0, low = 0;
     memcpy(&low, id.FileId.Identifier, 8); memcpy(&high, id.FileId.Identifier+8, 8);
-    if (!low && !high) return 0;
+    if (!low && !high) goto done;
     words[0] = 1; words[1] = id.VolumeSerialNumber; words[2] = high; words[3] = low;
     /* Disposable-stage/deletion-pending inspection has no normal-record claims. Zero flags are internal only. */
     words[4] = mode != PWP_INSPECT_NORMAL ? 0 : directory ? 0x1ff : 0x2ff; words[5] = standard.NumberOfLinks;
-    return 1;
+    ok = 1;
+done:
+    pwp_clear(state.scratch.inspect_final, sizeof(state.scratch.inspect_final));
+    if (used_streams) pwp_clear(state.scratch.inspect_streams, sizeof(state.scratch.inspect_streams));
+    return ok;
 }
 static int inspect(HANDLE handle, const WCHAR *path, int directory, int private_file, uint64_t words[6]) {
     return inspect_mode(handle, path, directory, private_file, PWP_INSPECT_NORMAL, words);
@@ -404,15 +440,32 @@ static int verify(pwp_entry *e) {
         inspect(raw(e->token), e->path, e->directory, 1, observed) &&
         memcmp(observed, e->identity, sizeof(observed)) == 0;
 }
+static WCHAR ascii_fold(WCHAR c) {
+    return (c >= L'A' && c <= L'Z') ? (WCHAR)(c+32) : c;
+}
 static int same_path(const WCHAR *a, const WCHAR *b) {
     for (size_t i = 0; i < PWP_PATH_LIMIT; ++i) {
-        WCHAR x = a[i], y = b[i];
-        if (x >= L'A' && x <= L'Z') x = (WCHAR)(x+32);
-        if (y >= L'A' && y <= L'Z') y = (WCHAR)(y+32);
+        WCHAR x = ascii_fold(a[i]), y = ascii_fold(b[i]);
         if (x != y) return 0;
         if (!x) return 1;
     }
     return 0;
+}
+/* Zero-buffer equivalence to join_name(parent, name, length, tmp) && same_path(actual, tmp),
+ * allowing recursive held_lease_verify() without any path buffer on the stack or in scratch. */
+static int same_joined_path(const WCHAR *actual, const pwp_entry *parent,
+                            const uint16_t *name, size_t length) {
+    if (!actual || !parent || !parent->directory || !pwp_component(name, length)) return 0;
+    size_t count = wcsnlen_s(parent->path, PWP_PATH_LIMIT);
+    if (count >= PWP_PATH_LIMIT || length >= PWP_PATH_LIMIT || count+length+2 > PWP_PATH_LIMIT) return 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (ascii_fold(actual[i]) != ascii_fold(parent->path[i])) return 0;
+    }
+    if (actual[count] != L'\\') return 0;
+    for (size_t i = 0; i < length; ++i) {
+        if (ascii_fold(actual[count+1+i]) != ascii_fold((WCHAR)name[i])) return 0;
+    }
+    return actual[count+1+length] == 0;
 }
 /* Do not reopen a share-none lease against ourselves, and never temporarily release it for metadata. */
 static pwp_entry *owned_file(uint64_t parent, const WCHAR *path) {
@@ -476,11 +529,11 @@ static int held_lease_verify(pwp_lease_role role) {
     pwp_role_grant grant;
     if (pwp_roles_capture(&state.roles, &state.owner, directory, &grant) != PWP_OK) return 0;
     if (role == PWP_LEASE_VAULT && !held_lease_verify(PWP_LEASE_PROFILE)) return 0;
-    pwp_entry *file = entry(token), *parent = entry(directory); WCHAR path[PWP_PATH_LIMIT];
+    pwp_entry *file = entry(token), *parent = entry(directory);
     FILE_STANDARD_INFO info; const WCHAR *name = lease_name(role);
     return name && file && parent && !file->directory && file->public_handle && file->parent == directory &&
         lease_directory_verify(directory, role) &&
-        join_name(parent, (const uint16_t *)name, wcslen(name), path) && same_path(file->path, path) &&
+        same_joined_path(file->path, parent, (const uint16_t *)name, wcslen(name)) &&
         verify(file) && pwp_expected_lock_file(parent->identity, file->identity, PWP_IDENTITY_WORDS) &&
         GetFileInformationByHandleEx(raw(token), FileStandardInfo, &info, sizeof(info)) &&
         !info.Directory && !info.DeletePending && info.EndOfFile.QuadPart == 0 &&
@@ -746,17 +799,20 @@ pwp_result pwp_win_stage(uint64_t directory, const uint16_t *name, size_t length
     *output = 0;
     if (!copy || count > PWP_RECORD_LIMIT || !pwp_stage_name(name, length)) return PWP_ARGUMENT;
     pwp_result r = begin(); if (r != PWP_OK) return r;
-    pwp_entry *parent = entry(directory); WCHAR path[PWP_PATH_LIMIT];
-    if (!parent || !parent->public_handle || !verify(parent) || !join_name(parent, name, length, path))
-        return end_stage(PWP_POLICY);
+    pwp_entry *parent = entry(directory);
+    memset(state.scratch.work_path, 0, sizeof(state.scratch.work_path));
+    if (!parent || !parent->public_handle || !verify(parent) ||
+        !join_name(parent, name, length, state.scratch.work_path)) { r = PWP_POLICY; goto done; }
     pwp_role_grant grant;
     r = pwp_roles_capture(&state.roles, &state.owner, directory, &grant);
-    if (r != PWP_OK) return end_stage(r);
-    if (!mutation_verify(&grant)) return end_stage(PWP_POLICY);
-    if (pwp_public_count(&state.owner) >= PWP_PUBLIC_HANDLE_LIMIT) return end_stage(PWP_LIMIT);
-    pwp_stage_input input = {directory, name, length, path, copy, context, output, grant};
+    if (r != PWP_OK) goto done;
+    if (!mutation_verify(&grant)) { r = PWP_POLICY; goto done; }
+    if (pwp_public_count(&state.owner) >= PWP_PUBLIC_HANDLE_LIMIT) { r = PWP_LIMIT; goto done; }
+    pwp_stage_input input = {directory, name, length, state.scratch.work_path, copy, context, output, grant};
     /* Input allocation/copy and zero/free are inside this exact native admission, including JNI failure. */
     r = pwp_buffer_apply(count, stage_copy_and_fill, &input);
+done:
+    pwp_clear(state.scratch.work_path, sizeof(state.scratch.work_path));
     return end_stage(r);
 }
 /* A persistent candidate is NOT a delete-on-close stage or a committed record. Keep DELETE access for
@@ -853,16 +909,20 @@ static pwp_result candidate_copy_and_fill(unsigned char *bytes, size_t count, vo
 static pwp_result prepare_record_locked(uint64_t directory, const uint16_t *name, size_t length,
                                        size_t count, pwp_buffer_action copy, void *context, uint64_t *output,
                                        const pwp_role_grant *original) {
-    pwp_entry *parent = entry(directory); WCHAR path[PWP_PATH_LIMIT];
-    if (!parent || !parent->public_handle || !verify(parent) || !join_name(parent, name, length, path))
-        return PWP_POLICY;
+    pwp_entry *parent = entry(directory); pwp_result r = PWP_POLICY;
+    memset(state.scratch.work_path, 0, sizeof(state.scratch.work_path));
+    if (!parent || !parent->public_handle || !verify(parent) ||
+        !join_name(parent, name, length, state.scratch.work_path)) goto done;
     pwp_role_grant grant;
-    pwp_result r = operation_grant(directory, original, &grant);
-    if (r != PWP_OK) return r;
-    if (!mutation_verify(&grant)) return PWP_POLICY;
-    if (pwp_public_count(&state.owner) >= PWP_PUBLIC_HANDLE_LIMIT) return PWP_LIMIT;
-    pwp_stage_input input = {directory, name, length, path, copy, context, output, grant};
-    return pwp_buffer_apply(count, candidate_copy_and_fill, &input);
+    r = operation_grant(directory, original, &grant);
+    if (r != PWP_OK) goto done;
+    if (!mutation_verify(&grant)) { r = PWP_POLICY; goto done; }
+    if (pwp_public_count(&state.owner) >= PWP_PUBLIC_HANDLE_LIMIT) { r = PWP_LIMIT; goto done; }
+    pwp_stage_input input = {directory, name, length, state.scratch.work_path, copy, context, output, grant};
+    r = pwp_buffer_apply(count, candidate_copy_and_fill, &input);
+done:
+    pwp_clear(state.scratch.work_path, sizeof(state.scratch.work_path));
+    return r;
 }
 pwp_result pwp_win_prepare_record(uint64_t directory, const uint16_t *name, size_t length,
                                   size_t count, pwp_buffer_action copy, void *context, uint64_t *output) {
@@ -933,26 +993,29 @@ static pwp_result rename_candidate_locked(uint64_t token, const uint16_t *name, 
     if (!file || !file->public_handle || file->directory || file->stage.phase != PWP_STAGE_EMPTY ||
         file->candidate.phase == PWP_CANDIDATE_EMPTY) return PWP_POLICY;
     if (file->candidate.phase != PWP_CANDIDATE_VERIFIED) return PWP_CLOSED;
-    pwp_entry *parent = entry(file->parent); WCHAR target_path[PWP_PATH_LIMIT];
+    pwp_entry *parent = entry(file->parent); pwp_result r = PWP_POLICY;
+    memset(state.scratch.work_path, 0, sizeof(state.scratch.work_path));
     if (!parent || !parent->public_handle || !verify(parent) ||
-        pwp_roles_check_stage(&state.roles, &state.owner, token) != PWP_OK) return PWP_POLICY;
+        pwp_roles_check_stage(&state.roles, &state.owner, token) != PWP_OK) goto done;
     int identity_scope = file->parent == state.roles.identity;
-    if (!pwp_candidate_target(name, length, identity_scope)) return PWP_ARGUMENT;
+    if (!pwp_candidate_target(name, length, identity_scope)) { r = PWP_ARGUMENT; goto done; }
     pwp_role_grant grant;
-    pwp_result r = operation_grant(file->parent, original, &grant);
-    if (r != PWP_OK) return r;
-    if (!mutation_verify(&grant) || !join_name(parent, name, length, target_path)) return PWP_POLICY;
+    r = operation_grant(file->parent, original, &grant);
+    if (r != PWP_OK) goto done;
+    if (!mutation_verify(&grant) || !join_name(parent, name, length, state.scratch.work_path)) {
+        r = PWP_POLICY; goto done;
+    }
     /* Early collision refusal is read-only, NOT authority for publication: the actual syscall below must
      * still refuse replacement atomically. Never temporarily release a held destination against ourselves. */
-    if (owned_file(file->parent, target_path)) return PWP_POLICY;
+    if (owned_file(file->parent, state.scratch.work_path)) { r = PWP_POLICY; goto done; }
     uint64_t probe = 0;
-    r = open_relative_access(file->parent, (const WCHAR *)name, length, target_path,
+    r = open_relative_access(file->parent, (const WCHAR *)name, length, state.scratch.work_path,
                                -1, 0, 0, 1, 0, 0, 0, 1, NULL, &probe);
     if (r == PWP_OK) {
-        r = retire(probe); return r == PWP_OK ? PWP_POLICY : r;
+        r = retire(probe); r = r == PWP_OK ? PWP_POLICY : r; goto done;
     }
-    if (r != PWP_NOT_FOUND) return r;
-    pwp_rename_context operation = {file, raw(token), name, length, target_path, grant};
+    if (r != PWP_NOT_FOUND) goto done;
+    pwp_rename_context operation = {file, raw(token), name, length, state.scratch.work_path, grant};
     r = pwp_candidate_rename_new(&file->candidate, rename_before, rename_once, rename_after,
                                  rename_flush, &operation);
     if (file->candidate.phase == PWP_CANDIDATE_UNCERTAIN) {
@@ -962,8 +1025,10 @@ static pwp_result rename_candidate_locked(uint64_t token, const uint16_t *name, 
     if (r == PWP_OK) {
         /* Only complete same-handle post-rename/file-flush readback permits updating the observed path.
          * RENAMED still refuses ordinary metadata. This is NOT the complete adapter's durable write. */
-        memcpy(file->path, target_path, (wcslen(target_path)+1)*sizeof(WCHAR));
+        memcpy(file->path, state.scratch.work_path, (wcslen(state.scratch.work_path)+1)*sizeof(WCHAR));
     }
+done:
+    pwp_clear(state.scratch.work_path, sizeof(state.scratch.work_path));
     return r;
 }
 pwp_result pwp_win_rename_candidate(uint64_t token, const uint16_t *name, size_t length) {
@@ -1026,24 +1091,27 @@ static pwp_result replace_candidate_locked(uint64_t token, const uint16_t *name,
     if (!file || !file->public_handle || file->directory || file->stage.phase != PWP_STAGE_EMPTY ||
         file->candidate.phase == PWP_CANDIDATE_EMPTY) return PWP_POLICY;
     if (file->candidate.phase != PWP_CANDIDATE_VERIFIED) return PWP_CLOSED;
-    pwp_entry *parent = entry(file->parent); WCHAR target_path[PWP_PATH_LIMIT];
+    pwp_entry *parent = entry(file->parent); pwp_result r = PWP_POLICY;
+    memset(state.scratch.work_path, 0, sizeof(state.scratch.work_path));
     if (file->parent != state.roles.identity || !parent || !parent->public_handle || !verify(parent) ||
-        pwp_roles_check_stage(&state.roles, &state.owner, token) != PWP_OK) return PWP_POLICY;
+        pwp_roles_check_stage(&state.roles, &state.owner, token) != PWP_OK) goto done;
     pwp_role_grant grant;
-    pwp_result r = operation_grant(file->parent, original, &grant);
-    if (r != PWP_OK) return r;
-    if (!mutation_verify(&grant) || !join_name(parent, name, length, target_path)) return PWP_POLICY;
-    if (owned_target(file->parent, target_path)) return PWP_POLICY;
+    r = operation_grant(file->parent, original, &grant);
+    if (r != PWP_OK) goto done;
+    if (!mutation_verify(&grant) || !join_name(parent, name, length, state.scratch.work_path)) {
+        r = PWP_POLICY; goto done;
+    }
+    if (owned_target(file->parent, state.scratch.work_path)) { r = PWP_POLICY; goto done; }
     uint64_t probe = 0;
     /* FILE_OPEN/read-only/share-none on a fresh owner: no lock-file mode, DELETE/WRITE access,
      * sharing relaxation, repair, truncation or adoption of a held owner. The helper verifies the exact
      * private regular NTFS file, protected ACL, one link, no reparse/ADS and bounded size before return. */
-    r = open_relative_access(file->parent, (const WCHAR *)name, length, target_path,
+    r = open_relative_access(file->parent, (const WCHAR *)name, length, state.scratch.work_path,
                                0, 0, 0, 1, 0, 0, 1, 1, NULL, &probe);
-    if (r != PWP_OK && r != PWP_NOT_FOUND) return r;
+    if (r != PWP_OK && r != PWP_NOT_FOUND) goto done;
     /* Only raw final NAME_NOT_FOUND+NULL with successful probe retirement selects CREATE-ONLY.
      * A later collision is a failed operation, never a replace retry. */
-    pwp_replace_context operation = {{file, raw(token), name, length, target_path, grant},
+    pwp_replace_context operation = {{file, raw(token), name, length, state.scratch.work_path, grant},
                                      probe, entry(probe), raw(probe), 0, 0};
     r = pwp_candidate_replace(&file->candidate, &state.owner, probe, replace_before, replace_target_verify,
                                replace_target_close, replace_rename, replace_after, replace_flush, &operation);
@@ -1053,7 +1121,11 @@ static pwp_result replace_candidate_locked(uint64_t token, const uint16_t *name,
     if (r == PWP_CLEANUP_UNKNOWN || file->candidate.phase == PWP_CANDIDATE_UNCERTAIN || state.owner.poisoned) {
         state.failed = 1; state.owner.poisoned = 1;
     }
-    if (r == PWP_OK) memcpy(file->path, target_path, (wcslen(target_path)+1)*sizeof(WCHAR));
+    if (r == PWP_OK) {
+        memcpy(file->path, state.scratch.work_path, (wcslen(state.scratch.work_path)+1)*sizeof(WCHAR));
+    }
+done:
+    pwp_clear(state.scratch.work_path, sizeof(state.scratch.work_path));
     return r;
 }
 pwp_result pwp_win_replace_candidate(uint64_t token, const uint16_t *name, size_t length) {
@@ -1072,7 +1144,7 @@ typedef struct {
     pwp_entry *parent, *file;
     HANDLE parent_handle, handle;
     uint64_t identity[PWP_IDENTITY_WORDS];
-    WCHAR target_path[PWP_PATH_LIMIT];
+    WCHAR *target_path;
 } pwp_write_context;
 static pwp_result write_prepare(uint64_t *token, void *opaque) {
     pwp_write_context *c = opaque;
@@ -1146,16 +1218,21 @@ pwp_result pwp_win_write_record(uint64_t directory, const uint16_t *pending, siz
     if (!pwp_record_write_request(pending, pending_length, target, target_length, count,
                                   directory == state.roles.identity, replace)) return end_stage(PWP_ARGUMENT);
     pwp_write_context operation = {0}; pwp_record_write write = {0};
+    memset(state.scratch.outer_path, 0, sizeof(state.scratch.outer_path));
+    operation.target_path = state.scratch.outer_path;
     r = pwp_roles_capture(&state.roles, &state.owner, directory, &operation.grant);
-    if (r != PWP_OK) return end_stage(r);
-    if (!mutation_verify(&operation.grant) || !join_name(parent, target, target_length, operation.target_path))
-        return end_stage(PWP_POLICY);
+    if (r != PWP_OK) goto done;
+    if (!mutation_verify(&operation.grant) || !join_name(parent, target, target_length, operation.target_path)) {
+        r = PWP_POLICY; goto done;
+    }
     operation.directory = directory; operation.pending = pending; operation.target = target;
     operation.pending_length = pending_length; operation.target_length = target_length; operation.count = count;
     operation.copy = copy; operation.context = context; operation.replace = replace;
     operation.parent = parent; operation.parent_handle = raw(directory);
     r = pwp_record_write_apply(&write, write_prepare, write_publish, write_sync, write_close, write_uncertain,
                                &operation);
+done:
+    pwp_clear(state.scratch.outer_path, sizeof(state.scratch.outer_path));
     pwp_clear(&operation, sizeof(operation));
     return end_stage(r);
 }
@@ -1170,38 +1247,42 @@ pwp_result pwp_win_discard_stage(uint64_t token) {
 typedef struct {
     /* Exactly the captured OS-derived LocalAppData, its P2pKit child, and that child's RpcProfile. */
     pwp_original original[3];
-    WCHAR local_path[PWP_PATH_LIMIT];
+    WCHAR *local_path;
     size_t count;
     uint64_t root_floor;
     uint64_t *output;
     int created;
 } pwp_bootstrap;
 static pwp_result bootstrap_verify(void *opaque) {
-    pwp_bootstrap *c = opaque;
-    if (c->count < 1 || c->count > 3 || state.active || state.failed || state.owner.poisoned ||
+    pwp_bootstrap *c = opaque; pwp_result r = PWP_POLICY;
+    if (c->count < 1 || c->count > 3 || !c->local_path || state.active || state.failed || state.owner.poisoned ||
         !state.roles.opening || state.roles.retiring_all || state.roles.root_floor != c->root_floor ||
         state.roles.root || state.roles.identity || state.roles.profile || state.roles.vault ||
         pwp_public_count(&state.owner) || !no_impersonation()) return PWP_POLICY;
-    WCHAR expected[PWP_PATH_LIMIT]; wcscpy_s(expected, PWP_PATH_LIMIT, c->local_path);
+    memset(state.scratch.verify_path, 0, sizeof(state.scratch.verify_path));
+    wcscpy_s(state.scratch.verify_path, PWP_PATH_LIMIT, c->local_path);
     const WCHAR *parts[] = {L"P2pKit", L"RpcProfile"};
     for (size_t i = 0; i < c->count; ++i) {
         const pwp_original *original = &c->original[i]; uint64_t observed[PWP_IDENTITY_WORDS];
-        if (i && !pwp_append_path((uint16_t *)expected, PWP_PATH_LIMIT,
-                                    (const uint16_t *)parts[i-1], wcslen(parts[i-1]))) return PWP_POLICY;
+        if (i && !pwp_append_path((uint16_t *)state.scratch.verify_path, PWP_PATH_LIMIT,
+                                    (const uint16_t *)parts[i-1], wcslen(parts[i-1]))) goto done;
         if (!original_live(original) || !original->entry->directory ||
             !original->entry->directory_sync_access || original->public_handle || original->published ||
-            original->token < c->root_floor || !same_path(original->entry->path, expected) ||
+            original->token < c->root_floor || !same_path(original->entry->path, state.scratch.verify_path) ||
             /* Nonprivate inspection is allowed ONLY for this captured KnownFolder owner, never for
              * a caller-supplied token/path, P2pKit, RpcProfile, or any public mutation. */
-            !inspect(original->handle, expected, 1, i != 0, observed) ||
+            !inspect(original->handle, state.scratch.verify_path, 1, i != 0, observed) ||
             memcmp(observed, original->identity, sizeof(observed)) ||
-            !directory_sync_access(original->handle)) return PWP_POLICY;
+            !directory_sync_access(original->handle)) goto done;
         if (i && (original->parent != c->original[i-1].token ||
             original->identity[1] != c->original[i-1].identity[1] ||
             (original->identity[2] == c->original[i-1].identity[2] &&
-             original->identity[3] == c->original[i-1].identity[3]))) return PWP_POLICY;
+             original->identity[3] == c->original[i-1].identity[3]))) goto done;
     }
-    return !state.failed && !state.owner.poisoned ? PWP_OK : PWP_POLICY;
+    r = !state.failed && !state.owner.poisoned ? PWP_OK : PWP_POLICY;
+done:
+    pwp_clear(state.scratch.verify_path, sizeof(state.scratch.verify_path));
+    return r;
 }
 static void bootstrap_uncertain(void *opaque) {
     pwp_bootstrap *c = opaque;
@@ -1237,6 +1318,9 @@ pwp_result pwp_win_open_root(uint64_t *output) {
     pwp_result result = pwp_roles_begin_root(&state.roles, &state.owner);
     if (result != PWP_OK) return end(result);
     pwp_bootstrap bootstrap = {0}; pwp_namespace_commit commit = {0};
+    memset(state.scratch.outer_path, 0, sizeof(state.scratch.outer_path));
+    memset(state.scratch.work_path, 0, sizeof(state.scratch.work_path));
+    bootstrap.local_path = state.scratch.outer_path;
     bootstrap.output = output; bootstrap.root_floor = state.roles.root_floor;
     result = PWP_POLICY;
     PWSTR known = NULL;
@@ -1256,14 +1340,14 @@ pwp_result pwp_win_open_root(uint64_t *output) {
     if (attach(parent, volume) != PWP_OK) goto failed;
     uint64_t ignored[6];
     if (!inspect(volume, drive, 1, 0, ignored)) goto failed;
-    WCHAR current[PWP_PATH_LIMIT]; wcscpy_s(current, PWP_PATH_LIMIT, drive);
+    wcscpy_s(state.scratch.work_path, PWP_PATH_LIMIT, drive);
     size_t start = 3;
     for (size_t i = 3; i <= length; ++i) if (i == length || known[i] == L'\\') {
-        memcpy(current, known, i*sizeof(WCHAR)); current[i] = 0;
+        memcpy(state.scratch.work_path, known, i*sizeof(WCHAR)); state.scratch.work_path[i] = 0;
         uint64_t child = 0;
         /* Only the final KnownFolder component obtains metadata-sync rights on its FIRST open.
          * All other ancestors keep their original read-only masks; no close/reopen upgrade exists. */
-        result = open_relative_access(parent, known+start, i-start, current, 1, 0, 0, 0, 0,
+        result = open_relative_access(parent, known+start, i-start, state.scratch.work_path, 1, 0, 0, 0, 0,
                                         i == length, 0, 0, NULL, &child);
         if (result != PWP_OK) goto failed;
         parent = child; start = i+1;
@@ -1274,10 +1358,10 @@ pwp_result pwp_win_open_root(uint64_t *output) {
     for (size_t i = 0; i < 2; ++i) {
         result = bootstrap_verify(&bootstrap);
         if (result != PWP_OK) goto failed;
-        if (!pwp_append_path((uint16_t *)current, PWP_PATH_LIMIT,
+        if (!pwp_append_path((uint16_t *)state.scratch.work_path, PWP_PATH_LIMIT,
                              (const uint16_t *)parts[i], wcslen(parts[i]))) { result = PWP_LIMIT; goto failed; }
         uint64_t child = 0;
-        result = open_relative_access(parent, parts[i], wcslen(parts[i]), current, 1, 0, 0, 1,
+        result = open_relative_access(parent, parts[i], wcslen(parts[i]), state.scratch.work_path, 1, 0, 0, 1,
                                         0, 1, 0, 1, NULL, &child);
         if (result == PWP_NOT_FOUND) {
             /* Strict final-name absence is returned only AFTER the empty probe is retired. Reprove
@@ -1285,7 +1369,7 @@ pwp_result pwp_win_open_root(uint64_t *output) {
             result = bootstrap_verify(&bootstrap);
             if (result != PWP_OK) goto failed;
             int effect = 0;
-            result = open_relative_access(parent, parts[i], wcslen(parts[i]), current, 1, 1, 0, 1,
+            result = open_relative_access(parent, parts[i], wcslen(parts[i]), state.scratch.work_path, 1, 1, 0, 1,
                                             0, 1, 0, 0, &effect, &child);
             bootstrap.created |= effect;
         }
@@ -1298,6 +1382,9 @@ pwp_result pwp_win_open_root(uint64_t *output) {
                                           bootstrap_publish, bootstrap_uncertain, &bootstrap);
     if (result != PWP_OK) goto failed;
     CoTaskMemFree(known); known = NULL;
+    pwp_clear(state.scratch.work_path, sizeof(state.scratch.work_path));
+    pwp_clear(state.scratch.outer_path, sizeof(state.scratch.outer_path));
+    pwp_clear(state.scratch.verify_path, sizeof(state.scratch.verify_path));
     pwp_clear(&bootstrap, sizeof(bootstrap)); return end(PWP_OK);
 failed:
     if (known) CoTaskMemFree(known);
@@ -1308,6 +1395,9 @@ failed:
         state.failed = 1; result = PWP_CLEANUP_UNKNOWN;
     }
     if (state.failed && result != PWP_CLEANUP_UNKNOWN) result = PWP_CLEANUP_UNKNOWN;
+    pwp_clear(state.scratch.work_path, sizeof(state.scratch.work_path));
+    pwp_clear(state.scratch.outer_path, sizeof(state.scratch.outer_path));
+    pwp_clear(state.scratch.verify_path, sizeof(state.scratch.verify_path));
     pwp_clear(&bootstrap, sizeof(bootstrap));
     return end(result == PWP_OK ? PWP_POLICY : result);
 }
@@ -1377,46 +1467,51 @@ pwp_result pwp_win_child(uint64_t parent, const uint16_t *name, size_t length, u
     *child = 0;
     if (!pwp_token_valid(parent) || !pwp_component(name, length)) return PWP_ARGUMENT;
     pwp_result r = begin(); if (r != PWP_OK) return r;
-    pwp_entry *p = entry(parent); WCHAR path[PWP_PATH_LIMIT];
-    if (!p || !p->public_handle || !verify(p) || !join_name(p, name, length, path)) return end_stage(PWP_POLICY);
+    pwp_entry *p = entry(parent);
+    memset(state.scratch.work_path, 0, sizeof(state.scratch.work_path));
+    if (!p || !p->public_handle || !verify(p) ||
+        !join_name(p, name, length, state.scratch.work_path)) { r = PWP_POLICY; goto done; }
     int canonical = parent == state.roles.root && canonical_identity_name(name, length);
     if (canonical) {
         r = pwp_roles_identity_admit(&state.roles, &state.owner, parent);
-        if (r != PWP_OK) return end_stage(r); /* Reject duplicate canonical-directory aliases before opening. */
+        if (r != PWP_OK) goto done; /* Reject duplicate canonical-directory aliases before opening. */
     }
-    if (pwp_public_count(&state.owner) >= PWP_PUBLIC_HANDLE_LIMIT) return end_stage(PWP_LIMIT);
+    if (pwp_public_count(&state.owner) >= PWP_PUBLIC_HANDLE_LIMIT) { r = PWP_LIMIT; goto done; }
     uint64_t token = 0;
-    r = canonical ? open_sync_directory(parent, (const WCHAR *)name, length, path, 0, &token) :
-        open_relative(parent, (const WCHAR *)name, length, path, 1, 0, 0, 1, &token);
-    if (r != PWP_OK) return end_stage(r);
+    r = canonical ? open_sync_directory(parent, (const WCHAR *)name, length, state.scratch.work_path, 0, &token) :
+        open_relative(parent, (const WCHAR *)name, length, state.scratch.work_path, 1, 0, 0, 1, &token);
+    if (r != PWP_OK) goto done;
     pwp_child_admission context = {token, canonical, 0, {0}};
-    return end_stage(child_publish(&context, child));
+    r = child_publish(&context, child);
+done:
+    pwp_clear(state.scratch.work_path, sizeof(state.scratch.work_path));
+    return end_stage(r);
 }
 pwp_result pwp_win_create_child(uint64_t parent, const uint16_t *name, size_t length, uint64_t *child) {
     if (!child) return PWP_ARGUMENT;
     *child = 0;
     if (!pwp_token_valid(parent) || !pwp_component(name, length)) return PWP_ARGUMENT;
     pwp_result r = begin(); if (r != PWP_OK) return r;
-    pwp_entry *p = entry(parent); WCHAR path[PWP_PATH_LIMIT];
+    pwp_entry *p = entry(parent);
+    memset(state.scratch.work_path, 0, sizeof(state.scratch.work_path));
     if (!canonical_identity_name(name, length) || !p || !p->public_handle || !p->directory ||
-        !verify(p) || !join_name(p, name, length, path))
-        return end_stage(PWP_POLICY);
+        !verify(p) || !join_name(p, name, length, state.scratch.work_path)) { r = PWP_POLICY; goto done; }
     r = pwp_roles_identity_admit(&state.roles, &state.owner, parent);
-    if (r != PWP_OK) return end_stage(r);
+    if (r != PWP_OK) goto done;
     pwp_role_grant grant;
     r = pwp_roles_capture(&state.roles, &state.owner, parent, &grant);
-    if (r != PWP_OK) return end_stage(r);
-    if (!mutation_verify(&grant)) return end_stage(PWP_POLICY);
-    if (pwp_public_count(&state.owner) >= PWP_PUBLIC_HANDLE_LIMIT) return end_stage(PWP_LIMIT);
+    if (r != PWP_OK) goto done;
+    if (!mutation_verify(&grant)) { r = PWP_POLICY; goto done; }
+    if (pwp_public_count(&state.owner) >= PWP_PUBLIC_HANDLE_LIMIT) { r = PWP_LIMIT; goto done; }
     pwp_new_child context = {0}; pwp_namespace_commit commit = {0};
     context.admission.canonical = 1; context.admission.create = 1; context.admission.grant = grant;
     context.output = child;
     if (!original_capture(parent, &context.parent) || !original_capture(grant.profile, &context.profile) ||
-        new_child_parent_verify(&context) != PWP_OK) return end_stage(PWP_POLICY);
+        new_child_parent_verify(&context) != PWP_OK) { r = PWP_POLICY; goto done; }
     uint64_t token = 0; int effect = 0;
     /* Original root/profile retained through child-self and root namespace acknowledgment. No failed
      * create is rescued by open, no handle is reopened for stronger access, and no path is rolled back. */
-    r = open_relative_access(parent, (const WCHAR *)name, length, path, 1, 1, 0, 1,
+    r = open_relative_access(parent, (const WCHAR *)name, length, state.scratch.work_path, 1, 1, 0, 1,
                                0, 1, 0, 0, &effect, &token);
     if (r == PWP_OK) {
         context.admission.token = token;
@@ -1430,6 +1525,8 @@ pwp_result pwp_win_create_child(uint64_t parent, const uint16_t *name, size_t le
     }
     if (r != PWP_OK && token && retire(token) != PWP_OK) r = PWP_CLEANUP_UNKNOWN;
     pwp_clear(&context, sizeof(context));
+done:
+    pwp_clear(state.scratch.work_path, sizeof(state.scratch.work_path));
     return end_stage(r);
 }
 pwp_result pwp_win_identity(uint64_t token, uint64_t words[6]) {
@@ -1444,43 +1541,52 @@ pwp_result pwp_win_file_identity(uint64_t directory, const uint16_t *name, size_
     if (!words) return PWP_ARGUMENT;
     pwp_clear(words, 6*sizeof(uint64_t));
     pwp_result r = begin(); if (r != PWP_OK) return r;
-    pwp_entry *p = entry(directory); WCHAR path[PWP_PATH_LIMIT]; uint64_t token = 0;
-    if (!p || !p->public_handle || !verify(p) || !join_name(p, name, length, path)) return end_stage(PWP_POLICY);
-    pwp_entry *held = owned_file(directory, path);
+    pwp_entry *p = entry(directory); uint64_t token = 0;
+    memset(state.scratch.work_path, 0, sizeof(state.scratch.work_path));
+    if (!p || !p->public_handle || !verify(p) ||
+        !join_name(p, name, length, state.scratch.work_path)) { r = PWP_POLICY; goto done; }
+    pwp_entry *held = owned_file(directory, state.scratch.work_path);
     if (held) {
-        if (!verify(held)) return end_stage(PWP_POLICY);
-        memcpy(words, held->identity, 6*sizeof(uint64_t)); return end_stage(PWP_OK);
+        if (!verify(held)) { r = PWP_POLICY; goto done; }
+        memcpy(words, held->identity, 6*sizeof(uint64_t)); r = PWP_OK; goto done;
     }
-    r = open_relative(directory, (const WCHAR *)name, length, path, 0, 0, 0, 1, &token);
-    if (r != PWP_OK) return end_stage(r);
+    r = open_relative(directory, (const WCHAR *)name, length, state.scratch.work_path, 0, 0, 0, 1, &token);
+    if (r != PWP_OK) goto done;
     uint64_t observed[6]; memcpy(observed, entry(token)->identity, sizeof(observed));
     r = retire(token);
     if (r == PWP_OK) memcpy(words, observed, sizeof(observed));
+done:
+    pwp_clear(state.scratch.work_path, sizeof(state.scratch.work_path));
     return end_stage(r);
 }
 pwp_result pwp_win_exists(uint64_t directory, const uint16_t *name, size_t length, int *exists) {
     if (!exists) return PWP_ARGUMENT;
     *exists = 0;
     pwp_result r = begin(); if (r != PWP_OK) return r;
-    pwp_entry *p = entry(directory); WCHAR path[PWP_PATH_LIMIT]; uint64_t token = 0;
+    pwp_entry *p = entry(directory); uint64_t token = 0;
     pwp_original original = {0};
+    memset(state.scratch.work_path, 0, sizeof(state.scratch.work_path));
     if (!p || !p->public_handle || !original_capture(directory, &original) ||
-        !original_private_verify(&original) || !join_name(p, name, length, path)) return end_stage(PWP_POLICY);
-    pwp_entry *held = owned_file(directory, path);
+        !original_private_verify(&original) || !join_name(p, name, length, state.scratch.work_path)) {
+        r = PWP_POLICY; goto done;
+    }
+    pwp_entry *held = owned_file(directory, state.scratch.work_path);
     if (held) {
-        if (!verify(held) || !original_private_verify(&original)) return end_stage(PWP_POLICY);
-        *exists = 1; return end_stage(PWP_OK);
+        if (!verify(held) || !original_private_verify(&original)) { r = PWP_POLICY; goto done; }
+        *exists = 1; r = PWP_OK; goto done;
     }
     /* Unknown kind is queried on the actual opened handle; a failed file open is never inferred as a directory. */
-    r = open_relative_access(directory, (const WCHAR *)name, length, path, -1, 0, 0, 1,
+    r = open_relative_access(directory, (const WCHAR *)name, length, state.scratch.work_path, -1, 0, 0, 1,
                                0, 0, 0, 1, NULL, &token);
     /* Startup uses this observation before explicit creation. Only exact final-name missing+NULL,
      * completed probe retirement and fresh original-parent custody may become false. */
-    if (r == PWP_NOT_FOUND) return end_stage(original_private_verify(&original) ? PWP_OK : PWP_POLICY);
-    if (r != PWP_OK) return end_stage(r);
+    if (r == PWP_NOT_FOUND) { r = original_private_verify(&original) ? PWP_OK : PWP_POLICY; goto done; }
+    if (r != PWP_OK) goto done;
     r = retire(token);
     if (r == PWP_OK && !original_private_verify(&original)) r = PWP_POLICY;
     if (r == PWP_OK) *exists = 1;
+done:
+    pwp_clear(state.scratch.work_path, sizeof(state.scratch.work_path));
     return end_stage(r);
 }
 static pwp_result collect_names(uint64_t directory, pwp_entry *p, pwp_directory_names *names) {
@@ -1489,33 +1595,36 @@ static pwp_result collect_names(uint64_t directory, pwp_entry *p, pwp_directory_
     for (size_t i = 0; i < PWP_HANDLE_LIMIT; ++i)
         if (state.owner.slots[i].state == 2 && state.entries[i].parent == directory &&
             !regular_entry(&state.entries[i])) return PWP_POLICY;
-    _Alignas(8) unsigned char buffer[PWP_DIRECTORY_BUFFER_LIMIT];
     int complete = 0;
     for (size_t batch = 0; batch <= PWP_DIRECTORY_LIMIT+2; ++batch) {
-        memset(buffer, 0, sizeof(buffer));
+        memset(state.scratch.dir_buffer, 0, sizeof(state.scratch.dir_buffer));
         FILE_INFO_BY_HANDLE_CLASS kind = batch == 0 ? FileIdBothDirectoryRestartInfo : FileIdBothDirectoryInfo;
-        if (!GetFileInformationByHandleEx(raw(directory), kind, buffer, sizeof(buffer))) {
+        if (!GetFileInformationByHandleEx(raw(directory), kind, state.scratch.dir_buffer,
+                                          (DWORD)sizeof(state.scratch.dir_buffer))) {
             if (GetLastError() == ERROR_NO_MORE_FILES) { complete = 1; break; }
             r = PWP_OS; break;
         }
-        r = pwp_directory_decode(buffer, sizeof(buffer), names);
+        r = pwp_directory_decode(state.scratch.dir_buffer, sizeof(state.scratch.dir_buffer), names);
         if (r != PWP_OK) break;
     }
     if (r == PWP_OK && !complete) r = PWP_LIMIT;
     if (r == PWP_OK && !verify(p)) r = PWP_POLICY;
     /* Directory rows are not file custody. Independently open/read back each returned member before publication. */
+    memset(state.scratch.work_path, 0, sizeof(state.scratch.work_path));
     for (size_t i = 0; r == PWP_OK && i < names->count; ++i) {
-        WCHAR path[PWP_PATH_LIMIT]; uint64_t token = 0;
-        if (!join_name(p, names->names[i], names->lengths[i], path)) { r = PWP_POLICY; break; }
-        pwp_entry *held = owned_file(directory, path);
+        uint64_t token = 0;
+        if (!join_name(p, names->names[i], names->lengths[i], state.scratch.work_path)) { r = PWP_POLICY; break; }
+        pwp_entry *held = owned_file(directory, state.scratch.work_path);
         if (held) {
             if (!verify(held)) r = PWP_POLICY;
         } else {
-            r = open_relative(directory, (const WCHAR *)names->names[i], names->lengths[i], path, -1, 0, 0, 1, &token);
+            r = open_relative(directory, (const WCHAR *)names->names[i], names->lengths[i],
+                              state.scratch.work_path, -1, 0, 0, 1, &token);
             if (r == PWP_OK) r = retire(token);
         }
     }
-    pwp_clear(buffer, sizeof(buffer));
+    pwp_clear(state.scratch.work_path, sizeof(state.scratch.work_path));
+    pwp_clear(state.scratch.dir_buffer, sizeof(state.scratch.dir_buffer));
     if (r != PWP_OK) pwp_clear(names, sizeof(*names));
     return r;
 }
@@ -1579,12 +1688,16 @@ pwp_result pwp_win_read(uint64_t directory, const uint16_t *name, size_t length,
                         size_t maximum, pwp_buffer_action receive, void *context) {
     if (!receive || maximum > PWP_RECORD_LIMIT) return PWP_ARGUMENT;
     pwp_result r = begin(); if (r != PWP_OK) return r;
-    pwp_entry *p = entry(directory); WCHAR path[PWP_PATH_LIMIT];
-    if (!p || !p->public_handle || !verify(p) || !join_name(p, name, length, path)) return end_stage(PWP_POLICY);
-    pwp_entry *held = owned_file(directory, path);
-    if (held && !regular_entry(held)) return end_stage(PWP_POLICY);
-    pwp_read_output output = {directory, name, length, path, receive, context};
+    pwp_entry *p = entry(directory);
+    memset(state.scratch.work_path, 0, sizeof(state.scratch.work_path));
+    if (!p || !p->public_handle || !verify(p) ||
+        !join_name(p, name, length, state.scratch.work_path)) { r = PWP_POLICY; goto done; }
+    pwp_entry *held = owned_file(directory, state.scratch.work_path);
+    if (held && !regular_entry(held)) { r = PWP_POLICY; goto done; }
+    pwp_read_output output = {directory, name, length, state.scratch.work_path, receive, context};
     r = pwp_buffer_apply(maximum, read_and_receive, &output);
+done:
+    pwp_clear(state.scratch.work_path, sizeof(state.scratch.work_path));
     return end_stage(r);
 }
 /* New/existing locks share role verification; neither operation ever falls back to the other. */
@@ -1691,24 +1804,25 @@ static pwp_result fixed_lock(uint64_t directory, pwp_lease_role role, int create
     *lease = 0;
     if (!pwp_token_valid(directory)) return PWP_ARGUMENT;
     pwp_result r = begin(); if (r != PWP_OK) return r;
-    pwp_entry *parent = entry(directory); WCHAR path[PWP_PATH_LIMIT];
+    pwp_entry *parent = entry(directory);
     const WCHAR *name = lease_name(role);
+    memset(state.scratch.work_path, 0, sizeof(state.scratch.work_path));
     r = pwp_roles_lease_admit(&state.roles, &state.owner, directory, role);
-    if (r != PWP_OK) return end_stage(r);
-    if (!name) return end_stage(PWP_ARGUMENT);
+    if (r != PWP_OK) goto done;
+    if (!name) { r = PWP_ARGUMENT; goto done; }
     size_t length = wcslen(name);
     if (!lock_admission_verify(directory, role) ||
-        !join_name(parent, (const uint16_t *)name, length, path)) return end_stage(PWP_POLICY);
+        !join_name(parent, (const uint16_t *)name, length, state.scratch.work_path)) { r = PWP_POLICY; goto done; }
     /* Existing names are never opened/truncated/repaired by create; open-existing never creates them. */
-    if (owned_file(directory, path)) return end_stage(PWP_BUSY);
-    if (pwp_public_count(&state.owner) >= PWP_PUBLIC_HANDLE_LIMIT) return end_stage(PWP_LIMIT);
-    if (create) return end_stage(create_fixed_lock(directory, role, name, path, lease));
+    if (owned_file(directory, state.scratch.work_path)) { r = PWP_BUSY; goto done; }
+    if (pwp_public_count(&state.owner) >= PWP_PUBLIC_HANDLE_LIMIT) { r = PWP_LIMIT; goto done; }
+    if (create) { r = create_fixed_lock(directory, role, name, state.scratch.work_path, lease); goto done; }
     uint64_t token = 0;
-    r = open_relative(directory, name, length, path, 0, 0, 1, 1, &token);
-    if (r != PWP_OK) return end_stage(r);
+    r = open_relative(directory, name, length, state.scratch.work_path, 0, 0, 1, 1, &token);
+    if (r != PWP_OK) goto done;
     /* Existing-file lease admission preserves FILE_OPEN, shareAccess=0 and its original rights/flow.
      * Namespace creation is a separate composed path above; no create-after-failed-open fallback exists. */
-    pwp_lock_context context = {token, directory, role, path};
+    pwp_lock_context context = {token, directory, role, state.scratch.work_path};
     r = pwp_lock_finish(&state.owner, token, lock_verify, lock_flush, close_os, &context);
     if (r == PWP_OK) {
         r = pwp_roles_bind_lease(&state.roles, &state.owner, directory, role, token);
@@ -1716,6 +1830,8 @@ static pwp_result fixed_lock(uint64_t directory, pwp_lease_role role, int create
     }
     if (r == PWP_OK) { entry(token)->public_handle = 1; *lease = token; }
     if (state.owner.poisoned) state.failed = 1;
+done:
+    pwp_clear(state.scratch.work_path, sizeof(state.scratch.work_path));
     return end_stage(r);
 }
 pwp_result pwp_win_lock(uint64_t directory, const uint16_t *name, size_t length, uint64_t *lease) {
@@ -1771,20 +1887,21 @@ static int deletion_close(uintptr_t resource, void *context) {
 }
 static pwp_result request_delete_locked(uint64_t directory, const uint16_t *name, size_t length,
                                         const uint64_t *expected, size_t count, const pwp_role_grant *original) {
-    pwp_entry *parent = entry(directory); WCHAR path[PWP_PATH_LIMIT];
+    pwp_entry *parent = entry(directory); pwp_result r = PWP_POLICY;
+    memset(state.scratch.work_path, 0, sizeof(state.scratch.work_path));
     if (!parent || !parent->public_handle || !parent->directory || !verify(parent) ||
-        !pwp_expected_file(expected, count, parent->identity[1]) || !join_name(parent, name, length, path))
-        return PWP_POLICY;
+        !pwp_expected_file(expected, count, parent->identity[1]) ||
+        !join_name(parent, name, length, state.scratch.work_path)) goto done;
     pwp_role_grant grant;
-    pwp_result r = operation_grant(directory, original, &grant);
-    if (r != PWP_OK) return r;
-    if (!mutation_verify(&grant)) return PWP_POLICY;
+    r = operation_grant(directory, original, &grant);
+    if (r != PWP_OK) goto done;
+    if (!mutation_verify(&grant)) { r = PWP_POLICY; goto done; }
     /* Never borrow a live lock/stage handle, temporarily unlock it, or fall back to path deletion. */
-    if (owned_file(directory, path)) return PWP_POLICY;
+    if (owned_file(directory, state.scratch.work_path)) { r = PWP_POLICY; goto done; }
     uint64_t token = 0;
-    r = open_relative_access(directory, (const WCHAR *)name, length, path, 0, 0, 0, 1, 1, 0, 0,
+    r = open_relative_access(directory, (const WCHAR *)name, length, state.scratch.work_path, 0, 0, 0, 1, 1, 0, 0,
                                0, NULL, &token);
-    if (r != PWP_OK) return r; /* NOT_FOUND is an error, not successful absence. */
+    if (r != PWP_OK) goto done; /* NOT_FOUND is an error, not successful absence. */
     pwp_delete_native operation = {entry(token), raw(token), {0}, grant};
     memcpy(operation.expected, expected, sizeof(operation.expected));
     r = pwp_delete_intent_finish(&state.owner, token, deletion_verify, deletion_mark,
@@ -1793,6 +1910,8 @@ static pwp_result request_delete_locked(uint64_t directory, const uint16_t *name
     /* A mark/readback ambiguity stays quarantined even when CloseHandle returned success.
      * No retry, namespace-absence assertion, directory flush or transaction commit is implied. */
     if (state.owner.poisoned) state.failed = 1;
+done:
+    pwp_clear(state.scratch.work_path, sizeof(state.scratch.work_path));
     return r;
 }
 pwp_result pwp_win_request_delete(uint64_t directory, const uint16_t *name, size_t length,
@@ -1811,7 +1930,7 @@ typedef struct {
     pwp_entry *parent;
     HANDLE parent_handle;
     uint64_t directory_identity[PWP_IDENTITY_WORDS], expected[PWP_IDENTITY_WORDS];
-    WCHAR target_path[PWP_PATH_LIMIT];
+    WCHAR *target_path;
 } pwp_delete_record_native;
 static int delete_record_parent_check(void *opaque) {
     pwp_delete_record_native *c = opaque;
@@ -1876,6 +1995,8 @@ pwp_result pwp_win_delete_record(uint64_t directory, const uint16_t *name, size_
         count != PWP_IDENTITY_WORDS || !pwp_expected_file(expected, count, expected[1])) return PWP_ARGUMENT;
     pwp_result r = begin(); if (r != PWP_OK) return r;
     pwp_delete_record_native operation = {0}; pwp_record_delete deletion = {0};
+    memset(state.scratch.outer_path, 0, sizeof(state.scratch.outer_path));
+    operation.target_path = state.scratch.outer_path;
     memcpy(operation.expected, expected, sizeof(operation.expected));
     operation.directory = directory; operation.name = name; operation.length = length;
     operation.parent = entry(directory); operation.parent_handle = raw(directory);
@@ -1889,6 +2010,7 @@ pwp_result pwp_win_delete_record(uint64_t directory, const uint16_t *name, size_
     r = pwp_record_delete_apply(&deletion, delete_record_intent, delete_record_absent, delete_record_sync,
                                  delete_record_uncertain, &operation);
 done:
+    pwp_clear(state.scratch.outer_path, sizeof(state.scratch.outer_path));
     pwp_clear(&operation, sizeof(operation));
     return end_stage(r);
 }
@@ -1907,6 +2029,7 @@ pwp_result pwp_win_close(uint64_t token) {
         pwp_result r = pwp_roles_retire_all(&state.roles, &state.owner, close_os, NULL);
         if (r != PWP_OK) state.failed = 1;
         if (state.failed && r == PWP_OK) r = PWP_CLEANUP_UNKNOWN;
+        pwp_clear(&state.scratch, sizeof(state.scratch));
         state.terminal = r;
         return end(r);
     }

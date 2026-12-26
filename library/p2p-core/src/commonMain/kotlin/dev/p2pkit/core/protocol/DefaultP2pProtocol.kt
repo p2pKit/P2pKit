@@ -6,6 +6,7 @@ import dev.p2pkit.core.P2pMessage
 import dev.p2pkit.core.P2pSessionProfile
 import dev.p2pkit.core.internal.security.noise.NoiseSecureRawConnection
 import dev.p2pkit.core.reserveOrThrow
+import dev.p2pkit.core.security.PlatformSecureRandom
 import dev.p2pkit.core.transport.RawConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -20,7 +21,7 @@ import kotlin.random.Random
 internal class DefaultP2pProtocol(
     private val chunker: Chunker = Chunker(),
     private val clock: () -> Long,
-    private val random: Random = Random.Default,
+    private val random: Random = PlatformSecureRandom,
     private val logger: P2pLogger = P2pLogger.NoOp,
     private val version: Byte = ProtocolConstants.LEGACY_VERSION,
     private val sessionProfile: P2pSessionProfile? = null

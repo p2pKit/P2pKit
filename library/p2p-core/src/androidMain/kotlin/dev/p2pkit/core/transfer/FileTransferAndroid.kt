@@ -9,6 +9,7 @@ import dev.p2pkit.core.P2pSession
 import dev.p2pkit.core.internal.P2pSessionImpl
 import dev.p2pkit.core.internal.blockingFileReadDispatcher
 import dev.p2pkit.core.internal.security.Sha256Hasher
+import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import kotlinx.coroutines.CancellationException
@@ -19,6 +20,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.io.Buffer
 import kotlinx.io.RawSource
+import kotlinx.io.asSource
 
 /**
  * Send a file identified by a content [Uri] (typically from the Storage Access
@@ -94,6 +96,146 @@ public suspend fun P2pSession.sendFile(context: Context, uri: Uri): P2pFileTrans
         }
     }
     return sendFile(name = displayName, mimeType = mimeType, source = prepared)
+}
+
+/**
+ * Send a file from the local Android filesystem to the peer.
+ *
+ * Secure SDK sessions hash one opened file on [Dispatchers.IO], retain no
+ * stream while the offer is pending, and reopen [file] only after acceptance.
+ * Before sending any payload, the reopened descriptor's size and SHA-256 are
+ * verified against preparation, then that same descriptor is rewound. A path
+ * substitution or edit whose changed content is present at reopen fails as
+ * `SOURCE_CHANGED` without transmitting it. Verification reads at most the
+ * prepared length plus one byte, even if the source grows.
+ *
+ * Explicit legacy or third-party sessions retain the deprecated one-shot
+ * behavior. The transfer's [P2pFileTransfer.name] is `file.name`; the prepared
+ * size is measured while hashing rather than trusted from an earlier path stat.
+ *
+ * @throws IllegalArgumentException if [file] does not exist or is not a regular file
+ */
+public suspend fun P2pSession.sendFile(file: File): P2pFileTransfer =
+    sendFile(file = file, mimeType = null)
+
+/**
+ * Send a file from the local Android filesystem to the peer with an optional
+ * [mimeType] advertised in the offer.
+ *
+ * Follows the same preparation, reopen-verification, and legacy-fallback
+ * contract as `sendFile(file)`. Passing `null` for [mimeType] omits MIME type
+ * metadata from the offer; invalid MIME type strings are rejected during offer
+ * validation.
+ *
+ * @throws IllegalArgumentException if [file] does not exist or is not a regular file
+ */
+@Suppress("DEPRECATION")
+public suspend fun P2pSession.sendFile(file: File, mimeType: String?): P2pFileTransfer {
+    require(file.exists()) { "File does not exist: ${file.absolutePath}" }
+    require(file.isFile) { "Not a regular file: ${file.absolutePath}" }
+    if (this !is P2pSessionImpl || !usesAuthenticatedFileTransfer) {
+        val stream = file.inputStream()
+        val source = stream.asSource()
+        return try {
+            sendFile(file.name, stream.channel.size(), mimeType, source)
+        } catch (e: Throwable) {
+            runCatching { source.close() }
+            throw e
+        }
+    }
+    val prepared = withContext(blockingFileReadDispatcher()) { prepareAndroidFileSource(file) }
+    return sendFile(name = file.name, mimeType = mimeType, source = prepared)
+}
+
+/** No descriptor is retained while an offer is pending; every open validates its own handle. */
+internal fun prepareAndroidFileSource(
+    file: File,
+    openStream: () -> FileInputStream = { file.inputStream() }
+): PreparedFileSource {
+    val hash = openStream().use { hashAndroidFileInputStream(it) }
+    return object : PreparedFileSource {
+        override val sizeBytes: Long = hash.sizeBytes
+        override val sha256: Sha256Digest = hash.digest
+
+        override fun open(): RawSource {
+            val stream = openStream()
+            val source = AndroidBufferedFileInputRawSource(stream)
+            try {
+                if (hashAndroidFileInputStream(stream, expectedSizeBytes = hash.sizeBytes) != hash) {
+                    throw PreparedSourceChangedException("Prepared file changed before transmission")
+                }
+                stream.channel.position(0)
+                return source
+            } catch (failure: Throwable) {
+                try {
+                    source.close()
+                } catch (closeFailure: Throwable) {
+                    failure.addSuppressed(closeFailure)
+                }
+                throw failure
+            }
+        }
+    }
+}
+
+private const val ANDROID_FILE_BUFFER_BYTES: Int = 256 * 1024
+
+private fun hashAndroidFileInputStream(
+    stream: FileInputStream,
+    expectedSizeBytes: Long? = null
+): PreparedSourceHash {
+    val hasher = Sha256Hasher()
+    val scratch = ByteArray(ANDROID_FILE_BUFFER_BYTES)
+    var total = 0L
+    while (true) {
+        val request = if (expectedSizeBytes != null) {
+            val remaining = expectedSizeBytes - total
+            if (remaining == 0L) 1 else minOf(remaining, scratch.size.toLong()).toInt()
+        } else {
+            scratch.size
+        }
+        val read = stream.read(scratch, 0, request)
+        if (read == -1) break
+        check(read > 0) { "FileInputStream returned 0 bytes for a positive read request" }
+        if (expectedSizeBytes != null && read.toLong() > expectedSizeBytes - total) {
+            throw PreparedSourceChangedException("Prepared file grew before transmission")
+        }
+        hasher.update(scratch, 0, read)
+        total += read.toLong()
+    }
+    if (expectedSizeBytes != null && total != expectedSizeBytes) {
+        throw PreparedSourceChangedException("Prepared file shrank before transmission")
+    }
+    return PreparedSourceHash(total, hasher.finish())
+}
+
+private class AndroidBufferedFileInputRawSource(
+    private val stream: FileInputStream
+) : ByteArrayRawSource {
+    private var scratch: ByteArray? = null
+
+    override fun readInto(destination: ByteArray, offset: Int, maxBytes: Int): Int {
+        require(maxBytes >= 0 && offset >= 0 && offset <= destination.size - maxBytes) {
+            "Invalid destination range"
+        }
+        if (maxBytes == 0) return 0
+        return stream.read(destination, offset, maxBytes)
+    }
+
+    override fun readAtMostTo(sink: Buffer, byteCount: Long): Long {
+        require(byteCount >= 0L) { "byteCount ($byteCount) < 0" }
+        if (byteCount == 0L) return 0L
+        val buf = scratch ?: ByteArray(64 * 1024).also { scratch = it }
+        val toRead = minOf(byteCount, buf.size.toLong()).toInt()
+        val read = stream.read(buf, 0, toRead)
+        if (read == -1) return -1L
+        sink.write(buf, 0, read)
+        return read.toLong()
+    }
+
+    override fun close() {
+        stream.close()
+    }
 }
 
 private data class OpenedUriSource(

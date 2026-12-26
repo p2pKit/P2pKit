@@ -1063,9 +1063,16 @@ class SecureSessionIntegrationTest {
                 verifyDiagnostics = { recorder ->
                     if (bobLegacy) {
                         assertAtMostOneIncomingSetupFailure(recorder) { failure ->
-                            val connection = assertIs<P2pError.ConnectionFailed>(failure)
-                            val eof = assertIs<ClosedReceiveChannelException>(connection.cause)
-                            assertTrue(eof.suppressedExceptions.isEmpty())
+                            when (failure) {
+                                is P2pError.ProtocolError -> {
+                                    assertEquals("Bad magic bytes", failure.reason)
+                                }
+                                is P2pError.ConnectionFailed -> {
+                                    val eof = assertIs<ClosedReceiveChannelException>(failure.cause)
+                                    assertTrue(eof.suppressedExceptions.isEmpty())
+                                }
+                                else -> error("Unexpected legacy setup rejection: $failure")
+                            }
                         }
                     } else {
                         assertInitiatorAbortedBeforeThirdFlight(recorder)

@@ -35,22 +35,36 @@ import java.io.FileInputStream
  *
  * @throws IllegalArgumentException if [file] does not exist or is not a regular file
  */
+public suspend fun P2pSession.sendFile(file: File): P2pFileTransfer =
+    sendFile(file = file, mimeType = null)
+
+/**
+ * Send a file from the local filesystem to the peer with an optional
+ * [mimeType] advertised in the offer.
+ *
+ * Follows the same preparation, reopen-verification, and legacy-fallback
+ * contract as `sendFile(file)`. Passing `null` for [mimeType] omits MIME type
+ * metadata from the offer; invalid MIME type strings are rejected during offer
+ * validation.
+ *
+ * @throws IllegalArgumentException if [file] does not exist or is not a regular file
+ */
 @Suppress("DEPRECATION")
-public suspend fun P2pSession.sendFile(file: File): P2pFileTransfer {
+public suspend fun P2pSession.sendFile(file: File, mimeType: String?): P2pFileTransfer {
     require(file.exists()) { "File does not exist: ${file.absolutePath}" }
     require(file.isFile) { "Not a regular file: ${file.absolutePath}" }
     if (this !is P2pSessionImpl || !usesAuthenticatedFileTransfer) {
         val stream = file.inputStream()
         val source = stream.asSource()
         return try {
-            sendFile(file.name, stream.channel.size(), null, source)
+            sendFile(file.name, stream.channel.size(), mimeType, source)
         } catch (e: Throwable) {
             runCatching { source.close() }
             throw e
         }
     }
     val prepared = withContext(Dispatchers.IO) { prepareJvmFileSource(file) }
-    return sendFile(name = file.name, mimeType = null, source = prepared)
+    return sendFile(name = file.name, mimeType = mimeType, source = prepared)
 }
 
 /** No descriptor is retained while an offer is pending; every open validates its own handle. */

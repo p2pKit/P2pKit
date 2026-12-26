@@ -5,20 +5,23 @@ import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
-import kotlinx.coroutines.runBlocking
-import kotlinx.io.Buffer
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
-import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import kotlinx.io.Buffer
 
 /** Real staging streams and publication, with Android syscalls replaced at their host boundary. */
 class AndroidDurableFileDestinationAndroidHostTest {
@@ -104,6 +107,10 @@ class AndroidDurableFileDestinationAndroidHostTest {
         val prefix = tempPrefix(emojiAtBoundary)
         assertEquals(".p2pkit-${"a".repeat(47)}.", prefix)
         assertFalse(prefix.any { it.isHighSurrogate() || it.isLowSurrogate() })
+        assertEquals(
+            ".p2pkit-a_b_c_d_e_f_g_h_i_j_k_l_.",
+            tempPrefix("a/b\\c:d*e?f\"g<h>i|j\u0000k\nl\u007F")
+        )
 
         withTempDirectory("p2pkit-android-atomic-open-") { directory ->
             var attempts = 0
@@ -136,6 +143,7 @@ class AndroidDurableFileDestinationAndroidHostTest {
             val events = mutableListOf<String>()
             val destination = AndroidDurableFileDestination(
                 target = target,
+                lstat = ::hostAndroidLstat,
                 chmod = { path, mode ->
                     events += "chmod"
                     chmodForHost(path, mode)
@@ -176,6 +184,7 @@ class AndroidDurableFileDestinationAndroidHostTest {
             var openAttempts = 0
             val destination = AndroidDurableFileDestination(
                 target = target,
+                lstat = ::hostAndroidLstat,
                 chmod = { path, mode ->
                     assertEquals(0x180, mode)
                     assertTrue(File(path).isFile)
@@ -204,7 +213,7 @@ class AndroidDurableFileDestinationAndroidHostTest {
     fun abortBeforeOpenLeavesNoStagingAndPreservesTarget() = runBlocking {
         withTempDirectory("p2pkit-android-unused-") { directory ->
             val target = File(directory, "received.bin").also { it.writeText("existing") }
-            val destination = durableFileDestination(target)
+            val destination = AndroidDurableFileDestination(target, lstat = ::hostAndroidLstat)
 
             assertEquals(listOf(target.name), directory.list()?.sorted())
             destination.abort(cause = null)
@@ -225,6 +234,7 @@ class AndroidDurableFileDestinationAndroidHostTest {
             var openAttempts = 0
             val destination = AndroidDurableFileDestination(
                 target = target,
+                lstat = ::hostAndroidLstat,
                 chmod = ::chmodForHost,
                 openStream = {
                     openAttempts += 1
@@ -252,12 +262,14 @@ class AndroidDurableFileDestinationAndroidHostTest {
         withTempDirectory("p2pkit-android-capacity-") { directory ->
             val accepted = AndroidDurableFileDestination(
                 target = File(directory, "accepted.bin"),
+                lstat = ::hostAndroidLstat,
                 chmod = ::chmodForHost,
                 usableSpace = { 9L },
                 minimumFreeSpaceBytes = 5L
             )
             val rejected = AndroidDurableFileDestination(
                 target = File(directory, "rejected.bin"),
+                lstat = ::hostAndroidLstat,
                 chmod = ::chmodForHost,
                 usableSpace = { 9L },
                 minimumFreeSpaceBytes = 5L
@@ -286,6 +298,7 @@ class AndroidDurableFileDestinationAndroidHostTest {
             var deleteAttempts = 0
             val destination = AndroidDurableFileDestination(
                 target = target,
+                lstat = ::hostAndroidLstat,
                 chmod = ::chmodForHost,
                 closeSink = { opened ->
                     closeAttempts += 1
@@ -333,6 +346,7 @@ class AndroidDurableFileDestinationAndroidHostTest {
             var deleteAttempts = 0
             val destination = AndroidDurableFileDestination(
                 target = target,
+                lstat = ::hostAndroidLstat,
                 chmod = ::chmodForHost,
                 closeSink = { opened ->
                     closeAttempts += 1
@@ -365,6 +379,7 @@ class AndroidDurableFileDestinationAndroidHostTest {
             var deleteAttempts = 0
             val destination = AndroidDurableFileDestination(
                 target = target,
+                lstat = ::hostAndroidLstat,
                 chmod = ::chmodForHost,
                 closeSink = { opened ->
                     closeAttempts += 1
@@ -404,6 +419,7 @@ class AndroidDurableFileDestinationAndroidHostTest {
         var descriptor: FileDescriptor? = null
         return AndroidDurableFileDestination(
             target = target,
+            lstat = ::hostAndroidLstat,
             chmod = ::chmodForHost,
             rename = { staging, published ->
                 events += "rename"
@@ -443,6 +459,46 @@ class AndroidDurableFileDestinationAndroidHostTest {
         if (Files.getFileStore(staging).supportsFileAttributeView(PosixFileAttributeView::class.java)) {
             Files.setPosixFilePermissions(staging, PosixFilePermissions.fromString("rw-------"))
         }
+    }
+
+    @Test
+    fun durableFileDestinationRejectsPreexistingSymlinkBrokenSymlinkAndDirectoryTarget() = runBlocking {
+        withTempDirectory("p2pkit-android-unsafe-target-") { directory ->
+            val realFile = File(directory, "real.bin").also { it.writeText("keep") }
+            val symlinkTarget = File(directory, "target-link")
+            Files.createSymbolicLink(symlinkTarget.toPath(), realFile.toPath())
+            assertFailsWith<IllegalArgumentException> {
+                AndroidDurableFileDestination(symlinkTarget, lstat = ::hostAndroidLstat)
+            }
+
+            val brokenLink = File(directory, "broken-link")
+            Files.createSymbolicLink(brokenLink.toPath(), File(directory, "missing.bin").toPath())
+            assertFailsWith<IllegalArgumentException> {
+                AndroidDurableFileDestination(brokenLink, lstat = ::hostAndroidLstat)
+            }
+
+            val dirTarget = File(directory, "subdir").also { check(it.mkdir()) }
+            assertFailsWith<IllegalArgumentException> {
+                AndroidDurableFileDestination(dirTarget, lstat = ::hostAndroidLstat)
+            }
+            assertEquals("keep", realFile.readText())
+        }
+    }
+
+    private fun hostAndroidLstat(component: File): AndroidLstatOutcome = try {
+        val attributes = Files.readAttributes(
+            component.toPath(),
+            BasicFileAttributes::class.java,
+            LinkOption.NOFOLLOW_LINKS
+        )
+        AndroidLstatOutcome.Entry(
+            isDirectory = attributes.isDirectory,
+            isSymlink = attributes.isSymbolicLink,
+            uid = 0,
+            isRegularFile = attributes.isRegularFile
+        )
+    } catch (_: NoSuchFileException) {
+        AndroidLstatOutcome.NotFound
     }
 
     private inline fun withTempDirectory(prefix: String, block: (File) -> Unit) {

@@ -4,6 +4,7 @@ import dev.p2pkit.core.security.PlatformSecurityCryptography
 
 internal class SecureV2HandshakeDriver(
     private val cryptography: PlatformSecurityCryptography,
+    private val rekeyIntervalRecords: ULong = NOISE_TRANSPORT_REKEY_INTERVAL_RECORDS,
 ) {
     suspend fun establish(
         pump: SingleCollectorRawPump,
@@ -20,32 +21,28 @@ internal class SecureV2HandshakeDriver(
         try {
             val encodedLocalPreface = SecureV2Preface(role).encode()
             localPreface = encodedLocalPreface
-            val encodedRemotePreface = exchangePrefaces(pump, role, encodedLocalPreface)
-            remotePreface = encodedRemotePreface
-            val initiatorPreface = when (role) {
-                NoiseRole.Initiator -> encodedLocalPreface
-                NoiseRole.Responder -> encodedRemotePreface
-            }
-            val responderPreface = when (role) {
-                NoiseRole.Initiator -> encodedRemotePreface
-                NoiseRole.Responder -> encodedLocalPreface
-            }
-            val prologue = SecureV2Prologue.encode(appId, initiatorPreface, responderPreface)
-            try {
-                handshake = NoiseXXHandshake(
-                    role = role,
+            val activeHandshake = when (role) {
+                NoiseRole.Initiator -> establishInitiator(
+                    pump = pump,
+                    appId = appId,
                     localStatic = localStatic,
-                    ephemeralKeyPair = ::generateNoiseKeyPair,
-                    sha256 = cryptography::sha256,
-                    cryptography = cryptography,
-                    prologue = prologue,
+                    encodedLocalPreface = encodedLocalPreface,
+                    onRemotePreface = { remotePreface = it },
+                    onHandshakeCreated = { handshake = it },
+                    authorizeRemoteStatic = authorizeRemoteStatic,
                 )
-            } finally {
-                prologue.wipe()
+                NoiseRole.Responder -> establishResponder(
+                    pump = pump,
+                    appId = appId,
+                    localStatic = localStatic,
+                    encodedLocalPreface = encodedLocalPreface,
+                    onRemotePreface = { remotePreface = it },
+                    onHandshakeCreated = { handshake = it },
+                    authorizeRemoteStatic = authorizeRemoteStatic,
+                )
             }
 
-            runEmptyPayloadHandshake(pump, role, handshake, authorizeRemoteStatic)
-            result = handshake.takeResult()
+            result = activeHandshake.takeResult()
             val remoteStaticPublicKey = result.copyRemoteStaticPublicKey()
             val handshakeHash = result.copyHandshakeHash()
             val connection = NoiseSecureRawConnection(
@@ -75,54 +72,128 @@ internal class SecureV2HandshakeDriver(
         }
     }
 
-    private suspend fun exchangePrefaces(
+    private suspend fun establishInitiator(
         pump: SingleCollectorRawPump,
-        role: NoiseRole,
-        localPreface: ByteArray,
-    ): ByteArray = when (role) {
-        NoiseRole.Initiator -> {
-            pump.write(localPreface)
-            val remote = pump.readExactly(SECURE_V2_PREFACE_SIZE_BYTES)
-            try {
-                SecureV2Preface.decode(remote, NoiseRole.Responder)
-                remote
-            } catch (cause: Throwable) {
-                remote.wipe()
-                throw cause
+        appId: String,
+        localStatic: NoiseKeyPair,
+        encodedLocalPreface: ByteArray,
+        onRemotePreface: (ByteArray) -> Unit,
+        onHandshakeCreated: (NoiseXXHandshake) -> Unit,
+        authorizeRemoteStatic: suspend (ByteArray) -> Boolean,
+    ): NoiseXXHandshake {
+        val expectedResponderPreface = SecureV2Preface(NoiseRole.Responder).encode()
+        try {
+            val handshake = createHandshake(
+                role = NoiseRole.Initiator,
+                appId = appId,
+                localStatic = localStatic,
+                initiatorPreface = encodedLocalPreface,
+                responderPreface = expectedResponderPreface,
+            ).also(onHandshakeCreated)
+
+            // Pipeline [initiatorPreface (16B) | Msg 1 frame (34B)] in one 50B write (-1 RTT).
+            // Msg 1 contains only the ephemeral public key; static key and AppId are never
+            // revealed before validating responderPreface and authorizing the responder static key.
+            writePrefacedFlight(
+                pump = pump,
+                preface = encodedLocalPreface,
+                flight = SecureV2HandshakeFlight.InitiatorMessageOne,
+                message = handshake.writeMessage(ByteArray(0)),
+            )
+
+            val encodedRemotePreface = pump.readExactly(SECURE_V2_PREFACE_SIZE_BYTES)
+            onRemotePreface(encodedRemotePreface)
+            SecureV2Preface.decode(encodedRemotePreface, NoiseRole.Responder)
+            if (!encodedRemotePreface.contentEquals(expectedResponderPreface)) {
+                throw NoiseProtocolException("Responder preface did not match expected constant")
             }
-        }
-        NoiseRole.Responder -> {
-            val remote = pump.readExactly(SECURE_V2_PREFACE_SIZE_BYTES)
-            try {
-                SecureV2Preface.decode(remote, NoiseRole.Initiator)
-                pump.write(localPreface)
-                remote
-            } catch (cause: Throwable) {
-                remote.wipe()
-                throw cause
-            }
+
+            readFlight(pump, SecureV2HandshakeFlight.ResponderMessageTwo, handshake)
+            authorize(handshake, authorizeRemoteStatic)
+            writeFlight(
+                pump = pump,
+                flight = SecureV2HandshakeFlight.InitiatorMessageThree,
+                message = handshake.writeMessage(ByteArray(0)),
+            )
+            return handshake
+        } finally {
+            expectedResponderPreface.wipe()
         }
     }
 
-    private suspend fun runEmptyPayloadHandshake(
+    private suspend fun establishResponder(
         pump: SingleCollectorRawPump,
-        role: NoiseRole,
-        handshake: NoiseXXHandshake,
+        appId: String,
+        localStatic: NoiseKeyPair,
+        encodedLocalPreface: ByteArray,
+        onRemotePreface: (ByteArray) -> Unit,
+        onHandshakeCreated: (NoiseXXHandshake) -> Unit,
         authorizeRemoteStatic: suspend (ByteArray) -> Boolean,
-    ) {
-        when (role) {
-            NoiseRole.Initiator -> {
-                writeFlight(pump, SecureV2HandshakeFlight.InitiatorMessageOne, handshake.writeMessage(ByteArray(0)))
-                readFlight(pump, SecureV2HandshakeFlight.ResponderMessageTwo, handshake)
-                authorize(handshake, authorizeRemoteStatic)
-                writeFlight(pump, SecureV2HandshakeFlight.InitiatorMessageThree, handshake.writeMessage(ByteArray(0)))
-            }
-            NoiseRole.Responder -> {
-                readFlight(pump, SecureV2HandshakeFlight.InitiatorMessageOne, handshake)
-                writeFlight(pump, SecureV2HandshakeFlight.ResponderMessageTwo, handshake.writeMessage(ByteArray(0)))
-                readFlight(pump, SecureV2HandshakeFlight.InitiatorMessageThree, handshake)
-                authorize(handshake, authorizeRemoteStatic)
-            }
+    ): NoiseXXHandshake {
+        // Validate initiator preface before creating Noise state, running X25519, or emitting
+        // any bytes so invalid or downgrade peers fail closed with 0 bytes written and 0 Noise ops.
+        val encodedRemotePreface = pump.readExactly(SECURE_V2_PREFACE_SIZE_BYTES)
+        onRemotePreface(encodedRemotePreface)
+        SecureV2Preface.decode(encodedRemotePreface, NoiseRole.Initiator)
+
+        val handshake = createHandshake(
+            role = NoiseRole.Responder,
+            appId = appId,
+            localStatic = localStatic,
+            initiatorPreface = encodedRemotePreface,
+            responderPreface = encodedLocalPreface,
+        ).also(onHandshakeCreated)
+
+        val msg1FrameBytes =
+            SECURE_V2_HANDSHAKE_HEADER_SIZE_BYTES +
+                SecureV2HandshakeFlight.InitiatorMessageOne.bodySizeBytes
+        if (pump.hasBufferedBytes(msg1FrameBytes)) {
+            // Pipelined initiator: Msg 1 is already buffered, so coalesce
+            // [responderPreface (16B) | Msg 2 frame (98B)] into a single 114B write.
+            readFlight(pump, SecureV2HandshakeFlight.InitiatorMessageOne, handshake)
+            writePrefacedFlight(
+                pump = pump,
+                preface = encodedLocalPreface,
+                flight = SecureV2HandshakeFlight.ResponderMessageTwo,
+                message = handshake.writeMessage(ByteArray(0)),
+            )
+        } else {
+            // Sequential initiator (or fragmented stream): send responderPreface first so
+            // peers blocking on responderPreface before sending Msg 1 never deadlock.
+            pump.write(encodedLocalPreface)
+            readFlight(pump, SecureV2HandshakeFlight.InitiatorMessageOne, handshake)
+            writeFlight(
+                pump = pump,
+                flight = SecureV2HandshakeFlight.ResponderMessageTwo,
+                message = handshake.writeMessage(ByteArray(0)),
+            )
+        }
+
+        readFlight(pump, SecureV2HandshakeFlight.InitiatorMessageThree, handshake)
+        authorize(handshake, authorizeRemoteStatic)
+        return handshake
+    }
+
+    private fun createHandshake(
+        role: NoiseRole,
+        appId: String,
+        localStatic: NoiseKeyPair,
+        initiatorPreface: ByteArray,
+        responderPreface: ByteArray,
+    ): NoiseXXHandshake {
+        val prologue = SecureV2Prologue.encode(appId, initiatorPreface, responderPreface)
+        return try {
+            NoiseXXHandshake(
+                role = role,
+                localStatic = localStatic,
+                ephemeralKeyPair = ::generateNoiseKeyPair,
+                sha256 = cryptography::sha256,
+                cryptography = cryptography,
+                prologue = prologue,
+                rekeyIntervalRecords = rekeyIntervalRecords,
+            )
+        } finally {
+            prologue.wipe()
         }
     }
 
@@ -137,6 +208,28 @@ internal class SecureV2HandshakeDriver(
             }
         } finally {
             remoteStatic.wipe()
+        }
+    }
+
+    private suspend fun writePrefacedFlight(
+        pump: SingleCollectorRawPump,
+        preface: ByteArray,
+        flight: SecureV2HandshakeFlight,
+        message: ByteArray,
+    ) {
+        var frame: ByteArray? = null
+        var combined: ByteArray? = null
+        try {
+            frame = SecureV2EmptyHandshakeFrame.encode(flight, message)
+            combined = ByteArray(preface.size + frame.size).also { out ->
+                preface.copyInto(out, destinationOffset = 0)
+                frame.copyInto(out, destinationOffset = preface.size)
+            }
+            pump.write(combined)
+        } finally {
+            message.wipe()
+            frame?.wipe()
+            combined?.wipe()
         }
     }
 

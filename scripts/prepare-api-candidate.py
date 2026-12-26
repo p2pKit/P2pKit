@@ -20,7 +20,22 @@ import tempfile
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ".github/workflows/prepare-api-candidate.yml"
-SUPPORTED_MODULES = ("p2p-core", "p2p-rpc")
+MODULE_PACKAGES = {
+    "p2p-core": "dev.p2pkit.core",
+    "p2p-transport-lan": "dev.p2pkit.transport.lan",
+    "p2p-rpc": "dev.p2pkit.rpc",
+}
+SUPPORTED_MODULES = tuple(MODULE_PACKAGES)
+
+
+def dependency_verification_mode(environment=None):
+    env = os.environ if environment is None else environment
+    return "lenient" if env.get("DARWINKIT_IOS_ALL_ACTIVE") == "1" else "strict"
+
+
+def gradle_options(verification_mode="strict"):
+    require(verification_mode in ("strict", "lenient"), "VERIFICATION_MODE")
+    return tuple(verification_mode if arg == "strict" else arg for arg in GRADLE_OPTIONS)
 
 
 def api_files(module="p2p-core"):
@@ -103,8 +118,9 @@ def snapshot(root, module="p2p-core"):
 
 def api_bytes(root, module="p2p-core"):
     """Bounded dump-shape checks, not a replacement for the ABI compatibility tasks."""
+    require(module in SUPPORTED_MODULES, "MODULE")
     result = {}
-    package = "dev.p2pkit." + module.removeprefix("p2p-")
+    package = MODULE_PACKAGES[module]
     for name in api_files(module):
         raw, _ = regular_file(root, name, MAX_API_BYTES)
         text = raw.decode("utf-8")
@@ -139,10 +155,12 @@ def review_patch(before, after):
     return patch
 
 
-def execute(root, sha, output, temporary, *, run=subprocess.run, module="p2p-core"):
+def execute(root, sha, output, temporary, *, run=subprocess.run, module="p2p-core", environment=None):
     files = api_files(module)
     tasks = (f":{module}:updateKotlinAbi", f":{module}:updateAndroidAbi")
     prefix = module.removeprefix("p2p-")
+    verification_mode = dependency_verification_mode(environment)
+    options = gradle_options(verification_mode)
     root, temporary = root.resolve(strict=True), temporary.resolve(strict=True)
     output = output.absolute()
     require(output.parent.resolve(strict=True) == temporary and root != temporary and
@@ -165,7 +183,7 @@ def execute(root, sha, output, temporary, *, run=subprocess.run, module="p2p-cor
             require(run(["bash", str(candidate / "scripts" / check)], cwd=candidate,
                         stdin=subprocess.DEVNULL, check=False).returncode == 0, "PREREQUISITE_FAILED")
         try:
-            generated = run([str(candidate / "gradlew"), *GRADLE_OPTIONS, *tasks],
+            generated = run([str(candidate / "gradlew"), *options, *tasks],
                             cwd=candidate, stdin=subprocess.DEVNULL, check=False).returncode
         finally:
             stopped = run([str(candidate / "gradlew"), "--stop"], cwd=candidate,
@@ -186,9 +204,10 @@ def execute(root, sha, output, temporary, *, run=subprocess.run, module="p2p-cor
     require(source(root, sha) == identity and snapshot(root, module) == controller, "CONTROLLER_CHANGED")
     changes = [name for name in files if old_api[name] != new_api[name]]
     manifest = {
-        "schema": 1, "scope": prefix.upper() + "_API_CANDIDATE_REVIEW_ONLY", "module": module, "source": identity,
+        "schema": 1, "scope": prefix.upper().replace("-", "_") + "_API_CANDIDATE_REVIEW_ONLY",
+        "module": module, "source": identity,
         "workflow": {"path": WORKFLOW, "commit": sha}, "tasks": list(tasks),
-        "dependencyVerification": "strict", "dependencyWritesAllowed": False,
+        "dependencyVerification": verification_mode, "dependencyWritesAllowed": False,
         "requiresReviewBeforeApply": True, "releaseQualified": False,
         "outcome": "CHANGED" if changes else "UNCHANGED", "changedFiles": changes,
         "files": [{"path": name, "beforeSha256": hashlib.sha256(old_api[name]).hexdigest(),
@@ -228,7 +247,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         validate_request(args.source_sha, os.environ)
-        execute(ROOT, args.source_sha, args.output, Path(os.environ["RUNNER_TEMP"]), module=args.module)
+        execute(ROOT, args.source_sha, args.output, Path(os.environ["RUNNER_TEMP"]),
+                module=args.module, environment=os.environ)
     except (CandidateError, OSError, UnicodeError, subprocess.SubprocessError, KeyError) as error:
         code = str(error) if type(error) is CandidateError else type(error).__name__
         print("API_CANDIDATE FAIL " + code, file=sys.stderr)

@@ -743,6 +743,74 @@ failed:
     pwp_clear(directory_id, sizeof(directory_id));
     return result;
 }
+typedef struct {
+    uint64_t root, identity;
+    int result;
+} tight_stack_args;
+static pwp_result receive_tight_stack_names(const pwp_directory_names *names, void *opaque) {
+    unsigned *calls = opaque; ++*calls;
+    return names && names->count >= 2 ? PWP_OK : PWP_POLICY;
+}
+/* Runs the deepest nested Win32 custody paths (write_record create + cooperative replace ->
+ * held_lease_verify(VAULT) -> held_lease_verify(PROFILE) -> inspect_mode, directory inventory,
+ * and expected-ID delete_record) on a strictly 256 KiB reserved-stack worker thread (matching
+ * JVM -Xss256k). A regression to nested WCHAR[PWP_PATH_LIMIT] stack locals overflows this stack. */
+static DWORD WINAPI tight_stack_worker(void *opaque) {
+    tight_stack_args *args = opaque;
+    static const WCHAR record[] =
+        L"9999999999999999999999999999999999999999999999999999999999999999.aesgcm";
+    WCHAR pending[CANDIDATE_COMPONENT_CAPACITY];
+    uint64_t id_before[6] = {0}, id_after[6] = {0};
+    bytes_control copy = {0, 13}, read = {0, 29};
+    unsigned name_calls = 0; int exists = 0, result = SMOKE_CONTROL;
+    REQUIRE("tight-stack-create-pending-name", candidate_component(pending, 110));
+    EXPECT("tight-stack-write-create", pwp_win_write_record(args->identity, NAME(pending), NAME(record),
+        copy.expected_count, copy_synthetic, &copy, 0), PWP_OK);
+    REQUIRE("tight-stack-create-copy-once", copy.calls == 1);
+    EXPECT("tight-stack-create-identity", pwp_win_file_identity(args->identity, NAME(record), id_before), PWP_OK);
+    REQUIRE("tight-stack-replace-pending-name", candidate_component(pending, 111));
+    copy.calls = 0; copy.expected_count = 29;
+    EXPECT("tight-stack-write-replace", pwp_win_write_record(args->identity, NAME(pending), NAME(record),
+        copy.expected_count, copy_synthetic, &copy, 1), PWP_OK);
+    REQUIRE("tight-stack-replace-copy-once", copy.calls == 1);
+    EXPECT("tight-stack-replace-identity", pwp_win_file_identity(args->identity, NAME(record), id_after), PWP_OK);
+    REQUIRE("tight-stack-replace-new-id", id_before[1] == id_after[1] &&
+        (id_before[2] != id_after[2] || id_before[3] != id_after[3]));
+    EXPECT("tight-stack-read", pwp_win_read(args->identity, NAME(record), read.expected_count,
+        receive_synthetic, &read), PWP_OK);
+    REQUIRE("tight-stack-read-once", read.calls == 1);
+    EXPECT("tight-stack-root-names", pwp_win_names(args->root, receive_tight_stack_names, &name_calls), PWP_OK);
+    REQUIRE("tight-stack-root-names-once", name_calls == 1);
+    EXPECT("tight-stack-delete-record", pwp_win_delete_record(args->identity, NAME(record), id_after, 6), PWP_OK);
+    EXPECT("tight-stack-deleted-absent", pwp_win_exists(args->identity, NAME(record), &exists), PWP_OK);
+    REQUIRE("tight-stack-deleted-confirmed", !exists);
+    result = SMOKE_OK;
+failed:
+    pwp_clear(id_before, sizeof(id_before)); pwp_clear(id_after, sizeof(id_after));
+    args->result = result;
+    return (DWORD)result;
+}
+static int run_tight_stack_controls(uint64_t root, uint64_t identity) {
+    tight_stack_args args = {root, identity, SMOKE_CONTROL};
+    owned_handle thread = {0};
+    int result = SMOKE_CONTROL;
+    /* Reserve strictly 256 KiB of stack address space (matching JVM -Xss256k). */
+    thread.handle = CreateThread(NULL, 256u * 1024u, tight_stack_worker, &args,
+                                 STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    if (!condition("tight-stack-worker-created", thread.handle != NULL)) goto done;
+    if (WaitForSingleObject(thread.handle, 10000u) != WAIT_OBJECT_0) deadline_exit();
+    DWORD exit_code = STILL_ACTIVE;
+    if (!condition("tight-stack-worker-exit-ok",
+                   GetExitCodeThread(thread.handle, &exit_code) &&
+                   exit_code == (DWORD)SMOKE_OK && args.result == SMOKE_OK)) {
+        result = args.result == SMOKE_CLEANUP_UNKNOWN ? SMOKE_CLEANUP_UNKNOWN : SMOKE_CONTROL;
+        goto done;
+    }
+    result = SMOKE_OK;
+done:
+    if (!close_owned(&thread)) result = SMOKE_CLEANUP_UNKNOWN;
+    return result;
+}
 static int run_controls(void) {
     static const WCHAR profile[] = L"profile.lock", vault[] = L"vault.lock", identity[] = L"identity";
     static const WCHAR header[] = L"profile.header";
@@ -963,6 +1031,8 @@ static int run_controls(void) {
     if (write_result != SMOKE_OK) { result = write_result; goto failed; }
     int delete_result = run_delete_controls(root, p, id, &v);
     if (delete_result != SMOKE_OK) { result = delete_result; goto failed; }
+    int stack_result = run_tight_stack_controls(root, id);
+    if (stack_result != SMOKE_OK) { result = stack_result; goto failed; }
     EXPECT("renamed-root-directory-sync", pwp_win_sync_directory(root), PWP_OK);
     EXPECT("renamed-identity-directory-sync", pwp_win_sync_directory(id), PWP_OK);
     REQUIRE("terminal-root-stage-name", stage_component(root_stage_name, 11));

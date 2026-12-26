@@ -3,6 +3,7 @@ package dev.p2pkit.core.transfer
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -105,6 +106,444 @@ class OwnedStagingDirectoryJvmTest {
         assertTrue(directory.isDirectory)
         assertFailsWith<IllegalArgumentException> { durableFileDestination(File(parent, "target"), directory, 0) }
         assertTrue(stage.listFiles()!!.isEmpty())
+    }
+
+    @Test
+    fun preexistingSymlinkBrokenSymlinkDirectoryAndSpecialTargetAreRejected() = withDirectories { parent, stage ->
+        val realFile = File(parent, "real.bin").also { it.writeText("keep") }
+        val symlinkTarget = File(parent, "target-link")
+        Files.createSymbolicLink(symlinkTarget.toPath(), realFile.toPath())
+        assertFailsWith<IllegalArgumentException> { durableFileDestination(symlinkTarget) }
+        assertFailsWith<IllegalArgumentException> { durableFileDestination(symlinkTarget, stage, 0) }
+
+        val brokenLink = File(parent, "broken-link")
+        Files.createSymbolicLink(brokenLink.toPath(), File(parent, "does-not-exist").toPath())
+        assertFailsWith<IllegalArgumentException> { durableFileDestination(brokenLink) }
+        assertFailsWith<IllegalArgumentException> { durableFileDestination(brokenLink, stage, 0) }
+
+        val directoryTarget = File(parent, "dir-target").also { check(it.mkdir()) }
+        assertFailsWith<IllegalArgumentException> { durableFileDestination(directoryTarget) }
+        assertFailsWith<IllegalArgumentException> { durableFileDestination(directoryTarget, stage, 0) }
+
+        val junctionTarget = File(parent, "junction-target")
+        val junctionProbe = FakeJvmPathProbe(
+            attributes = mapOf(
+                junctionTarget.toPath().toAbsolutePath() to JvmPathAttributes(
+                    isDirectory = false,
+                    isSymbolicLink = false,
+                    isOther = true
+                )
+            )
+        )
+        assertFailsWith<IllegalArgumentException> {
+            JvmDurableFileDestination(junctionTarget, pathProbe = junctionProbe)
+        }
+        assertEquals("keep", realFile.readText())
+        assertTrue(stage.listFiles()!!.isEmpty())
+    }
+
+    @Test
+    fun darwinRewritesVerifiedRootOwnedSystemPrefixesAndPreservesTail() = withDirectories { parent, _ ->
+        val root = parent.toPath().root
+        for (prefix in listOf("var", "tmp", "etc")) {
+            for (linkTarget in listOf("private/$prefix", "/private/$prefix")) {
+                for (osName in listOf("Mac OS X", "Darwin")) {
+                    val raw = root.resolve(prefix).resolve("folders").resolve("ab").resolve("stage")
+                    val rewritten = root.resolve("private").resolve(prefix)
+                        .resolve("folders").resolve("ab").resolve("stage")
+                    val targetParent = root.resolve("private").resolve(prefix)
+                        .resolve("folders").resolve("ab")
+                    val probe = darwinProbe(root, prefix, linkTarget, raw, rewritten, targetParent)
+                    val resolved = resolveJvmStagingDirectory(
+                        stagingDirectory = raw.toFile(),
+                        parent = targetParent.toFile(),
+                        operatingSystemName = osName,
+                        probe = probe
+                    )
+                    assertEquals(rewritten.toFile(), resolved)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun darwinRejectsUntrustedPrefixTraversalTailSymlinksAndLinuxNeverRewrites() = withDirectories { parent, _ ->
+        val root = parent.toPath().root
+        val raw = root.resolve("var").resolve("folders").resolve("ab").resolve("stage")
+        val rewritten = root.resolve("private").resolve("var").resolve("folders").resolve("ab").resolve("stage")
+        val targetParent = root.resolve("private").resolve("var").resolve("folders").resolve("ab")
+
+        // Linux must never rewrite /var -> /private/var even when root-owned.
+        val validDarwin = darwinProbe(root, "var", "private/var", raw, rewritten, targetParent)
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(raw.toFile(), targetParent.toFile(), "Linux", validDarwin)
+        }
+
+        // Non-root /var symlink rejected.
+        val nonRootAlias = darwinProbe(root, "var", "private/var", raw, rewritten, targetParent, aliasUid = 501)
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(raw.toFile(), targetParent.toFile(), "Mac OS X", nonRootAlias)
+        }
+
+        // Unexpected /var symlink target rejected.
+        val badTarget = darwinProbe(root, "var", "/evil/var", raw, rewritten, targetParent)
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(raw.toFile(), targetParent.toFile(), "Mac OS X", badTarget)
+        }
+
+        // /private owned by non-root or symlink rejected.
+        val nonRootPrivate = darwinProbe(root, "var", "private/var", raw, rewritten, targetParent, privateUid = 501)
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(raw.toFile(), targetParent.toFile(), "Mac OS X", nonRootPrivate)
+        }
+        val symlinkPrivate = darwinProbe(
+            root, "var", "private/var", raw, rewritten, targetParent,
+            privateAttrs = JvmPathAttributes(isDirectory = false, isSymbolicLink = true, isOther = false)
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(raw.toFile(), targetParent.toFile(), "Mac OS X", symlinkPrivate)
+        }
+
+        // /private/var owned by non-root rejected.
+        val nonRootPrivateFirst = darwinProbe(
+            root, "var", "private/var", raw, rewritten, targetParent, privateFirstUid = 501
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(raw.toFile(), targetParent.toFile(), "Mac OS X", nonRootPrivateFirst)
+        }
+
+        // Parent traversal right after prefix (/var/../private/var/stage) must not rewrite.
+        val immediateDotDot = root.resolve("var").resolve("..").resolve("private").resolve("var").resolve("stage")
+        val immediateDotDotProbe = darwinProbe(
+            root, "var", "private/var", immediateDotDot, rewritten, targetParent
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(
+                immediateDotDot.toFile(), targetParent.toFile(), "Mac OS X", immediateDotDotProbe
+            )
+        }
+
+        // Symlink inside tail (with or without `..`) must not be normalized away.
+        val rawTailLink = root.resolve("var").resolve("folders").resolve("link").resolve("..").resolve("stage")
+        val rewrittenTailLink = root.resolve("private").resolve("var")
+            .resolve("folders").resolve("link").resolve("..").resolve("stage")
+        val tailProbe = darwinProbe(
+            root, "var", "private/var", rawTailLink, rewrittenTailLink, targetParent,
+            extraAttributes = mapOf(
+                root.resolve("private").resolve("var").resolve("folders").resolve("link") to
+                    JvmPathAttributes(isDirectory = false, isSymbolicLink = true, isOther = false)
+            )
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(rawTailLink.toFile(), targetParent.toFile(), "Mac OS X", tailProbe)
+        }
+    }
+
+    @Test
+    fun windowsAllowsShortNamesAndVerifiedVolumeMountPoints() = withDirectories { parent, stage ->
+        val root = parent.toPath().root
+
+        // 8.3 short path where realNoFollow == realFollow resolves to long canonical path.
+        val shortPath = parent.toPath().resolve("RUNNER~1").resolve("stage")
+        val longPath = parent.toPath().resolve("runneradmin").resolve("stage")
+        val shortProbe = windowsProbe(
+            path = shortPath,
+            parentPath = parent.toPath(),
+            stores = allAncestorsMap(shortPath, "vol-c") + mapOf(
+                parent.toPath() to "vol-c",
+                longPath to "vol-c"
+            ),
+            realFollow = mapOf(shortPath to longPath),
+            realNoFollow = mapOf(shortPath to longPath),
+        )
+        assertEquals(
+            longPath.toFile(),
+            resolveJvmStagingDirectory(shortPath.toFile(), parent, "Windows 11", shortProbe)
+        )
+
+        // Folder-mounted Dev Drive where realFollow(mount) == realNoFollow(mount).
+        val mount = parent.toPath().resolve("DevDrive")
+        val mountedStage = mount.resolve("stage")
+        val mountedParent = mount.resolve("downloads")
+        val mountSameRealProbe = windowsProbe(
+            path = mountedStage,
+            parentPath = mountedParent,
+            overrides = mapOf(
+                mount to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true)
+            ),
+            stores = allAncestorsMap(parent.toPath(), "vol-c") + mapOf(
+                mount to "vol-dev",
+                mountedStage to "vol-dev",
+                mountedParent to "vol-dev"
+            ),
+            realFollow = mapOf(mount to mount, mountedStage to mountedStage),
+            realNoFollow = mapOf(mount to mount, mountedStage to mountedStage),
+        )
+        assertEquals(
+            mountedStage.toFile(),
+            resolveJvmStagingDirectory(mountedStage.toFile(), mountedParent.toFile(), "Windows 11", mountSameRealProbe)
+        )
+
+        // Folder-mounted volume whose realFollow resolves to a volume root (nameCount == 0).
+        val volumeRootStage = root.resolve("stage")
+        val mountVolumeRootProbe = windowsProbe(
+            path = mountedStage,
+            parentPath = mountedParent,
+            overrides = mapOf(
+                mount to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true)
+            ),
+            stores = allAncestorsMap(parent.toPath(), "vol-c") + mapOf(
+                mount to "vol-dev",
+                mountedStage to "vol-dev",
+                mountedParent to "vol-dev",
+                volumeRootStage to "vol-dev"
+            ),
+            realFollow = mapOf(mount to root, mountedStage to volumeRootStage),
+            realNoFollow = mapOf(mount to mount, mountedStage to mountedStage),
+        )
+        assertEquals(
+            volumeRootStage.toFile(),
+            resolveJvmStagingDirectory(
+                mountedStage.toFile(), mountedParent.toFile(), "Windows 11", mountVolumeRootProbe
+            )
+        )
+
+        // Root component itself reporting isOther == true is allowed (component.parent == null).
+        val rootOtherProbe = windowsProbe(
+            path = stage.toPath(),
+            parentPath = parent.toPath(),
+            overrides = mapOf(
+                root to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true)
+            ),
+            stores = allAncestorsMap(stage.toPath(), "vol-c"),
+            realFollow = mapOf(stage.toPath() to stage.toPath()),
+            realNoFollow = mapOf(stage.toPath() to stage.toPath()),
+        )
+        assertEquals(
+            stage,
+            resolveJvmStagingDirectory(stage, parent, "Windows 11", rootOtherProbe)
+        )
+    }
+
+    @Test
+    fun windowsRejectsLeafMountPointJunctionsSymlinksAndMismatchedStores() = withDirectories { parent, _ ->
+        val mount = parent.toPath().resolve("DevDrive")
+        val mountedStage = mount.resolve("stage")
+        val mountedParent = mount.resolve("downloads")
+
+        // Leaf itself is isOther (mount point or junction) -> rejected.
+        val leafMountProbe = windowsProbe(
+            path = mount,
+            parentPath = mountedParent,
+            overrides = mapOf(
+                mount to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true)
+            ),
+            stores = allAncestorsMap(parent.toPath(), "vol-c") + mapOf(
+                mount to "vol-dev",
+                mountedParent to "vol-dev"
+            ),
+            realFollow = mapOf(mount to mount),
+            realNoFollow = mapOf(mount to mount),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(mount.toFile(), mountedParent.toFile(), "Windows 11", leafMountProbe)
+        }
+
+        // Same-volume directory junction on ancestor -> rejected.
+        val sameVolumeJunctionProbe = windowsProbe(
+            path = mountedStage,
+            parentPath = mountedParent,
+            overrides = mapOf(
+                mount to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true)
+            ),
+            stores = allAncestorsMap(mountedStage, "vol-c") + mapOf(mountedParent to "vol-c"),
+            realFollow = mapOf(mount to mount, mountedStage to mountedStage),
+            realNoFollow = mapOf(mount to mount, mountedStage to mountedStage),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(
+                mountedStage.toFile(), mountedParent.toFile(), "Windows 11", sameVolumeJunctionProbe
+            )
+        }
+
+        // Cross-volume directory junction to a non-root subdirectory -> rejected.
+        val redirectedTarget = parent.toPath().resolve("other-volume").resolve("subdir")
+        val crossVolumeSubdirJunction = windowsProbe(
+            path = mountedStage,
+            parentPath = mountedParent,
+            overrides = mapOf(
+                mount to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true)
+            ),
+            stores = allAncestorsMap(parent.toPath(), "vol-c") + mapOf(
+                mount to "vol-d",
+                mountedStage to "vol-d",
+                mountedParent to "vol-d"
+            ),
+            realFollow = mapOf(mount to redirectedTarget, mountedStage to redirectedTarget.resolve("stage")),
+            realNoFollow = mapOf(mount to mount, mountedStage to mountedStage),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(
+                mountedStage.toFile(), mountedParent.toFile(), "Windows 11", crossVolumeSubdirJunction
+            )
+        }
+
+        // Symlink above a valid volume mount point -> rejected.
+        val symlinkAboveMount = windowsProbe(
+            path = mountedStage,
+            parentPath = mountedParent,
+            overrides = mapOf(
+                mount to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true),
+                parent.toPath() to JvmPathAttributes(isDirectory = true, isSymbolicLink = true, isOther = false)
+            ),
+            stores = allAncestorsMap(parent.toPath(), "vol-c") + mapOf(
+                mount to "vol-dev",
+                mountedStage to "vol-dev",
+                mountedParent to "vol-dev"
+            ),
+            realFollow = mapOf(mount to mount, mountedStage to mountedStage),
+            realNoFollow = mapOf(mount to mount, mountedStage to mountedStage),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(
+                mountedStage.toFile(), mountedParent.toFile(), "Windows 11", symlinkAboveMount
+            )
+        }
+
+        // Staging on mounted volume while target parent is on host volume -> rejected.
+        val crossStoreTarget = windowsProbe(
+            path = mountedStage,
+            parentPath = parent.toPath(),
+            overrides = mapOf(
+                mount to JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = true)
+            ),
+            stores = allAncestorsMap(parent.toPath(), "vol-c") + mapOf(
+                mount to "vol-dev",
+                mountedStage to "vol-dev"
+            ),
+            realFollow = mapOf(mount to mount, mountedStage to mountedStage),
+            realNoFollow = mapOf(mount to mount, mountedStage to mountedStage),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(mountedStage.toFile(), parent, "Windows 11", crossStoreTarget)
+        }
+
+        // Unflagged redirect (realNoFollow != realFollow with no mount point) -> rejected.
+        val unflaggedRedirect = windowsProbe(
+            path = mountedStage,
+            parentPath = mountedParent,
+            stores = allAncestorsMap(mountedStage, "vol-c") + mapOf(mountedParent to "vol-c"),
+            realFollow = mapOf(mountedStage to redirectedTarget),
+            realNoFollow = mapOf(mountedStage to mountedStage),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            resolveJvmStagingDirectory(mountedStage.toFile(), mountedParent.toFile(), "Windows 11", unflaggedRedirect)
+        }
+    }
+
+    private fun darwinProbe(
+        root: Path,
+        prefix: String,
+        linkTarget: String,
+        rawPath: Path,
+        rewrittenPath: Path,
+        targetParent: Path,
+        aliasUid: Int = 0,
+        privateUid: Int = 0,
+        privateFirstUid: Int = 0,
+        privateAttrs: JvmPathAttributes = JvmPathAttributes(
+            isDirectory = true, isSymbolicLink = false, isOther = false
+        ),
+        extraAttributes: Map<Path, JvmPathAttributes> = emptyMap(),
+    ): FakeJvmPathProbe {
+        val plainDir = JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = false)
+        val aliasPath = root.resolve(prefix)
+        val privatePath = root.resolve("private")
+        val privateFirstPath = privatePath.resolve(prefix)
+        val attrs = mutableMapOf<Path, JvmPathAttributes>()
+        addAncestors(attrs, rawPath, plainDir)
+        addAncestors(attrs, rewrittenPath, plainDir)
+        attrs[aliasPath] = JvmPathAttributes(isDirectory = false, isSymbolicLink = true, isOther = false)
+        attrs[privatePath] = privateAttrs
+        attrs[privateFirstPath] = plainDir
+        attrs.putAll(extraAttributes)
+        val uids = mapOf(
+            aliasPath to aliasUid,
+            privatePath to privateUid,
+            privateFirstPath to privateFirstUid
+        )
+        return FakeJvmPathProbe(
+            attributes = attrs,
+            uids = uids,
+            symlinkTargets = mapOf(aliasPath to linkTarget),
+            stores = mapOf(rewrittenPath to "apfs-root", targetParent to "apfs-root", rawPath to "apfs-root"),
+            canonicalFiles = mapOf(rewrittenPath.toFile() to rewrittenPath.toFile()),
+            posixRoot = true
+        )
+    }
+
+    private fun windowsProbe(
+        path: Path,
+        parentPath: Path,
+        overrides: Map<Path, JvmPathAttributes> = emptyMap(),
+        stores: Map<Path, Any>,
+        realFollow: Map<Path, Path>,
+        realNoFollow: Map<Path, Path>,
+    ): FakeJvmPathProbe {
+        val plainDir = JvmPathAttributes(isDirectory = true, isSymbolicLink = false, isOther = false)
+        val attrs = mutableMapOf<Path, JvmPathAttributes>()
+        addAncestors(attrs, path, plainDir)
+        addAncestors(attrs, parentPath, plainDir)
+        attrs.putAll(overrides)
+        return FakeJvmPathProbe(
+            attributes = attrs,
+            stores = stores,
+            realFollow = realFollow,
+            realNoFollow = realNoFollow,
+        )
+    }
+
+    private fun addAncestors(
+        target: MutableMap<Path, JvmPathAttributes>,
+        path: Path,
+        attributes: JvmPathAttributes,
+    ) {
+        var current: Path? = path
+        while (current != null) {
+            target[current] = attributes
+            current = current.parent
+        }
+    }
+
+    private fun allAncestorsMap(path: Path, store: Any): Map<Path, Any> {
+        val result = mutableMapOf<Path, Any>()
+        var current: Path? = path
+        while (current != null) {
+            result[current] = store
+            current = current.parent
+        }
+        return result
+    }
+
+    private class FakeJvmPathProbe(
+        private val attributes: Map<Path, JvmPathAttributes> = emptyMap(),
+        private val uids: Map<Path, Int> = emptyMap(),
+        private val symlinkTargets: Map<Path, String> = emptyMap(),
+        private val stores: Map<Path, Any> = emptyMap(),
+        private val realFollow: Map<Path, Path> = emptyMap(),
+        private val realNoFollow: Map<Path, Path> = emptyMap(),
+        private val canonicalFiles: Map<File, File> = emptyMap(),
+        private val posixRoot: Boolean = false,
+    ) : JvmStagingPathProbe {
+        override fun readAttributesOrNull(path: Path): JvmPathAttributes? = attributes[path]
+        override fun unixUidOrNull(path: Path): Int? = uids[path]
+        override fun readSymbolicLinkTargetOrNull(path: Path): String? = symlinkTargets[path]
+        override fun fileStoreIdentity(path: Path): Any =
+            stores[path] ?: error("Unexpected fileStoreIdentity query: $path")
+        override fun toRealPath(path: Path, followLinks: Boolean): Path =
+            (if (followLinks) realFollow[path] else realNoFollow[path]) ?: path
+        override fun canonicalFile(file: File): File = canonicalFiles[file] ?: file
+        override fun isPosixRoot(root: Path): Boolean = posixRoot || root.toString() == "/"
     }
 
     // Model a platform whose File canonicalization keeps a real symbolic link's

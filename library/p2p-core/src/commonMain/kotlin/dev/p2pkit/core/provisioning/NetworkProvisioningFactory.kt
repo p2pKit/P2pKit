@@ -85,4 +85,12 @@ public class ProvisioningContext public constructor(
      * for explicit cleanup.
      */
     public val parentJob: Job? = null
-)
+) {
+    override fun toString(): String =
+        "ProvisioningContext(" +
+            "appId=$appId, " +
+            "config=$config, " +
+            "hasLocalFingerprint=${localFingerprint != null}, " +
+            "hasLocalPairingQr=${localPairingQr != null}, " +
+            "hasParentJob=${parentJob != null})"
+}

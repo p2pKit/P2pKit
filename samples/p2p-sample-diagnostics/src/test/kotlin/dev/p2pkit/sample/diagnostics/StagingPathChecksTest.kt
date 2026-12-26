@@ -4,6 +4,7 @@ import dev.p2pkit.core.transfer.durableFileDestination
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -110,6 +111,102 @@ class StagingPathChecksTest {
         assertEquals(0, factories)
         assertTrue(target.exists())
         assertEquals(listOf(target), inbox.listFiles()!!.toList())
+    }
+
+    @Test
+    fun windowsAllowsVerifiedVolumeMountPointOnStrictAncestorOnly() = withInbox { inbox ->
+        val work = File(inbox, "work")
+        val devDrive = File(work, "devdrive")
+        val sub = File(devDrive, "sub")
+        val part = File(sub, "ownership")
+        val mountPath = devDrive.toPath().toAbsolutePath()
+        val rootPath = mountPath.root
+
+        // 1. Genuine Windows volume mount point with no drive letter (realFollow == realNoFollow).
+        val selfResolvingProbe = FakeJvmStagingPathProbe(
+            mountPoint = mountPath,
+            mountAttrs = JvmStagingPathAttributes(
+                isDirectory = true, isRegularFile = false, isSymbolicLink = false, isOther = true
+            ),
+            mountStore = "store-devdrive",
+            mountRealFollow = mountPath,
+            leafPath = part.toPath().toAbsolutePath(),
+        )
+        assertTrue(isPlainJvmStagingPathWithProbe(part, "Windows 11", selfResolvingProbe))
+        assertTrue(isPlainJvmStagingPathWithProbe(sub, "Windows 11", selfResolvingProbe))
+        // Non-Windows platforms never accept isOther on any component.
+        assertFalse(isPlainJvmStagingPathWithProbe(part, "Linux", selfResolvingProbe))
+        assertFalse(isPlainJvmStagingPathWithProbe(part, "Mac OS X", selfResolvingProbe))
+        // Volume mount point at the leaf itself is rejected even on Windows.
+        assertFalse(isPlainJvmStagingPathWithProbe(devDrive, "Windows 11", selfResolvingProbe))
+
+        // 2. Genuine Windows volume mount point resolving to a volume root (nameCount == 0).
+        val rootResolvingProbe = selfResolvingProbe.copy(mountRealFollow = rootPath)
+        assertTrue(isPlainJvmStagingPathWithProbe(part, "Windows 11", rootResolvingProbe))
+
+        // 3. Same-volume directory junction (same FileStore as parent) is rejected on Windows.
+        val sameVolumeJunction = selfResolvingProbe.copy(mountStore = "store-os")
+        assertFalse(isPlainJvmStagingPathWithProbe(part, "Windows 11", sameVolumeJunction))
+
+        // 4. Cross-volume subdirectory junction (realFollow != realNoFollow && nameCount > 0) is rejected.
+        val crossVolumeSubdirJunction = selfResolvingProbe.copy(
+            mountRealFollow = File(inbox, "other/subdir").toPath().toAbsolutePath()
+        )
+        assertFalse(isPlainJvmStagingPathWithProbe(part, "Windows 11", crossVolumeSubdirJunction))
+
+        // 5. Symbolic link across a FileStore boundary is still rejected on Windows.
+        val crossVolumeSymlink = selfResolvingProbe.copy(
+            mountAttrs = JvmStagingPathAttributes(
+                isDirectory = true, isRegularFile = false, isSymbolicLink = true, isOther = true
+            )
+        )
+        assertFalse(isPlainJvmStagingPathWithProbe(part, "Windows 11", crossVolumeSymlink))
+
+        // 6. Probe IOException during FileStore check fails closed.
+        val throwingProbe = selfResolvingProbe.copy(failFileStore = true)
+        assertFalse(isPlainJvmStagingPathWithProbe(part, "Windows 11", throwingProbe))
+
+        // 7. Same-volume junction beneath a verified volume mount point is still rejected.
+        val nestedJunction = File(devDrive, "junction")
+        val nestedPart = File(nestedJunction, "ownership")
+        val nestedJunctionProbe = selfResolvingProbe.copy(
+            extraAttrs = mapOf(
+                nestedJunction.toPath().toAbsolutePath() to JvmStagingPathAttributes(
+                    isDirectory = true, isRegularFile = false, isSymbolicLink = false, isOther = true
+                )
+            ),
+            leafPath = nestedPart.toPath().toAbsolutePath(),
+        )
+        assertFalse(isPlainJvmStagingPathWithProbe(nestedPart, "Windows 11", nestedJunctionProbe))
+    }
+
+    private data class FakeJvmStagingPathProbe(
+        val mountPoint: Path,
+        val mountAttrs: JvmStagingPathAttributes,
+        val mountStore: Any,
+        val mountRealFollow: Path,
+        val leafPath: Path,
+        val extraAttrs: Map<Path, JvmStagingPathAttributes> = emptyMap(),
+        val failFileStore: Boolean = false,
+    ) : JvmStagingPathProbe {
+        override fun readNoFollowAttributes(path: Path): JvmStagingPathAttributes =
+            extraAttrs[path] ?: when (path) {
+                mountPoint -> mountAttrs
+                leafPath -> JvmStagingPathAttributes(
+                    isDirectory = false, isRegularFile = true, isSymbolicLink = false, isOther = false
+                )
+                else -> JvmStagingPathAttributes(
+                    isDirectory = true, isRegularFile = false, isSymbolicLink = false, isOther = false
+                )
+            }
+
+        override fun fileStore(path: Path): Any {
+            if (failFileStore && path == mountPoint) throw IOException("simulated FileStore failure")
+            return if (path.startsWith(mountPoint)) mountStore else "store-os"
+        }
+
+        override fun toRealPath(path: Path, followLinks: Boolean): Path =
+            if (followLinks && path == mountPoint) mountRealFollow else path
     }
 
     private fun recorded(directory: File, token: String) {

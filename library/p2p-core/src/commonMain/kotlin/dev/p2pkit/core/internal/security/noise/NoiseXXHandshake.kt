@@ -6,6 +6,7 @@ internal class NoiseCipherState(
     private val cryptography: NoiseCryptography,
     key: ByteArray? = null,
     initialNonce: ULong = 0u,
+    private val rekeyIntervalRecords: ULong = 0uL,
 ) {
     private var keyBytes: ByteArray? = null
     private var aeadCipher: NoiseAeadCipher? = null
@@ -85,7 +86,12 @@ internal class NoiseCipherState(
                 ciphertext.wipe()
                 throw NoiseProtocolException("ChaCha20-Poly1305 returned an invalid ciphertext length")
             }
-            nonce += 1u
+            try {
+                advanceNonceAndMaybeRekey()
+            } catch (cause: Throwable) {
+                ciphertext.wipe()
+                throw cause
+            }
             ciphertext
         } catch (cause: NoiseProtocolException) {
             failClosed()
@@ -155,7 +161,12 @@ internal class NoiseCipherState(
                 frame.wipe()
                 throw NoiseProtocolException("ChaCha20-Poly1305 returned an invalid framed ciphertext length")
             }
-            nonce += 1u
+            try {
+                advanceNonceAndMaybeRekey()
+            } catch (cause: Throwable) {
+                frame.wipe()
+                throw cause
+            }
             frame
         } catch (cause: NoiseProtocolException) {
             failClosed()
@@ -235,7 +246,12 @@ internal class NoiseCipherState(
                 output.fill(0, outputOffset, outputOffset + expectedFrameLength)
                 throw NoiseProtocolException("ChaCha20-Poly1305 returned an invalid framed ciphertext length")
             }
-            nonce += 1u
+            try {
+                advanceNonceAndMaybeRekey()
+            } catch (cause: Throwable) {
+                output.fill(0, outputOffset, outputOffset + expectedFrameLength)
+                throw cause
+            }
             written
         } catch (cause: NoiseProtocolException) {
             failClosed()
@@ -303,7 +319,12 @@ internal class NoiseCipherState(
                 plaintext.wipe()
                 throw NoiseAuthenticationException("ChaCha20-Poly1305 returned an invalid plaintext length")
             }
-            nonce += 1u
+            try {
+                advanceNonceAndMaybeRekey()
+            } catch (cause: Throwable) {
+                plaintext.wipe()
+                throw cause
+            }
             plaintext
         } catch (cause: NoiseProtocolException) {
             failClosed()
@@ -322,6 +343,64 @@ internal class NoiseCipherState(
         }
     }
 
+    /**
+     * Noise Protocol Framework Rev. 34 §4.2 / §11.3 `Rekey()`:
+     * `k = ENCRYPT(k, maxnonce = 2^64 - 1, ad = zerolen, plaintext = zeros_32)[:32]`,
+     * leaving [nonce] unchanged so `(k, n)` can never repeat.
+     */
+    internal fun rekey() {
+        ensureNotFailed()
+        val currentKey = checkNotNull(keyBytes) { "Cannot rekey an unkeyed Noise cipher state" }
+        var output: ByteArray? = null
+        var nextKey: ByteArray? = null
+        try {
+            encodeNoiseNonce(ULong.MAX_VALUE, nonceBuffer)
+            val cached = aeadCipher
+            output = if (cached != null) {
+                cached.encrypt(
+                    nonce = nonceBuffer,
+                    associatedData = REKEY_EMPTY_ASSOCIATED_DATA,
+                    plaintext = REKEY_ZERO_PLAINTEXT,
+                    plaintextOffset = 0,
+                    plaintextLength = NOISE_AEAD_KEY_SIZE_BYTES,
+                )
+            } else {
+                cryptography.chacha20Poly1305Encrypt(
+                    key = currentKey,
+                    nonce = nonceBuffer,
+                    associatedData = REKEY_EMPTY_ASSOCIATED_DATA,
+                    plaintext = REKEY_ZERO_PLAINTEXT,
+                )
+            }
+            if (output.size != NOISE_AEAD_KEY_SIZE_BYTES + NOISE_AEAD_TAG_SIZE_BYTES) {
+                throw NoiseProtocolException("ChaCha20-Poly1305 rekey returned an invalid output length")
+            }
+            nextKey = output.copyOfRange(0, NOISE_AEAD_KEY_SIZE_BYTES)
+            val nextCipher = cryptography.newChaCha20Poly1305Cipher(nextKey)
+            aeadCipher?.destroy()
+            aeadCipher = nextCipher
+            keyBytes?.wipe()
+            keyBytes = nextKey
+            nextKey = null
+        } catch (cause: NoiseProtocolException) {
+            failClosed()
+            throw cause
+        } catch (cause: CancellationException) {
+            failClosed()
+            throw cause
+        } catch (cause: Exception) {
+            failClosed()
+            throw NoiseProtocolException("Noise cipher rekey failed", cause)
+        } catch (cause: Throwable) {
+            failClosed()
+            throw cause
+        } finally {
+            output?.wipe()
+            nextKey?.wipe()
+            nonceBuffer.wipe()
+        }
+    }
+
     fun destroy() {
         aeadCipher?.destroy()
         aeadCipher = null
@@ -330,6 +409,13 @@ internal class NoiseCipherState(
         nonceBuffer.wipe()
         nonce = 0u
         terminalFailure = true
+    }
+
+    private fun advanceNonceAndMaybeRekey() {
+        nonce += 1u
+        if (rekeyIntervalRecords > 0uL && nonce % rekeyIntervalRecords == 0uL) {
+            rekey()
+        }
     }
 
     private fun ensureNonceAvailable() {
@@ -359,6 +445,11 @@ internal class NoiseCipherState(
         for (index in 0 until 8) {
             destination[4 + index] = (value shr (index * 8)).toByte()
         }
+    }
+
+    private companion object {
+        val REKEY_EMPTY_ASSOCIATED_DATA: ByteArray = ByteArray(0)
+        val REKEY_ZERO_PLAINTEXT: ByteArray = ByteArray(NOISE_AEAD_KEY_SIZE_BYTES)
     }
 }
 
@@ -401,6 +492,7 @@ internal class NoiseXXHandshake(
     private val sha256: (ByteArray) -> ByteArray,
     private val cryptography: NoiseCryptography,
     prologue: ByteArray,
+    private val rekeyIntervalRecords: ULong = NOISE_TRANSPORT_REKEY_INTERVAL_RECORDS,
 ) {
     private val symmetric = NoiseSymmetricState(sha256, cryptography, prologue)
     private val localStatic: NoiseKeyPair = localStatic.copy()
@@ -627,7 +719,7 @@ internal class NoiseXXHandshake(
 
     private fun complete() {
         val remoteStatic = checkNotNull(remoteStatic) { "Noise XX completed without a remote static key" }
-        val split = symmetric.split()
+        val split = symmetric.split(rekeyIntervalRecords)
         var handshakeHash: ByteArray? = null
         var resultCommitted = false
         try {
@@ -831,13 +923,21 @@ private class NoiseSymmetricState(
         return plaintext
     }
 
-    fun split(): Pair<NoiseCipherState, NoiseCipherState> {
+    fun split(transportRekeyIntervalRecords: ULong): Pair<NoiseCipherState, NoiseCipherState> {
         ensureActive()
         val outputs = hkdf2(chainingKey, ByteArray(0))
         var first: NoiseCipherState? = null
         return try {
-            first = NoiseCipherState(cryptography, outputs.first)
-            val second = NoiseCipherState(cryptography, outputs.second)
+            first = NoiseCipherState(
+                cryptography = cryptography,
+                key = outputs.first,
+                rekeyIntervalRecords = transportRekeyIntervalRecords,
+            )
+            val second = NoiseCipherState(
+                cryptography = cryptography,
+                key = outputs.second,
+                rekeyIntervalRecords = transportRekeyIntervalRecords,
+            )
             first to second
         } catch (cause: Throwable) {
             first?.destroy()

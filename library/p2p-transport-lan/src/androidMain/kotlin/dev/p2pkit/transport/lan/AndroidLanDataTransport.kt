@@ -202,7 +202,7 @@ internal class AndroidLanDataTransport(
                 DialSocketOpenResult.Opened(socket, Unit)
             } catch (error: Throwable) {
                 val cleanupFailure = createdSocket?.let(closeOnFailure)
-                if (error !is Exception) {
+                if (error is CancellationException || error !is Exception) {
                     cleanupFailure?.let(error::addSuppressed)
                     throw error
                 }

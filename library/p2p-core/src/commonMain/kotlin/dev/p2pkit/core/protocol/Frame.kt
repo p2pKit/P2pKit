@@ -1,6 +1,7 @@
 package dev.p2pkit.core.protocol
 
 import dev.p2pkit.core.PayloadLease
+import dev.p2pkit.core.security.PlatformSecureRandom
 import kotlin.random.Random
 
 /**
@@ -128,7 +129,7 @@ internal class MessageId(bytes: ByteArray) {
     companion object {
         const val SIZE: Int = 16
 
-        fun random(random: Random = Random.Default): MessageId = MessageId(random.nextBytes(SIZE))
+        fun random(random: Random = PlatformSecureRandom): MessageId = MessageId(random.nextBytes(SIZE))
     }
 }
 

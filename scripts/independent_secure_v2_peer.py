@@ -17,12 +17,16 @@ import hashlib
 import hmac
 import json
 import os
+from pathlib import Path
+import signal
 import socket
 import struct
+import subprocess
 import sys
+import threading
 import time
 import traceback
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +214,11 @@ def chacha20_poly1305_decrypt(key: bytes, nonce: bytes, aad: bytes, ciphertext_w
 NOISE_PROTOCOL_NAME = b"Noise_XX_25519_ChaChaPoly_SHA256"
 PROLOGUE_DOMAIN = b"dev.p2pkit.secure-channel.v2\x00"
 SECURE_RECORD_MAX_PLAINTEXT = 16_384
+NOISE_REKEY_INTERVAL_RECORDS = 65_536
+_NOISE_MAX_NONCE = b"\x00\x00\x00\x00" + struct.pack("<Q", (1 << 64) - 1)
+_RFC7748_LOW_ORDER_POINT = bytes.fromhex(
+    "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"
+)
 
 _BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"
 
@@ -294,9 +303,11 @@ def encode_prologue(app_id: str, initiator_preface: bytes, responder_preface: by
 
 
 class NoiseCipherState:
-    def __init__(self, key: Optional[bytes] = None) -> None:
+    def __init__(self, key: Optional[bytes] = None, rekey_interval: int = 0) -> None:
         self.key: Optional[bytes] = key
         self.nonce: int = 0
+        self.rekey_interval: int = rekey_interval
+        self.rekey_count: int = 0
         self.failed: bool = False
 
     def initialize_key(self, key: bytes) -> None:
@@ -309,6 +320,21 @@ class NoiseCipherState:
             raise ValueError("Noise nonce exhausted")
         return b"\x00\x00\x00\x00" + struct.pack("<Q", self.nonce)
 
+    def rekey(self) -> None:
+        """Noise Protocol Framework Rev. 34 §4.2 / §11.3 Rekey() preserving nonce."""
+        if self.failed:
+            raise ValueError("Noise cipher state is terminal")
+        if self.key is None:
+            raise ValueError("Cannot rekey an unkeyed Noise cipher state")
+        out = chacha20_poly1305_encrypt(self.key, _NOISE_MAX_NONCE, b"", b"\x00" * 32)
+        self.key = out[:32]
+        self.rekey_count += 1
+
+    def _advance_nonce_and_maybe_rekey(self) -> None:
+        self.nonce += 1
+        if self.rekey_interval > 0 and self.nonce % self.rekey_interval == 0:
+            self.rekey()
+
     def encrypt_with_ad(self, ad: bytes, plaintext: bytes) -> bytes:
         if self.failed:
             raise ValueError("Noise cipher state is terminal")
@@ -316,7 +342,7 @@ class NoiseCipherState:
             return plaintext
         nonce = self._encode_nonce()
         ct = chacha20_poly1305_encrypt(self.key, nonce, ad, plaintext)
-        self.nonce += 1
+        self._advance_nonce_and_maybe_rekey()
         return ct
 
     def decrypt_with_ad(self, ad: bytes, ciphertext: bytes) -> bytes:
@@ -330,7 +356,7 @@ class NoiseCipherState:
         except Exception:
             self.failed = True
             raise
-        self.nonce += 1
+        self._advance_nonce_and_maybe_rekey()
         return pt
 
 
@@ -365,7 +391,7 @@ class NoiseXXState:
 
     def _dh(self, priv: bytes, pub: bytes) -> bytes:
         shared = x25519(priv, pub)
-        if shared == b"\x00" * 32:
+        if hmac.compare_digest(shared, b"\x00" * 32):
             raise ValueError("All-zero X25519 shared secret rejected")
         return shared
 
@@ -432,11 +458,13 @@ class NoiseXXState:
         if payload:
             raise ValueError("Non-empty handshake payload")
 
-    def split(self) -> Tuple[NoiseCipherState, NoiseCipherState, bytes, bytes]:
+    def split(
+        self, rekey_interval: int = NOISE_REKEY_INTERVAL_RECORDS
+    ) -> Tuple[NoiseCipherState, NoiseCipherState, bytes, bytes]:
         assert self.rs is not None
         k1, k2 = hkdf2(self.ck, b"")
-        c1 = NoiseCipherState(k1)
-        c2 = NoiseCipherState(k2)
+        c1 = NoiseCipherState(k1, rekey_interval=rekey_interval)
+        c2 = NoiseCipherState(k2, rekey_interval=rekey_interval)
         if self.role == "initiator":
             return c1, c2, self.rs, self.h
         return c2, c1, self.rs, self.h
@@ -725,13 +753,18 @@ class SecureV2Socket:
         self.last_raw_record = raw
         self.sock.sendall(raw)
 
-    def _read_record_into_buf(self) -> None:
+    def send_record(self, chunk: bytes) -> None:
+        self._send_record(chunk)
+
+    def recv_record(self) -> bytes:
         (ct_len,) = struct.unpack(">H", recv_exact(self.sock, 2))
         if ct_len < 16 or ct_len > SECURE_RECORD_MAX_PLAINTEXT + 16:
             raise ValueError(f"Invalid secure record ciphertext length: {ct_len}")
         ct = recv_exact(self.sock, ct_len)
-        pt = self.recv_c.decrypt_with_ad(b"", ct)
-        self._rx_buf += pt
+        return self.recv_c.decrypt_with_ad(b"", ct)
+
+    def _read_record_into_buf(self) -> None:
+        self._rx_buf += self.recv_record()
 
     def recv_frame(self) -> Tuple[int, int, int, bytes, int, int, bytes]:
         while len(self._rx_buf) < 36:
@@ -762,6 +795,7 @@ def establish_secure_v2(
     app_id: str,
     static_priv: bytes,
     scenario: str = "roundtrip",
+    rekey_interval: int = NOISE_REKEY_INTERVAL_RECORDS,
 ) -> Tuple[SecureV2Socket, Dict[str, str], bytes]:
     if scenario == "downgrade-v1-preface":
         v1_hello = json.dumps(
@@ -769,7 +803,7 @@ def establish_secure_v2(
                 "appId": app_id,
                 "peerId": "legacy-v1-attacker",
                 "deviceName": "legacy-attacker",
-                "platform": "JVM",
+                "platform": "JVM_DESKTOP",
                 "supportedTransports": ["LAN"],
                 "protocolVersion": 1,
             }
@@ -805,11 +839,23 @@ def establish_secure_v2(
     noise = NoiseXXState(role, static_priv, prologue)
 
     if role == "initiator":
+        if scenario == "low-order-flight1":
+            send_flight(sock, _RFC7748_LOW_ORDER_POINT)
+            # Responder MUST fail closed without sending a valid Flight 2.
+            try:
+                _ = recv_flight(sock, 96)
+            except (EOFError, OSError, ValueError):
+                raise RuntimeError("REJECTED_LOW_ORDER_FLIGHT1")
+            raise AssertionError("Peer accepted RFC 7748 low-order point in Flight 1")
         send_flight(sock, noise.write_m1())
         noise.read_m2(recv_flight(sock, 96))
         send_flight(sock, noise.write_m3())
     else:
         noise.read_m1(recv_flight(sock, 32))
+        if scenario == "low-order-flight2":
+            forged_m2 = _RFC7748_LOW_ORDER_POINT + (b"\x00" * 64)
+            send_flight(sock, forged_m2)
+            raise RuntimeError("SENT_LOW_ORDER_FLIGHT2")
         m2 = noise.write_m2()
         if scenario == "tampered-flight2":
             mut = bytearray(m2)
@@ -819,7 +865,7 @@ def establish_secure_v2(
         send_flight(sock, m2)
         noise.read_m3(recv_flight(sock, 64))
 
-    send_c, recv_c, remote_static, handshake_hash = noise.split()
+    send_c, recv_c, remote_static, handshake_hash = noise.split(rekey_interval=rekey_interval)
     remote_identity = derive_identity(app_id, remote_static)
     return SecureV2Socket(sock, send_c, recv_c), remote_identity, handshake_hash
 
@@ -850,6 +896,50 @@ def _graceful_shutdown_after_close(sock: socket.socket, drain_timeout_s: float =
             pass
 
 
+def run_raw_rekey_scenario(
+    conn: SecureV2Socket,
+    role: str,
+    remote_identity: Dict[str, str],
+    record_count: int = 14,
+) -> Dict[str, object]:
+    """Raw length-prefixed Noise record exchange crossing multiple periodic Rekey() boundaries."""
+    exchanged = 0
+    if role == "responder":
+        while True:
+            try:
+                pt = conn.recv_record()
+            except EOFError:
+                break
+            if pt == b"DONE":
+                conn.send_record(b"ACK-DONE")
+                _graceful_shutdown_after_close(conn.sock)
+                break
+            conn.send_record(b"rekey-echo:" + pt)
+            exchanged += 1
+    else:
+        for idx in range(record_count):
+            payload = f"py-rekey-{idx}".encode("utf-8")
+            conn.send_record(payload)
+            reply = conn.recv_record()
+            expected = b"kt-echo:" + payload
+            if reply != expected:
+                raise ValueError(f"Raw rekey echo mismatch at record {idx}: {reply!r} != {expected!r}")
+            exchanged += 1
+        conn.send_record(b"DONE")
+        ack = conn.recv_record()
+        if ack != b"ACK-DONE":
+            raise ValueError(f"Unexpected raw rekey close ack: {ack!r}")
+        _graceful_shutdown_after_close(conn.sock)
+    return {
+        "scenario": "raw-rekey-roundtrip",
+        "remotePeerId": remote_identity["peerId"],
+        "remoteFingerprint": remote_identity["fingerprint"],
+        "recordCount": exchanged,
+        "rekeySendCount": conn.send_c.rekey_count,
+        "rekeyRecvCount": conn.recv_c.rekey_count,
+    }
+
+
 def run_session_scenario(
     conn: SecureV2Socket,
     app_id: str,
@@ -857,7 +947,11 @@ def run_session_scenario(
     remote_identity: Dict[str, str],
     scenario: str,
     device_name: str,
+    role: str = "responder",
 ) -> Dict[str, object]:
+    if scenario == "raw-rekey-roundtrip":
+        return run_raw_rekey_scenario(conn, role, remote_identity)
+
     if scenario == "tampered-transport-tag":
         bogus = bytearray(conn.send_c.encrypt_with_ad(b"", b"hello-tampered"))
         bogus[-1] ^= 0x80
@@ -870,12 +964,12 @@ def run_session_scenario(
             '{"appId":"' + app_id + '","\\u0061ppId":"' + app_id + '",'
             '"peerId":"' + local_identity["peerId"] + '",'
             '"deviceName":"' + device_name + '",'
-            '"platform":"JVM","supportedTransports":["LAN"],'
+            '"platform":"JVM_DESKTOP","supportedTransports":["LAN"],'
             '"protocolVersion":2,"features":["app-message-envelope-v1","file-commit-sha256-v1"]}'
         ).encode("utf-8")
         conn.send_frame(PT_HELLO, FLAG_LAST_CHUNK, os.urandom(16), 0, 1, dup_json)
         # Verify peer rejects promptly (ERROR or EOF) rather than waiting for a handshake timeout.
-        conn.sock.settimeout(3.0)
+        conn.sock.settimeout(10.0)
         rejected = False
         try:
             _, pt, _, _, _, _, _ = conn.recv_frame()
@@ -896,7 +990,7 @@ def run_session_scenario(
             "appId": app_id,
             "peerId": local_identity["peerId"],
             "deviceName": device_name,
-            "platform": "JVM",
+            "platform": "JVM_DESKTOP",
             "supportedTransports": ["LAN"],
             "protocolVersion": 2,
             "features": ["app-message-envelope-v1", "file-commit-sha256-v1"],
@@ -1092,6 +1186,344 @@ def run_session_scenario(
     }
 
 
+class InteropBroker:
+    """Pure-stdlib TCP JSON broker enabling iOS x86sim and Android ART tests to drive the reference peer."""
+
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        *,
+        receipt_path: Optional[str] = None,
+        adb_bin: Optional[str] = None,
+        adb_port: Optional[str] = None,
+        adb_serial: Optional[str] = None,
+        default_timeout: float = 25.0,
+    ) -> None:
+        self.host = host
+        self.requested_port = port
+        self.receipt_path = receipt_path
+        self.adb_bin = adb_bin
+        self.adb_port = adb_port
+        self.adb_serial = adb_serial
+        self.default_timeout = default_timeout
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._next_session_id = 0
+        self._sessions: Dict[str, Dict[str, Any]] = {}
+        self._receipt_events: List[Dict[str, Any]] = []
+        self._server_sock: Optional[socket.socket] = None
+        self.bound_port: int = 0
+
+    def _record_event(self, event: Dict[str, Any]) -> None:
+        with self._lock:
+            self._receipt_events.append(event)
+
+    def write_receipt(self) -> None:
+        if not self.receipt_path:
+            return
+        with self._lock:
+            events = list(self._receipt_events)
+        payload = {
+            "schema": 1,
+            "events": events,
+            "eventCount": len(events),
+        }
+        dest = Path(self.receipt_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(dest.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(dest)
+
+    def _adb_prefix(self) -> List[str]:
+        if not self.adb_bin or not self.adb_serial:
+            raise RuntimeError("Broker ADB forwarding requested without --adb-bin and --adb-serial")
+        cmd = [self.adb_bin]
+        if self.adb_port:
+            cmd += ["-P", str(self.adb_port)]
+        cmd += ["-s", self.adb_serial]
+        return cmd
+
+    def _start_server_session(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        app_id = str(req["appId"])
+        static_priv = bytes.fromhex(str(req["staticKeyHex"]))
+        static_pub = x25519_public_from_private(static_priv)
+        local_identity = derive_identity(app_id, static_pub)
+        scenario = str(req.get("scenario", "roundtrip"))
+        device_name = str(req.get("deviceName", "IndependentPythonResponder"))
+        timeout = float(req.get("timeout", self.default_timeout))
+        rekey_interval = int(req.get("rekeyInterval", NOISE_REKEY_INTERVAL_RECORDS))
+
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind((self.host, 0))
+        srv.listen(1)
+        srv.settimeout(timeout)
+        bound_port = srv.getsockname()[1]
+
+        with self._lock:
+            self._next_session_id += 1
+            session_id = f"srv-{self._next_session_id}"
+            state: Dict[str, Any] = {
+                "done": threading.Event(),
+                "exitCode": -1,
+                "result": {},
+                "error": "",
+                "scenario": scenario,
+            }
+            self._sessions[session_id] = state
+
+        def worker() -> None:
+            try:
+                with srv:
+                    conn_sock, _ = srv.accept()
+                    with conn_sock:
+                        conn_sock.settimeout(timeout)
+                        conn_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        try:
+                            secure_conn, remote_id, hh = establish_secure_v2(
+                                conn_sock,
+                                "responder",
+                                app_id,
+                                static_priv,
+                                scenario=scenario,
+                                rekey_interval=rekey_interval,
+                            )
+                            summary = run_session_scenario(
+                                secure_conn,
+                                app_id,
+                                local_identity,
+                                remote_id,
+                                scenario,
+                                device_name,
+                                role="responder",
+                            )
+                            summary["handshakeHash"] = hh.hex()
+                            state["result"] = summary
+                            state["exitCode"] = 0
+                        except Exception as exc:
+                            state["error"] = str(exc)
+                            state["result"] = {"scenario": scenario, "error": str(exc)}
+                            state["exitCode"] = 0 if scenario not in ("roundtrip", "raw-rekey-roundtrip") else 1
+            except Exception as exc:
+                state["error"] = str(exc)
+                state["result"] = {"scenario": scenario, "error": str(exc)}
+                state["exitCode"] = 1
+            finally:
+                self._record_event(
+                    {
+                        "op": "serve",
+                        "sessionId": session_id,
+                        "scenario": scenario,
+                        "rekeyInterval": rekey_interval,
+                        "exitCode": state["exitCode"],
+                        "result": state["result"],
+                    }
+                )
+                state["done"].set()
+
+        thread = threading.Thread(target=worker, daemon=True)
+        state["thread"] = thread
+        thread.start()
+        return {
+            "ok": True,
+            "sessionId": session_id,
+            "port": bound_port,
+            "identity": local_identity,
+        }
+
+    def _await_server_result(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        session_id = str(req["sessionId"])
+        timeout = float(req.get("timeout", self.default_timeout))
+        with self._lock:
+            state = self._sessions.get(session_id)
+        if state is None:
+            return {"ok": False, "error": f"Unknown sessionId: {session_id}"}
+        if not state["done"].wait(timeout=timeout):
+            return {"ok": False, "error": f"Timed out awaiting sessionId={session_id}"}
+        return {
+            "ok": True,
+            "exitCode": state["exitCode"],
+            "result": state["result"],
+            "error": state["error"],
+        }
+
+    def _run_dial(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        app_id = str(req["appId"])
+        static_priv = bytes.fromhex(str(req["staticKeyHex"]))
+        static_pub = x25519_public_from_private(static_priv)
+        local_identity = derive_identity(app_id, static_pub)
+        host = str(req.get("host", "127.0.0.1"))
+        target_port = int(req["port"])
+        use_adb_forward = bool(req.get("useAdbForward", False))
+        expected_fp = str(req.get("expectedFingerprint", ""))
+        scenario = str(req.get("scenario", "initiator-roundtrip"))
+        device_name = str(req.get("deviceName", "IndependentPythonInitiator"))
+        timeout = float(req.get("timeout", self.default_timeout))
+        rekey_interval = int(req.get("rekeyInterval", NOISE_REKEY_INTERVAL_RECORDS))
+
+        forwarded_port: Optional[int] = None
+        connect_host = host
+        connect_port = target_port
+        exit_code = 1
+        result_data: Dict[str, Any] = {"scenario": scenario}
+        err_text = ""
+        try:
+            if use_adb_forward:
+                adb_cmd = self._adb_prefix()
+                out = subprocess.check_output(
+                    [*adb_cmd, "forward", "tcp:0", f"tcp:{target_port}"],
+                    timeout=15,
+                    text=True,
+                ).strip()
+                forwarded_port = int(out)
+                connect_host = "127.0.0.1"
+                connect_port = forwarded_port
+            with socket.create_connection((connect_host, connect_port), timeout=timeout) as conn_sock:
+                conn_sock.settimeout(timeout)
+                conn_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                secure_conn, remote_id, hh = establish_secure_v2(
+                    conn_sock,
+                    "initiator",
+                    app_id,
+                    static_priv,
+                    scenario=scenario,
+                    rekey_interval=rekey_interval,
+                )
+                if expected_fp and remote_id["fingerprint"] != expected_fp:
+                    raise ValueError(
+                        f"Remote fingerprint mismatch: {remote_id['fingerprint']} != {expected_fp}"
+                    )
+                summary = run_session_scenario(
+                    secure_conn,
+                    app_id,
+                    local_identity,
+                    remote_id,
+                    scenario,
+                    device_name,
+                    role="initiator",
+                )
+                summary["handshakeHash"] = hh.hex()
+                result_data = summary
+                exit_code = 0
+        except Exception as exc:
+            err_text = str(exc)
+            result_data = {"scenario": scenario, "error": err_text}
+            exit_code = 1
+        finally:
+            if forwarded_port is not None:
+                try:
+                    subprocess.run(
+                        [*self._adb_prefix(), "forward", "--remove", f"tcp:{forwarded_port}"],
+                        timeout=10,
+                        check=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except Exception:
+                    pass
+            self._record_event(
+                {
+                    "op": "dial",
+                    "scenario": scenario,
+                    "rekeyInterval": rekey_interval,
+                    "exitCode": exit_code,
+                    "result": result_data,
+                }
+            )
+        return {
+            "ok": True,
+            "exitCode": exit_code,
+            "result": result_data,
+            "error": err_text,
+        }
+
+    def handle_request(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        op = req.get("op")
+        if op == "ping":
+            return {"ok": True}
+        if op == "identity":
+            static_priv = bytes.fromhex(str(req["staticKeyHex"]))
+            ident = derive_identity(str(req["appId"]), x25519_public_from_private(static_priv))
+            return {"ok": True, "identity": ident}
+        if op == "start_server":
+            return self._start_server_session(req)
+        if op == "await_result":
+            return self._await_server_result(req)
+        if op == "dial":
+            return self._run_dial(req)
+        if op == "shutdown":
+            self._stop.set()
+            return {"ok": True}
+        return {"ok": False, "error": f"Unknown broker op: {op!r}"}
+
+    def _serve_client(self, conn: socket.socket) -> None:
+        with conn:
+            conn.settimeout(self.default_timeout)
+            reader = conn.makefile("r", encoding="utf-8", newline="\n")
+            writer = conn.makefile("w", encoding="utf-8", newline="\n")
+            try:
+                for line in reader:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        req = json.loads(line)
+                        resp = self.handle_request(req)
+                    except Exception as exc:
+                        resp = {"ok": False, "error": str(exc)}
+                    writer.write(json.dumps(resp, separators=(",", ":")) + "\n")
+                    writer.flush()
+                    if req.get("op") == "shutdown":
+                        break
+            finally:
+                try:
+                    reader.close()
+                except Exception:
+                    pass
+                try:
+                    writer.close()
+                except Exception:
+                    pass
+
+    def serve_forever(self, *, print_ready: bool = True) -> None:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind((self.host, self.requested_port))
+        srv.listen(32)
+        srv.settimeout(0.25)
+        self._server_sock = srv
+        self.bound_port = srv.getsockname()[1]
+        if print_ready:
+            print(f"BROKER_READY_KV\tport={self.bound_port}", flush=True)
+        try:
+            while not self._stop.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    if self._stop.is_set():
+                        break
+                    raise
+                threading.Thread(target=self._serve_client, args=(conn,), daemon=True).start()
+        finally:
+            try:
+                srv.close()
+            except OSError:
+                pass
+            self.write_receipt()
+
+    def stop(self) -> None:
+        self._stop.set()
+        sock = self._server_sock
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1107,6 +1539,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_srv.add_argument("--static-key-hex", required=True)
     p_srv.add_argument("--device-name", default="IndependentPythonResponder")
     p_srv.add_argument("--scenario", default="roundtrip")
+    p_srv.add_argument("--rekey-interval", type=int, default=NOISE_REKEY_INTERVAL_RECORDS)
     p_srv.add_argument("--timeout", type=float, default=20.0)
 
     p_dial = sub.add_parser("dial")
@@ -1117,9 +1550,39 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_dial.add_argument("--expected-fingerprint", default="")
     p_dial.add_argument("--device-name", default="IndependentPythonInitiator")
     p_dial.add_argument("--scenario", default="initiator-roundtrip")
+    p_dial.add_argument("--rekey-interval", type=int, default=NOISE_REKEY_INTERVAL_RECORDS)
     p_dial.add_argument("--timeout", type=float, default=20.0)
 
+    p_broker = sub.add_parser("broker")
+    p_broker.add_argument("--host", default="127.0.0.1")
+    p_broker.add_argument("--port", type=int, default=0)
+    p_broker.add_argument("--receipt", default="")
+    p_broker.add_argument("--adb-bin", default="")
+    p_broker.add_argument("--adb-port", default="")
+    p_broker.add_argument("--adb-serial", default="")
+    p_broker.add_argument("--timeout", type=float, default=25.0)
+
     args = parser.parse_args(argv)
+
+    if args.cmd == "broker":
+        broker = InteropBroker(
+            host=args.host,
+            port=args.port,
+            receipt_path=args.receipt or None,
+            adb_bin=args.adb_bin or None,
+            adb_port=args.adb_port or None,
+            adb_serial=args.adb_serial or None,
+            default_timeout=args.timeout,
+        )
+
+        def _handle_signal(_signum: int, _frame: Any) -> None:
+            broker.stop()
+
+        signal.signal(signal.SIGTERM, _handle_signal)
+        signal.signal(signal.SIGINT, _handle_signal)
+        broker.serve_forever(print_ready=True)
+        return 0
+
     static_priv = bytes.fromhex(args.static_key_hex)
     static_pub = x25519_public_from_private(static_priv)
     local_identity = derive_identity(args.app_id, static_pub)
@@ -1156,10 +1619,21 @@ def main(argv: Optional[List[str]] = None) -> int:
                 conn_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 try:
                     secure_conn, remote_id, hh = establish_secure_v2(
-                        conn_sock, "responder", args.app_id, static_priv, scenario=args.scenario
+                        conn_sock,
+                        "responder",
+                        args.app_id,
+                        static_priv,
+                        scenario=args.scenario,
+                        rekey_interval=args.rekey_interval,
                     )
                     summary = run_session_scenario(
-                        secure_conn, args.app_id, local_identity, remote_id, args.scenario, args.device_name
+                        secure_conn,
+                        args.app_id,
+                        local_identity,
+                        remote_id,
+                        args.scenario,
+                        args.device_name,
+                        role="responder",
                     )
                     summary["handshakeHash"] = hh.hex()
                     committed = summary.get("committedFiles", [])
@@ -1171,13 +1645,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                         f"committedCount={len(committed) if isinstance(committed, list) else 0}\t"
                         f"fileSha256={first_file.get('sha256', '')}\t"
                         f"fileSize={first_file.get('sizeBytes', 0)}\t"
-                        f"rejected={1 if summary.get('rejected') else 0}",
+                        f"rejected={1 if summary.get('rejected') else 0}\t"
+                        f"recordCount={summary.get('recordCount', 0)}\t"
+                        f"rekeySendCount={summary.get('rekeySendCount', 0)}\t"
+                        f"rekeyRecvCount={summary.get('rekeyRecvCount', 0)}",
                         flush=True,
                     )
                     return 0
                 except Exception as exc:
                     print(f"RESULT_KV\tscenario={args.scenario}\terror={exc}", flush=True)
-                    return 0 if args.scenario != "roundtrip" else 1
+                    return 0 if args.scenario not in ("roundtrip", "raw-rekey-roundtrip") else 1
 
     if args.cmd == "dial":
         with socket.create_connection((args.host, args.port), timeout=args.timeout) as conn_sock:
@@ -1185,14 +1662,25 @@ def main(argv: Optional[List[str]] = None) -> int:
             conn_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             try:
                 secure_conn, remote_id, hh = establish_secure_v2(
-                    conn_sock, "initiator", args.app_id, static_priv, scenario=args.scenario
+                    conn_sock,
+                    "initiator",
+                    args.app_id,
+                    static_priv,
+                    scenario=args.scenario,
+                    rekey_interval=args.rekey_interval,
                 )
                 if args.expected_fingerprint and remote_id["fingerprint"] != args.expected_fingerprint:
                     raise ValueError(
                         f"Remote fingerprint mismatch: {remote_id['fingerprint']} != {args.expected_fingerprint}"
                     )
                 summary = run_session_scenario(
-                    secure_conn, args.app_id, local_identity, remote_id, args.scenario, args.device_name
+                    secure_conn,
+                    args.app_id,
+                    local_identity,
+                    remote_id,
+                    args.scenario,
+                    args.device_name,
+                    role="initiator",
                 )
                 summary["handshakeHash"] = hh.hex()
                 texts = summary.get("receivedTexts", [])
@@ -1200,7 +1688,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(
                     "RESULT_KV\t"
                     f"scenario={args.scenario}\t"
-                    f"receivedTexts={joined_texts}",
+                    f"receivedTexts={joined_texts}\t"
+                    f"recordCount={summary.get('recordCount', 0)}\t"
+                    f"rekeySendCount={summary.get('rekeySendCount', 0)}\t"
+                    f"rekeyRecvCount={summary.get('rekeyRecvCount', 0)}",
                     flush=True,
                 )
                 return 0

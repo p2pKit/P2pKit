@@ -2,6 +2,7 @@
 
 package dev.p2pkit.transport.lan
 
+import dev.p2pkit.core.P2pError
 import dev.p2pkit.core.TransportKind
 import dev.p2pkit.core.transport.DataTransport
 import dev.p2pkit.core.transport.HasLocalTcpEndpoint
@@ -81,7 +82,11 @@ internal class IosLanDataTransport(
     /** Optional numeric readback; absence must not break a previously successful ordinary dial. */
     private val outboundEndpointProvider: (nw_connection_t) -> LanTcpEndpoint? = ::appleConnectedEndpoint,
     /** Controlled context-observation seam, without weakening the production organization path policy. */
-    private val outboundInterfaceIndexForTest: ((nw_parameters_t) -> Int?)? = null
+    private val outboundInterfaceIndexForTest: ((nw_parameters_t) -> Int?)? = null,
+    /** Test seam for injecting native plain-TCP parameter creation failures. */
+    private val plainTcpParametersFactory: () -> nw_parameters_t = { p2pkit_nw_create_plain_tcp_parameters() },
+    /** Test seam for injecting parameter-restriction failures on start/rebind. */
+    private val selectedParametersForTest: (suspend (Int, suspend () -> nw_parameters_t) -> nw_parameters_t)? = null
 ) : DataTransport, HasLocalTcpEndpoint {
 
     override val type: TransportKind = TransportKind.LAN
@@ -218,7 +223,7 @@ internal class IosLanDataTransport(
      */
     private fun ensureParameters(): nw_parameters_t {
         _parameters.value?.let { return it }
-        val p = p2pkit_nw_create_plain_tcp_parameters() ?: run {
+        val p = plainTcpParametersFactory() ?: run {
             IosLanDebug.log(
                 "data",
                 "ensureParameters: p2pkit_nw_create_plain_tcp_parameters returned NULL"
@@ -245,10 +250,12 @@ internal class IosLanDataTransport(
     internal fun parametersIncludePeerToPeerForTest(): Boolean =
         ensureParameters()?.let(::nw_parameters_get_include_peer_to_peer) == true
 
-    private suspend fun selectedParameters(port: Int = 0): nw_parameters_t = if (policy == null) {
-        ensureParameters()
-    } else {
-        restrictAppleLanParameters(p2pkit_nw_create_plain_tcp_parameters(), policy, queue, port)
+    private suspend fun selectedParameters(port: Int = 0): nw_parameters_t {
+        val defaultProvider: suspend () -> nw_parameters_t = {
+            if (policy == null) ensureParameters()
+            else restrictAppleLanParameters(plainTcpParametersFactory(), policy, queue, port)
+        }
+        return selectedParametersForTest?.invoke(port, defaultProvider) ?: defaultProvider()
     }
 
     private fun wrapConnection(connection: nw_connection_t): IosConnectionHandle = if (policy == null) {
@@ -267,8 +274,15 @@ internal class IosLanDataTransport(
         }
         if (role == LanRole.DialOnly) {
             return try {
-                selectedParameters()
-                Result.success(Unit)
+                if (selectedParameters() == null) {
+                    IosLanDebug.log("data", "start: refused (TCP parameters unavailable)")
+                    Result.failure(
+                        P2pError.ConnectionFailed(
+                            "iOS LAN TCP parameters unavailable " +
+                                "(p2pkit_nw_create_plain_tcp_parameters returned null)"
+                        )
+                    )
+                } else Result.success(Unit)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -286,21 +300,7 @@ internal class IosLanDataTransport(
                 )
             )
         }
-        if (ensureParameters() == null) {
-            IosLanDebug.log("data", "start: refused (TCP parameters unavailable)")
-            return Result.failure(
-                IllegalStateException(
-                    "iOS LAN TCP parameters unavailable " +
-                        "(p2pkit_nw_create_plain_tcp_parameters returned null)"
-                )
-            )
-        }
-        val l = listenerController.buildListener() ?: return Result.failure(
-            IllegalStateException(
-                "iOS LAN listener failed to become ready within " +
-                    "${LISTENER_READY_TIMEOUT_MILLIS}ms"
-            )
-        )
+        val l = listenerController.buildListener().getOrElse { return Result.failure(it) }
         listenerController.install(l)
         startedByHost = true
         inboundAcceptor.publishListener(l.handle)
@@ -522,11 +522,11 @@ internal class IosLanDataTransport(
             return@withLock
         }
 
-        val fresh = listenerController.buildListener()
-        if (fresh == null) {
+        val fresh = listenerController.buildListener().getOrElse { failure ->
             IosLanDebug.log(
                 "data",
-                "rebindNow: REBUILD FAILED — listener stays null ($reason)"
+                "rebindNow: REBUILD FAILED (${failure.message ?: failure::class.simpleName}) — " +
+                    "listener stays null ($reason)"
             )
             scheduleRebindRetry(reason, attempt, admit)
             return@withLock

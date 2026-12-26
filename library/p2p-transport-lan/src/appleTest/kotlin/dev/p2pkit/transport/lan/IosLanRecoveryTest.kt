@@ -3,6 +3,7 @@
 package dev.p2pkit.transport.lan
 
 import dev.p2pkit.core.AppId
+import dev.p2pkit.core.P2pError
 import dev.p2pkit.core.Peer
 import dev.p2pkit.core.PeerId
 import dev.p2pkit.core.Platform
@@ -875,6 +876,92 @@ class IosLanRecoveryTest {
         } finally {
             discovery.stopDiscovery()
             data.close()
+        }
+    }
+
+    @Test
+    fun dialOnlyStartReturnsConnectionFailedWhenPlainTcpParametersAreNull() = runBlocking<Unit> {
+        val transport = IosLanDataTransport(
+            transportContext = context("dial-only-null-params"),
+            endpointRegistry = IosEndpointRegistry(),
+            role = LanRole.DialOnly,
+            plainTcpParametersFactory = { null }
+        )
+        try {
+            val result = transport.start()
+            assertTrue(result.isFailure, "DialOnly start must fail when plain TCP parameters are null")
+            assertIs<P2pError.ConnectionFailed>(result.exceptionOrNull())
+        } finally {
+            transport.close()
+        }
+    }
+
+    @Test
+    fun hostStartUnderOrganizationLanReturnsConnectionFailedInsteadOfThrowing() = runBlocking<Unit> {
+        val unavailablePolicy = OrganizationLan(
+            allowedSubnets = listOf("10.255.255.0/24"),
+            interfaceName = "en99",
+            localAddress = "10.255.255.1"
+        )
+        val transport = IosLanDataTransport(
+            transportContext = context("org-lan-host-start"),
+            endpointRegistry = IosEndpointRegistry(),
+            policy = unavailablePolicy,
+            role = LanRole.Host
+        )
+        try {
+            val result = transport.start()
+            assertTrue(
+                result.isFailure,
+                "Host start must return Result.failure when OrganizationLan parameter restriction fails"
+            )
+            assertIs<P2pError.ConnectionFailed>(result.exceptionOrNull())
+            assertNull(transport.listener)
+            assertNull(transport.tcpPort.value)
+        } finally {
+            transport.close()
+        }
+    }
+
+    @Test
+    fun rebindRecoversAfterTransientOrganizationLanParameterFailure() = runBlocking<Unit> {
+        val parameterAttempts = AtomicInt(0)
+        val failedRebindObserved = CompletableDeferred<Unit>()
+        val transport = IosLanDataTransport(
+            transportContext = context("org-lan-rebind-retry"),
+            endpointRegistry = IosEndpointRegistry(),
+            selectedParametersForTest = { _, defaultProvider ->
+                if (parameterAttempts.incrementAndGet() == 2) {
+                    failedRebindObserved.complete(Unit)
+                    throw P2pError.ConnectionFailed("Selected organization LAN path cannot be verified")
+                }
+                defaultProvider()
+            }
+        )
+        try {
+            assertTrue(transport.start().isSuccess)
+            val oldListener = assertNotNull(transport.listener)
+
+            transport.cancelCurrentListenerForTest()
+
+            withTimeout(RECOVERY_TIMEOUT_MILLIS) {
+                failedRebindObserved.await()
+                while (
+                    transport.listener == null ||
+                    transport.listener === oldListener ||
+                    transport.tcpPort.value == null
+                ) {
+                    delay(POLL_MILLIS)
+                }
+            }
+            assertTrue(
+                parameterAttempts.value >= 3,
+                "rebind must schedule a retry after a parameter-restriction failure"
+            )
+            assertNotSame(oldListener, transport.listener)
+            assertNotNull(transport.tcpPort.value)
+        } finally {
+            transport.close()
         }
     }
 
