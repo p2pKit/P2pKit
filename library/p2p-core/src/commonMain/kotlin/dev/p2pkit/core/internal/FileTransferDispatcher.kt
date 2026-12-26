@@ -140,8 +140,8 @@ internal class FileTransferDispatcher(
     @Volatile
     internal var writeEpoch: FileTransferWriteEpoch = FileTransferWriteEpoch()
 
-    internal val wire = FileTransferWireHelpers(this)
-    private val watchdogs = FileTransferWatchdogs(this)
+    internal val wire: FileTransferWireHelpers = FileTransferWireHelpers(this)
+    private val watchdogs: FileTransferWatchdogs = FileTransferWatchdogs(this)
 
     // ---- Outgoing API ----
 

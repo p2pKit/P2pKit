@@ -178,7 +178,7 @@ internal class SessionManager(
     val sessions: StateFlow<List<P2pSession>> = store.sessions
     private val protectedRoutes = ProtectedRoutes(monotonicClock, onRouteProtected, onRouteRetired)
 
-    private val handshakeRunner = SessionHandshakeRunner(
+    private val handshakeRunner: SessionHandshakeRunner = SessionHandshakeRunner(
         scope = scope,
         protocol = protocol,
         securityMode = securityMode,
@@ -194,7 +194,7 @@ internal class SessionManager(
         sessionProfile = sessionProfile
     )
 
-    private val reconnectCoordinator = SessionReconnectCoordinator(
+    private val reconnectCoordinator: SessionReconnectCoordinator = SessionReconnectCoordinator(
         transportManager = transportManager,
         handshakeRunner = handshakeRunner,
         protectedRoutes = protectedRoutes,

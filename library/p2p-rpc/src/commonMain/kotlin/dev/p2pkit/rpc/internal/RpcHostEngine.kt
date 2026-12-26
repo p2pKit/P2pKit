@@ -42,17 +42,19 @@ internal class RpcHostEngine(
     // body accounting. Keeping it with the existing engine avoids changing RpcHost's constructor ABI.
     val notificationBudget = PayloadBudget(if (limits.trustedClients > 128) 2L * 1_048_576 else 1L * 1_048_576)
 
-    private val store = RpcHostEngineRecordStore(limits, budget, clock, incarnation, requestHistoryCapacity)
+    private val store: RpcHostEngineRecordStore =
+        RpcHostEngineRecordStore(limits, budget, clock, incarnation, requestHistoryCapacity)
     val requests: StateFlow<RpcHostRequests> = store.requests
     val diagnostics: StateFlow<RpcDiagnostics> = store.diagnostics
     var onPairRequest: (suspend (RpcLink, WireMessage) -> Unit)? = null
 
-    private val authorizer = RpcHostEngineAuthorizer(trusted, incarnation)
-    private val transport = RpcHostEngineTransport(store, authorizer, budget, clock, trusted, incarnation)
-    private val executor = RpcHostEngineExecutor(
+    private val authorizer: RpcHostEngineAuthorizer = RpcHostEngineAuthorizer(trusted, incarnation)
+    private val transport: RpcHostEngineTransport =
+        RpcHostEngineTransport(store, authorizer, budget, clock, trusted, incarnation)
+    private val executor: RpcHostEngineExecutor = RpcHostEngineExecutor(
         scope, store, authorizer, transport, budget, clock, trusted, incarnation,
     )
-    private val invocation = RpcHostEngineInvocation(
+    private val invocation: RpcHostEngineInvocation = RpcHostEngineInvocation(
         procedures, budget, clock, trusted, store, authorizer, transport, executor,
     )
 

@@ -94,14 +94,14 @@ internal class IosLanDiscoveryTransport(
      */
     private val announceCacheLock = NSLock()
 
-    private val cache = IosLanAnnounceCache(
+    private val cache: IosLanAnnounceCache = IosLanAnnounceCache(
         lock = announceCacheLock,
         localPeerId = transportContext.localPeerId,
         endpointRegistry = endpointRegistry,
         peerEventRelay = peerEventRelay,
     )
 
-    private val txtMonitor = IosLanTxtMonitor(
+    private val txtMonitor: IosLanTxtMonitor = IosLanTxtMonitor(
         announceCacheLock,
         txtDns ?: PlatformIosLanTxtDns(dataTransport.queue),
         { generation -> browserController.isCurrentGeneration(generation) },
@@ -109,7 +109,7 @@ internal class IosLanDiscoveryTransport(
         cache::withdrawTxtOwnerLocked
     )
 
-    private val admission = IosLanBrowseResultAdmission(
+    private val admission: IosLanBrowseResultAdmission = IosLanBrowseResultAdmission(
         transportContext = transportContext,
         endpointRegistry = endpointRegistry,
         peerEventRelay = peerEventRelay,
@@ -121,7 +121,7 @@ internal class IosLanDiscoveryTransport(
         queryScopeForGeneration = { generation -> browserController.queryScopeForGeneration(generation) },
     )
 
-    private val advertiser = IosLanAdvertiser(
+    private val advertiser: IosLanAdvertiser = IosLanAdvertiser(
         transportContext = transportContext,
         dataTransport = dataTransport,
         policy = policy,
@@ -130,7 +130,7 @@ internal class IosLanDiscoveryTransport(
         nudgeScope = nudgeScope,
     )
 
-    private val browserController = IosLanBrowserController(
+    private val browserController: IosLanBrowserController = IosLanBrowserController(
         transportContext = transportContext,
         endpointRegistry = endpointRegistry,
         peerEventRelay = peerEventRelay,

@@ -122,7 +122,7 @@ internal class IosLanDataTransport(
     @Volatile
     private var startedByHost: Boolean = false
 
-    private val inboundAcceptor = IosLanInboundAcceptor(
+    private val inboundAcceptor: IosLanInboundAcceptor = IosLanInboundAcceptor(
         policy = policy,
         connectionRejector = connectionRejector,
         beforeInboundOfferForTest = beforeInboundOfferForTest,
@@ -131,7 +131,7 @@ internal class IosLanDataTransport(
         wrapConnection = ::wrapConnection,
     )
 
-    private val outboundDialer = IosLanOutboundDialer(
+    private val outboundDialer: IosLanOutboundDialer = IosLanOutboundDialer(
         ownerTransport = this,
         endpointRegistry = endpointRegistry,
         policy = policy,
@@ -144,7 +144,7 @@ internal class IosLanDataTransport(
         outboundInterfaceIndexForTest = outboundInterfaceIndexForTest,
     )
 
-    private val listenerController = IosLanNativeListenerController(
+    private val listenerController: IosLanNativeListenerController = IosLanNativeListenerController(
         queue = queue,
         localPeerId = transportContext.localPeerId,
         policy = policy,
@@ -154,7 +154,7 @@ internal class IosLanDataTransport(
         onListenerTerminated = ::onNativeListenerTerminated,
     )
 
-    private val pathAndLifecycleMonitor = IosLanPathAndLifecycleMonitor(
+    private val pathAndLifecycleMonitor: IosLanPathAndLifecycleMonitor = IosLanPathAndLifecycleMonitor(
         onRebindRequested = { reason, admit -> scheduleRebind(reason = reason, admit = admit) },
     )
 

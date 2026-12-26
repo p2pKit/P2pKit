@@ -57,17 +57,17 @@ public class AndroidNetworkProvisioningManager internal constructor(
     addressScanDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : NetworkProvisioningManager {
 
-    private val stateStore = AndroidProvisioningStateStore(
+    private val stateStore: AndroidProvisioningStateStore = AndroidProvisioningStateStore(
         ctx = ctx,
         wifi = wifi,
         closeTimeoutMs = CLOSE_TIMEOUT_MS
     )
-    private val diagnostics = AndroidProvisioningDiagnostics(
+    private val diagnostics: AndroidProvisioningDiagnostics = AndroidProvisioningDiagnostics(
         ctx = ctx,
         wifi = wifi,
         addressScanDispatcher = addressScanDispatcher
     )
-    private val hotspotController = AndroidHotspotController(
+    private val hotspotController: AndroidHotspotController = AndroidHotspotController(
         ctx = ctx,
         wifi = wifi,
         lifecycleHooks = lifecycleHooks,
@@ -75,7 +75,7 @@ public class AndroidNetworkProvisioningManager internal constructor(
         diagnostics = diagnostics,
         osCallbackTimeoutMs = OS_CALLBACK_TIMEOUT_MS
     )
-    private val joinController = AndroidWifiJoinController(
+    private val joinController: AndroidWifiJoinController = AndroidWifiJoinController(
         ctx = ctx,
         wifi = wifi,
         lifecycleHooks = lifecycleHooks,

@@ -218,7 +218,7 @@ internal class P2pSessionImpl(
      */
     internal var reconnectHandler: ReconnectHandler? = null
 
-    private val keepAliveMonitor = SessionKeepAlive(
+    private val keepAliveMonitor: SessionKeepAlive = SessionKeepAlive(
         sessionId = id,
         scope = scope,
         state = state,
@@ -231,7 +231,7 @@ internal class P2pSessionImpl(
         onSecureTerminalFailure = { failure, epoch -> epochManager.transitionForSecureFailure(failure, epoch) }
     )
 
-    private val epochManager = SessionEpochManager(
+    private val epochManager: SessionEpochManager = SessionEpochManager(
         session = this,
         sessionId = id,
         sessionJob = sessionJob,
@@ -266,7 +266,7 @@ internal class P2pSessionImpl(
         beforeRearmRawCloseForTest = beforeRearmRawCloseForTest
     )
 
-    private val fileTransferDispatcherLazy = lazy {
+    private val fileTransferDispatcherLazy: Lazy<FileTransferDispatcher> = lazy {
         FileTransferDispatcher(
             sessionId = id,
             remotePeer = peer,
