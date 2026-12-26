@@ -85,7 +85,7 @@ public class SampleConsoleLogger(private val write: (level: String, line: String
         message.contains("handshake", ignoreCase = true) -> "handshake"
         message.contains("keepalive", ignoreCase = true) ||
             message.contains("keep-alive", ignoreCase = true) ||
-            message.contains("ping", ignoreCase = true) -> "keepalive"
+            PING_WORD_REGEX.containsMatchIn(message) -> "keepalive"
         message.contains("advertis", ignoreCase = true) -> "advertising"
         message.contains("discover", ignoreCase = true) -> "discovery"
         message.contains("transfer", ignoreCase = true) ||
@@ -96,5 +96,9 @@ public class SampleConsoleLogger(private val write: (level: String, line: String
             message.contains("stop", ignoreCase = true) ||
             message.contains("close", ignoreCase = true) -> "lifecycle"
         else -> null
+    }
+
+    private companion object {
+        val PING_WORD_REGEX = Regex("""\bping\b""", RegexOption.IGNORE_CASE)
     }
 }

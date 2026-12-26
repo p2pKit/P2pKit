@@ -324,6 +324,13 @@ private class JceChaCha20Poly1305Cipher(
         ciphertextLength: Int,
     ): ByteArray {
         require(nonce.size == 12) { "ChaCha20-Poly1305 nonce must be 12 bytes" }
+        require(
+            ciphertextOffset >= 0 &&
+                ciphertextLength >= NOISE_AEAD_TAG_SIZE_BYTES &&
+                ciphertextOffset <= ciphertext.size - ciphertextLength
+        ) {
+            "Invalid ChaCha20-Poly1305 ciphertext slice"
+        }
         val activeCipher = checkNotNull(cipher) { "Noise AEAD cipher is destroyed" }
         val activeKey = checkNotNull(secretKey) { "Noise AEAD cipher is destroyed" }
         activeCipher.init(Cipher.DECRYPT_MODE, activeKey, IvParameterSpec(nonce))

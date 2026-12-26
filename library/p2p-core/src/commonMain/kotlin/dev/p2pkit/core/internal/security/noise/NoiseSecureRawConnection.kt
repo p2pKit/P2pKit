@@ -83,6 +83,7 @@ internal class NoiseSecureRawConnection(
                         var cursor = offset
                         val endOffset = offset + length
                         while (cursor < endOffset) {
+                            ensureWritable()
                             val remaining = endOffset - cursor
                             if (remaining <= SECURE_RECORD_MAX_PLAINTEXT_BYTES) {
                                 val recordLease = pump.payloadBudget?.reserveOrThrow(4L * remaining + 128)

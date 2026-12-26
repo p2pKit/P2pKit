@@ -205,8 +205,8 @@ your application requires them.
 
 ### Android
 
-Building Android AARs or APKs from the **released rc8 source** requires NDK
-`29.0.14206865` alongside the Android SDK; see the
+Building Android AARs or APKs from the maintained `0.8.0-rc8+` / `0.9.0` source
+requires NDK `29.0.14206865` alongside the Android SDK; see the
 [canonical SDK setup](docs/testing/local.md#android-sdk-setup). Its JNI socket
 helper atomically establishes nonblocking/close-on-exec flags at the existing
 API 24 minimum and builds all four Android ABIs. The recorded kernel/JNI runtime

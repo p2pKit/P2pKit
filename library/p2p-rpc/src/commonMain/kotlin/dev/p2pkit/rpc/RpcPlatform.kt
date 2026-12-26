@@ -37,7 +37,10 @@ internal class RpcKitSettings(
 }
 
 /** A numeric endpoint is still policy-checked on every connection; this type never resolves a name. */
-public class RpcEndpoint(public val address: String, public val port: Int) {
+public class RpcEndpoint @Throws(IllegalArgumentException::class) constructor(
+    public val address: String,
+    public val port: Int,
+) {
     init {
         require(address.length in 1..39 && address.all { it in "0123456789abcdefABCDEF:." })
         require(port in 1..65_535)

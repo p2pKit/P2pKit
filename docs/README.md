@@ -46,6 +46,8 @@ scopes.
 - [`0.8.0-rc7` release evidence](releases/0.8.0-rc7.md)
 - [`0.8.0-rc6` release evidence](releases/0.8.0-rc6.md)
 - [`0.8.0-rc5` release evidence](releases/0.8.0-rc5.md)
+- [`0.8.0-rc4` release evidence](releases/0.8.0-rc4.md)
+- [`0.8.0-rc3` release evidence](releases/0.8.0-rc3.md)
 - [`0.8.0-rc2` release evidence](releases/0.8.0-rc2.md)
 - [`0.7.0-rc3` release evidence](releases/0.7.0-rc3.md)
 - [`0.7.0-rc2` release evidence](releases/0.7.0-rc2.md)

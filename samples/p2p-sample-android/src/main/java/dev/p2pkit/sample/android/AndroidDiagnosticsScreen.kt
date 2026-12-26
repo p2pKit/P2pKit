@@ -45,8 +45,10 @@ import dev.p2pkit.sample.diagnostics.DiagnosticFilter
 import dev.p2pkit.sample.diagnostics.DiagnosticOutcome
 import dev.p2pkit.sample.diagnostics.DiagnosticSeverity
 import dev.p2pkit.sample.diagnostics.diagnosticJson
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Test-only, in-application evidence viewer. It reads the same bounded
@@ -200,11 +202,14 @@ internal fun AndroidDiagnosticsScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 clipboardScope.launch {
+                    val text = withContext(Dispatchers.Default) {
+                        vm.diagnosticRecorder.jsonLines()
+                    }
                     clipboard.setClipEntry(
                         ClipEntry(
                             ClipData.newPlainText(
                                 "P2pKit diagnostic evidence",
-                                vm.diagnosticRecorder.jsonLines()
+                                text
                             )
                         )
                     )

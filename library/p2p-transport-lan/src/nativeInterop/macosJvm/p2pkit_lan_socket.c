@@ -383,7 +383,8 @@ int32_t p2p_lan_socket_wake_open(uint64_t handles[2]) {
     if (result != 0) return result;
     result = own_acquired(-1, &handles[1], &second);
     if (result != 0) {
-        release(first);
+        retire_empty_acquired(first);
+        handles[0] = 0;
         return result;
     }
     int pair[2];

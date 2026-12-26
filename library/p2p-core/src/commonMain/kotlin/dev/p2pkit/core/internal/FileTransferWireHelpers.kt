@@ -286,19 +286,26 @@ internal class FileTransferWireHelpers(
             cause = cause
         )
         val removed = dispatcher.removeIncoming(entry.session.transferId, entry) ?: return
-        removed.cancelJobs()
-        if (!dispatcher.terminalizeIncoming(removed, FileTransferState.Failed(err))) return
-        sendBestEffort("FILE_CANCEL for ${entry.session.transferId}", entry.writeEpoch) { connection ->
-            dispatcher.protocol.sendFileCancel(
-                connection,
-                entry.session.transferId,
-                if (protocolViolation) {
-                    "receiver protocol failure"
-                } else {
-                    "receiver storage failure"
+        withContext(NonCancellable) {
+            removed.cancelJobs()
+            if (dispatcher.terminalizeIncoming(removed, FileTransferState.Failed(err))) {
+                sendCleanupBestEffort(
+                    "FILE_CANCEL for ${entry.session.transferId}",
+                    entry.writeEpoch
+                ) { connection ->
+                    dispatcher.protocol.sendFileCancel(
+                        connection,
+                        entry.session.transferId,
+                        if (protocolViolation) {
+                            "receiver protocol failure"
+                        } else {
+                            "receiver storage failure"
+                        }
+                    )
                 }
-            )
+            }
         }
+        currentCoroutineContext().ensureActive()
     }
 
     internal suspend fun failIncomingSecureTransfer(
@@ -358,14 +365,18 @@ internal class FileTransferWireHelpers(
             entry,
             response
         ) ?: return
-        removed.cancelJobs()
-        if (!dispatcher.terminalizeIncoming(removed, FileTransferState.Failed(error))) return
-        sendIncomingTerminalResponse(
-            transferId = entry.session.transferId,
-            response = response,
-            expectedEpoch = entry.writeEpoch,
-            label = "FILE_RESULT"
-        )
+        withContext(NonCancellable) {
+            removed.cancelJobs()
+            if (dispatcher.terminalizeIncoming(removed, FileTransferState.Failed(error))) {
+                sendIncomingTerminalResponse(
+                    transferId = entry.session.transferId,
+                    response = response,
+                    expectedEpoch = entry.writeEpoch,
+                    label = "FILE_RESULT"
+                )
+            }
+        }
+        currentCoroutineContext().ensureActive()
     }
 
     internal suspend fun sendIncomingTerminalResponse(

@@ -7,10 +7,10 @@ import dev.p2pkit.core.P2pError
  * but its [PacketType] code is unknown.
  *
  * Distinguished from [P2pError.ProtocolError] (which is reserved for
- * unrecoverable structural errors and closes the session) because Spec §17
- * says unknown packet types should be **logged at warn level and skipped**
- * for forward compatibility, not crash the session. [FrameReader] catches
- * this and advances past the frame.
+ * unrecoverable structural errors and closes the session) because the protocol
+ * contract specifies that unknown packet types should be **logged at warn
+ * level and skipped** for forward compatibility, not crash the session.
+ * [FrameReader] catches this and advances past the frame.
  */
 internal class UnknownPacketTypeException(val typeCode: Byte) : RuntimeException(
     "Unknown packet type code: 0x${typeCode.toUByte().toString(16)}"

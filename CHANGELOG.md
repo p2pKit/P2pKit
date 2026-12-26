@@ -98,13 +98,15 @@ audits, trackers, and implementation evidence remain under `docs/archive/`.
   transfer states, directional labels, and screenshot settlement, and refine
   published-consumer checks.
 - Complete pre-release audit hardening and CI infrastructure refresh
-  (#656–#661): fix `recover-maven-central.yml` DarwinKit checkout paths and
+  (#656–#662): fix `recover-maven-central.yml` DarwinKit checkout paths and
   loopback multicast parity while upgrading all Linux Apple qualification,
   publication, and recovery workflows to DarwinKit `v1.2.5` (#656); harden core
-  concurrency/cipher cleanup (#657), portability and independent interop (#658),
-  transport/RPC/native lifecycle (#659), and sample reliability (#660); and add
-  the `0.9.0` migration guide alongside refreshed protocol, security, and
-  release documentation (#661).
+  concurrency/cipher cleanup and non-cancellable transfer failure settlement
+  (#657, #662), portability, iOS fd cancellation cleanup, and Swift `@Throws`
+  interop (#658, #662), transport/RPC/native lifecycle (#659, #662), and sample
+  reliability/off-EDT diagnostics (#660, #662); and add the `0.9.0` migration
+  guide alongside refreshed protocol, security, and release documentation
+  (#661).
 
 ## 0.8.0-rc16 — development release candidate (2026-12-17)
 

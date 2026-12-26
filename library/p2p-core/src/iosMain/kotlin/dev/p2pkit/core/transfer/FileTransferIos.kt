@@ -11,6 +11,9 @@ import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.io.Buffer
 import kotlinx.io.IOException
@@ -74,11 +77,7 @@ public suspend fun P2pSession.sendFile(filePath: String, mimeType: String?): P2p
         "File path must name a file: $filePath"
     }
     if (this !is P2pSessionImpl || !usesAuthenticatedFileTransfer) {
-        val (initialSize, source) = withContext(blockingIoDispatcher()) {
-            val size = statRegularFileSize(filePath)
-            val fd = openReadOnlyRegularFile(filePath)
-            size to PosixFdRawSource(fd)
-        }
+        val (initialSize, source) = openLegacyIosFileSourceOffCaller(filePath)
         return try {
             sendFile(fileName, initialSize, mimeType, source)
         } catch (e: Throwable) {
@@ -91,6 +90,33 @@ public suspend fun P2pSession.sendFile(filePath: String, mimeType: String?): P2p
         prepareIosFileSource(filePath)
     }
     return sendFile(name = fileName, mimeType = mimeType, source = prepared)
+}
+
+private suspend fun openLegacyIosFileSourceOffCaller(
+    filePath: String
+): Pair<Long, PosixFdRawSource> {
+    var openedSource: PosixFdRawSource? = null
+    try {
+        val opened = withContext(blockingIoDispatcher()) {
+            val size = statRegularFileSize(filePath)
+            val fd = openReadOnlyRegularFile(filePath)
+            val source = PosixFdRawSource(fd)
+            openedSource = source
+            size to source
+        }
+        currentCoroutineContext().ensureActive()
+        openedSource = null
+        return opened
+    } catch (error: Throwable) {
+        val sourceToClose = openedSource
+        openedSource = null
+        if (sourceToClose != null) {
+            withContext(NonCancellable + blockingIoDispatcher()) {
+                runCatching { sourceToClose.close() }
+            }
+        }
+        throw error
+    }
 }
 
 /** No descriptor is retained while an offer is pending; every open validates its own handle. */

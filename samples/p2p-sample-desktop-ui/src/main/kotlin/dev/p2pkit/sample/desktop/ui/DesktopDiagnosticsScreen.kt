@@ -194,8 +194,13 @@ internal fun DesktopDiagnosticsScreen(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
-                copyText(diagnostics.recorder.jsonLines())
-                exportStatus = "Current session copied"
+                coroutineScope.launch {
+                    val text = withContext(Dispatchers.Default) {
+                        diagnostics.recorder.jsonLines()
+                    }
+                    copyText(text)
+                    exportStatus = "Current session copied"
+                }
             }) { Text("Copy current session") }
             Button(
                 enabled = selected.isNotEmpty(),

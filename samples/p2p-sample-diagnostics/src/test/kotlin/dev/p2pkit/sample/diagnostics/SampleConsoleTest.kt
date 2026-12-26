@@ -113,6 +113,14 @@ class SampleConsoleTest {
         }
 
         emitted.clear()
+        logger.info("Stopping transport cleanly")
+        assertEquals("SDK event (details omitted) [lifecycle]", emitted.single())
+
+        emitted.clear()
+        logger.info("Dropping unrecognized diagnostic frame")
+        assertEquals("SDK event (details omitted)", emitted.single())
+
+        emitted.clear()
         logger.info("Unclassified diagnostic note Alice /private/secret 192.0.2.9")
         assertEquals("SDK event (details omitted)", emitted.single())
 

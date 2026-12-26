@@ -673,7 +673,10 @@ internal class FileTransferDispatcher(
                     cause = null,
                     label = "cancelled destination open for ${session.transferId}"
                 )
-                session.setState(FileTransferState.Cancelled("accept cancelled while opening destination"))
+                terminalizeIncoming(
+                    entry,
+                    FileTransferState.Cancelled("accept cancelled while opening destination")
+                )
                 if (removed != null) {
                     wire.sendIncomingTerminalResponse(
                         session.transferId,
@@ -707,7 +710,10 @@ internal class FileTransferDispatcher(
                     cause = null,
                     label = "cancelled destination install for ${session.transferId}"
                 )
-                session.setState(FileTransferState.Cancelled("accept cancelled while installing destination"))
+                terminalizeIncoming(
+                    entry,
+                    FileTransferState.Cancelled("accept cancelled while installing destination")
+                )
                 if (removed != null) {
                     wire.sendIncomingTerminalResponse(
                         session.transferId,
@@ -1697,44 +1703,48 @@ internal class FileTransferDispatcher(
             cause = cause
         )
         val removed = removeOutgoing(handle.transferId, entry) ?: return
-        removed.cancelTimers()
-        val changed = terminalizeOutgoing(
-            removed,
-            FileTransferState.Failed(err),
-            "failed outgoing transfer ${handle.transferId}"
-        )
-        logger.warn("Session $sessionId: outgoing transfer ${handle.transferId} failed", cause)
-        if (connectionWriteFailure || !changed) return
-        if (handle.expectedDigest != null &&
-            err is P2pError.FileTransferFailed &&
-            err.kind == FileTransferFailureKind.TIMEOUT
-        ) {
-            wire.sendBestEffort(
-                "source-timeout FILE_RESULT for ${handle.transferId}",
-                entry.writeEpoch
-            ) { connection ->
-                protocol.sendFileResult(
-                    connection,
-                    SecureFileResult(
-                        handle.transferId,
-                        FileResultCode.TIMEOUT,
-                        err.phase,
-                        "sender source timeout"
-                    )
-                )
-            }
-        } else {
-            wire.sendBestEffort(
-                "FILE_CANCEL for ${handle.transferId}",
-                entry.writeEpoch
-            ) { connection ->
-                protocol.sendFileCancel(
-                    connection,
-                    handle.transferId,
-                    "sender source failure"
-                )
+        withContext(NonCancellable) {
+            removed.cancelTimers()
+            val changed = terminalizeOutgoing(
+                removed,
+                FileTransferState.Failed(err),
+                "failed outgoing transfer ${handle.transferId}"
+            )
+            logger.warn("Session $sessionId: outgoing transfer ${handle.transferId} failed", cause)
+            if (!connectionWriteFailure && changed) {
+                if (handle.expectedDigest != null &&
+                    err is P2pError.FileTransferFailed &&
+                    err.kind == FileTransferFailureKind.TIMEOUT
+                ) {
+                    wire.sendCleanupBestEffort(
+                        "source-timeout FILE_RESULT for ${handle.transferId}",
+                        entry.writeEpoch
+                    ) { connection ->
+                        protocol.sendFileResult(
+                            connection,
+                            SecureFileResult(
+                                handle.transferId,
+                                FileResultCode.TIMEOUT,
+                                err.phase,
+                                "sender source timeout"
+                            )
+                        )
+                    }
+                } else {
+                    wire.sendCleanupBestEffort(
+                        "FILE_CANCEL for ${handle.transferId}",
+                        entry.writeEpoch
+                    ) { connection ->
+                        protocol.sendFileCancel(
+                            connection,
+                            handle.transferId,
+                            "sender source failure"
+                        )
+                    }
+                }
             }
         }
+        currentCoroutineContext().ensureActive()
     }
 
     private suspend fun openPreparedSourceWithinDeadline(handle: OutgoingFileTransferImpl) {
