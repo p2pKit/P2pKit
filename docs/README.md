@@ -18,6 +18,7 @@ scopes.
 - [Security model](security/model.md)
 - [Compatibility policy](compatibility.md)
 - [Versioning policy](versioning.md)
+- [Migration from 0.8.x to 0.9.0](guides/migrating-to-0.9.md)
 - [Migration from 0.6.x](guides/migrating-to-0.7.md)
 - [Error handling and recovery](guides/error-handling.md)
 - [Custom transport providers](guides/custom-transports.md)

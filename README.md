@@ -345,11 +345,15 @@ admission, receive-backlog, framing, discovery and timeout policies, their
 observable failures, and the settings applications can configure.
 
 Read the [security model](docs/security/model.md),
-[compatibility policy](docs/compatibility.md), and
+[compatibility policy](docs/compatibility.md),
+[0.8.x-to-0.9.0 migration guide](docs/guides/migrating-to-0.9.md), and
 [0.6-to-0.7 migration guide](docs/guides/migrating-to-0.7.md).
-That guide retains its historical security-transition scope. Upgrading from
-0.7 to 0.8 also requires reviewing the [0.8 behavior changes](CHANGELOG.md)
-and [RPC/Windows limitations](docs/rpc/windows-release-scope.md).
+The 0.7 guide retains its historical security-transition scope. Upgrading to
+`0.9.0` requires a coordinated `secure-v2` fleet upgrade (pipelined handshake
+and unconditional 65,536-record periodic Noise `Rekey()`); see the
+[0.8.x-to-0.9.0 migration guide](docs/guides/migrating-to-0.9.md),
+[changelog](CHANGELOG.md), and
+[RPC/Windows limitations](docs/rpc/windows-release-scope.md).
 
 ## Validation status
 

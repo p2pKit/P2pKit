@@ -11,19 +11,38 @@ make documented breaking changes before `1.0.0` in a new version.
   These checks do not promise Java-source callability of the whole JVM API.
 - Swift consumes a source-built XCFramework; generated names and exported ABI
   are checked by Apple builds and Swift warnings-as-errors gates.
-- Protocol v2 changes require explicit negotiation and must fail closed with
-  older peers. Protocol v1 and v2 never silently downgrade or share discovery.
+- Protocol v2 changes require explicit negotiation or a documented pre-`1.0.0`
+  version upgrade and must fail closed with older peers. Protocol v1 and v2
+  never silently downgrade or share discovery.
+- **`0.9.0` `secure-v2` wire compatibility**: `0.9.0` introduces Owner-approved
+  wire-level `secure-v2` upgrades — pipelined `-1 RTT` handshakes
+  (`[initiatorPreface | Msg 1]`, `[responderPreface | Msg 2]`) and unconditional
+  Noise Rev. 34 §11.3 periodic `Rekey()` every 65,536 encrypted transport
+  records per direction. **`secure-v2` wire interoperability requires `0.9.0`
+  peers on both sides**; pre-`0.9.0` peers do not perform periodic `Rekey()` and
+  fail closed without plaintext downgrade. See the
+  [0.8.x-to-0.9.0 migration guide](guides/migrating-to-0.9.md).
 - A repository directory move does not change Gradle project names, artifact
   IDs, packages, public API, or wire behavior.
 
-Supported build targets for the `0.7` line are Android API 24+, JVM 17, and
-iOS/iPadOS 14+ through `iosArm64`, `iosSimulatorArm64`, and `iosX64`. The iOS
-sample currently targets iOS 15 for its application UI; that does not raise
-the library compatibility floor. The development toolchain is configured for
-Kotlin 2.4.20; the immutable `0.8.0-rc2` release used Kotlin 2.4.10. Kotlin 2.4's
-default linked-binary floor is iOS 15. Repository-built XCFrameworks
-override that default with the canonical `IOS_MIN_VERSION=14.0` property, and
-the release gate inspects every Mach-O device/simulator slice.
+## Version and platform compatibility matrix
+
+| Line | Maven group | Kotlin / JVM / Android / iOS baselines | `secure-v2` wire compatibility |
+| --- | --- | --- | --- |
+| `0.7.0-rc2`–`0.7.0-rc3` (immutable) | `io.github.apdelrahman1911` | Kotlin `2.4.10`, JVM 17, Android API 24+, iOS 14.0+ | Sequential preface + Noise XX, no periodic `Rekey()`, no RPC module |
+| `0.8.0-rc2`–`0.8.0-rc15` (immutable) | `io.github.apdelrahman1911` | Kotlin `2.4.10` (rc2) / `2.4.20` (rc3–rc15), JVM 17, Android API 24+ (NDK `29.0.14206865` from rc4), iOS 14.0+ | Sequential preface + Noise XX, no periodic `Rekey()`, includes `p2p-rpc` |
+| `0.8.0-rc16` (latest published) | `io.github.p2pkit` | Kotlin `2.4.20`, JVM 17, Android API 24+ (NDK `29.0.14206865`), iOS 14.0+ | Sequential preface + Noise XX, no periodic `Rekey()`, includes `p2p-rpc` |
+| `0.9.0` (current source, unreleased) | `io.github.p2pkit` | Kotlin `2.4.20`, JVM 17, Android API 24+ (NDK `29.0.14206865`), iOS 14.0+ | **Requires `0.9.0` on both endpoints**: pipelined `-1 RTT` handshake + unconditional 65,536-record periodic Noise `Rekey()`; additive Kotlin/Swift public API |
+
+Supported build targets for the maintained `0.8.0-rc16` / `0.9.0` line remain
+Android API 24+, JVM 17, and iOS/iPadOS 14+ through `iosArm64`,
+`iosSimulatorArm64`, and `iosX64`. The iOS sample currently targets iOS 15 for
+its application UI; that does not raise the library compatibility floor. The
+current toolchain is configured for Kotlin `2.4.20` (the immutable `0.8.0-rc2`
+and `0.7.0-rc3` releases used Kotlin `2.4.10`). Kotlin 2.4's default
+linked-binary floor is iOS 15. Repository-built XCFrameworks override that
+default with the canonical `IOS_MIN_VERSION=14.0` property, and the release
+gate inspects every Mach-O device/simulator slice.
 
 Kotlin Multiplatform applications that link their own iOS binary with Kotlin
 2.4 must apply the same documented Kotlin/Native override to each binary:
