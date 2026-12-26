@@ -14,7 +14,6 @@ import dev.p2pkit.core.PeerFingerprint
 import dev.p2pkit.core.PeerId
 import dev.p2pkit.core.Platform
 import dev.p2pkit.core.TransportKind
-import dev.p2pkit.core.internal.blockingIoDispatcher
 import dev.p2pkit.core.internal.security.noise.NoiseKeyPair
 import dev.p2pkit.core.internal.security.noise.NoiseRole
 import dev.p2pkit.core.internal.security.noise.SecureV2HandshakeDriver
@@ -38,6 +37,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -54,6 +54,8 @@ import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -63,7 +65,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -449,9 +450,13 @@ class IosIndependentSecureV2PeerInteropTest {
                 val discovered = withTimeout(TIMEOUT_MS) {
                     kit.peers.first { list -> list.any { it.id == pythonPeerId } }.first { it.id == pythonPeerId }
                 }
-                assertFails("Scenario '$scenario' must fail closed during connect") {
+                val failure = assertFails("Scenario '$scenario' must fail closed during connect") {
                     withTimeout(TIMEOUT_MS) { kit.connect(discovered, pythonFp) }
                 }
+                assertFalse(
+                    failure is TimeoutCancellationException,
+                    "Scenario '$scenario' timed out instead of failing closed",
+                )
                 val result = brokerRpc(
                     buildJsonObject {
                         put("op", "await_result")
@@ -659,7 +664,7 @@ class IosIndependentSecureV2PeerInteropTest {
         }
     }
 
-    private suspend fun brokerRpc(request: JsonObject): JsonObject = withContext(blockingIoDispatcher()) {
+    private suspend fun brokerRpc(request: JsonObject): JsonObject = withContext(Dispatchers.IO) {
         val fd = connectLoopback(brokerPort, withSocketTimeouts = true)
         try {
             val payload = (request.toString() + "\n").encodeToByteArray()
@@ -760,7 +765,7 @@ class IosIndependentSecureV2PeerInteropTest {
         override fun canConnect(peer: InternalPeer): Boolean =
             peer.transportHints.any { it.type == TransportKind.LAN && (it.port ?: 0) in 1..65_535 }
 
-        override suspend fun connect(peer: InternalPeer): RawConnection = withContext(blockingIoDispatcher()) {
+        override suspend fun connect(peer: InternalPeer): RawConnection = withContext(Dispatchers.IO) {
             val hint = peer.transportHints.first { it.type == TransportKind.LAN }
             val port = requireNotNull(hint.port) { "Missing LAN port hint" }
             PosixLoopbackRawConnection(connectLoopback(port, withSocketTimeouts = false))
@@ -771,23 +776,25 @@ class IosIndependentSecureV2PeerInteropTest {
             val active = (state as? ListenerState.Bound)?.handle ?: return@flow
             if (closed.load()) return@flow
             while (currentCoroutineContext().isActive && !closed.load() && active.isOpen()) {
-                val accepted = active.withFd { fd ->
-                    val ready = pollReadable(fd, timeoutMillis = 50)
-                    if (ready < 0) return@withFd -1
-                    if (ready == 0) return@withFd -2
-                    val clientFd = accept(fd, null, null)
-                    if (clientFd < 0) {
-                        if (errno == EINTR || errno == EAGAIN) -2 else -1
-                    } else {
-                        configureClientSocket(clientFd, withSocketTimeouts = false)
-                        clientFd
-                    }
-                } ?: break
+                val accepted = withContext(Dispatchers.IO) {
+                    active.withFd { fd ->
+                        val ready = pollReadable(fd, timeoutMillis = 50)
+                        if (ready < 0) return@withFd -1
+                        if (ready == 0) return@withFd -2
+                        val clientFd = accept(fd, null, null)
+                        if (clientFd < 0) {
+                            if (errno == EINTR || errno == EAGAIN) -2 else -1
+                        } else {
+                            configureClientSocket(clientFd, withSocketTimeouts = false)
+                            clientFd
+                        }
+                    } ?: -1
+                }
                 if (accepted == -1) break
                 if (accepted == -2) continue
                 emit(PosixLoopbackRawConnection(accepted))
             }
-        }.flowOn(blockingIoDispatcher())
+        }
 
         override suspend fun close() {
             closed.store(true)
@@ -820,7 +827,7 @@ class IosIndependentSecureV2PeerInteropTest {
         }
 
         override suspend fun write(bytes: ByteArray) {
-            withContext(blockingIoDispatcher()) {
+            withContext(Dispatchers.IO) {
                 check(acquireFd()) { "Connection is closed" }
                 try {
                     sendAll(fd, bytes)
@@ -838,29 +845,34 @@ class IosIndependentSecureV2PeerInteropTest {
             val buffer = ByteArray(16_384)
             try {
                 while (!closeRequested.load() && currentCoroutineContext().isActive) {
-                    val ready = pollReadable(fd, timeoutMillis = 50)
-                    if (ready < 0) break
-                    if (ready == 0) continue
-                    val count = buffer.usePinned { pinned ->
-                        recv(fd, pinned.addressOf(0), buffer.size.toULong(), 0)
+                    val count = withContext(Dispatchers.IO) {
+                        val ready = pollReadable(fd, timeoutMillis = 50)
+                        if (ready < 0) return@withContext -1
+                        if (ready == 0) return@withContext 0
+                        val n = buffer.usePinned { pinned ->
+                            recv(fd, pinned.addressOf(0), buffer.size.toULong(), 0)
+                        }
+                        when {
+                            n > 0L -> n.toInt()
+                            n == 0L -> -1
+                            errno == EINTR || errno == EAGAIN -> 0
+                            else -> -1
+                        }
                     }
-                    if (count == 0L) break
-                    if (count < 0L) {
-                        if (errno == EINTR || errno == EAGAIN) continue
-                        break
-                    }
-                    emit(buffer.copyOf(count.toInt()))
+                    if (count < 0) break
+                    if (count == 0) continue
+                    emit(buffer.copyOf(count))
                 }
             } finally {
                 _state.value = ConnectionState.Closed
                 releaseFd()
             }
-        }.flowOn(blockingIoDispatcher())
+        }
 
         override suspend fun close() {
             if (closeRequested.compareAndSet(false, true)) {
                 _state.value = ConnectionState.Closed
-                withContext(blockingIoDispatcher()) {
+                withContext(Dispatchers.IO) {
                     shutdown(fd, SHUT_WR)
                     shutdown(fd, SHUT_RDWR)
                     releaseFd()
@@ -965,7 +977,7 @@ class IosIndependentSecureV2PeerInteropTest {
             }
         }
 
-        suspend fun acceptLoopback(listenFd: Int): Int = withContext(blockingIoDispatcher()) {
+        suspend fun acceptLoopback(listenFd: Int): Int = withContext(Dispatchers.IO) {
             while (currentCoroutineContext().isActive) {
                 val ready = pollReadable(listenFd, timeoutMillis = 50)
                 if (ready < 0) error("poll(accept) failed (errno=$errno)")

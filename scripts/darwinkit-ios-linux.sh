@@ -294,6 +294,8 @@ if log_path.is_file():
             continue
         m = fail_re.match(raw)
         if m:
+            if current != (m.group(1), m.group(2)):
+                continue
             joined = "\n".join(current_lines)
             if "TimeoutCancellationException" in joined:
                 kind = "kotlinx.coroutines.TimeoutCancellationException"
@@ -303,9 +305,8 @@ if log_path.is_file():
                 kind = "X86SIM_TEST_FAILURE"
             cases.append((m.group(1), m.group(2), "failure", kind))
             failed += 1
-            if current == (m.group(1), m.group(2)):
-                current = None
-                current_lines = []
+            current = None
+            current_lines = []
             continue
         if current is not None and len(current_lines) < 200:
             current_lines.append(raw)
