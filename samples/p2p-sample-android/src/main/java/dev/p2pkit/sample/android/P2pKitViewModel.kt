@@ -82,12 +82,14 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Owns the [P2pKit] instance and the **room** state of the sample, which
@@ -243,6 +245,8 @@ class P2pKitViewModel internal constructor(
     val fileTransfers: SnapshotStateList<FileTransferRow> = mutableStateListOf()
     /** Incoming files remain pending until the user explicitly accepts/rejects them. */
     val pendingFileOffers: SnapshotStateList<IncomingFileOffer> = mutableStateListOf()
+    private val _inFlightOfferDecisions = MutableStateFlow<Set<SessionTransferKey>>(emptySet())
+    val inFlightOfferDecisions: StateFlow<Set<SessionTransferKey>> = _inFlightOfferDecisions.asStateFlow()
     private val transferRows = SessionTransferList(fileTransfers) { it.key }
     private val transferOffers = SessionTransferList(pendingFileOffers) { it.key }
 
@@ -479,6 +483,12 @@ class P2pKitViewModel internal constructor(
 
     fun exportDiagnosticEvidence(): File? =
         runCatching { diagnostics.export() }
+            .onSuccess { appendSystemMessage("evidence exported: ${it.absolutePath}") }
+            .onFailure { appendSystemMessage("evidence export failed: ${it.message ?: it::class.simpleName}") }
+            .getOrNull()
+
+    suspend fun exportDiagnosticEvidenceAsync(): File? =
+        withContext(Dispatchers.IO) { runCatching { diagnostics.export() } }
             .onSuccess { appendSystemMessage("evidence exported: ${it.absolutePath}") }
             .onFailure { appendSystemMessage("evidence export failed: ${it.message ?: it::class.simpleName}") }
             .getOrNull()
@@ -1423,6 +1433,8 @@ class P2pKitViewModel internal constructor(
                     val currentIds = offers.mapTo(mutableSetOf()) { it.id }
                     transferOffers.remove(session.id, previousIds - currentIds)
                     for (offer in offers) {
+                        val key = SessionTransferKey(session.id, offer.id)
+                        if (key in _inFlightOfferDecisions.value || transferRows[key] != null) continue
                         if (pendingFileOffers.none { it.sessionId == session.id && it.id == offer.id }) {
                             pendingFileOffers.add(
                                 IncomingFileOffer(
@@ -1464,8 +1476,22 @@ class P2pKitViewModel internal constructor(
     }
 
     fun rejectFileOffer(key: SessionTransferKey) {
+        if (key in _inFlightOfferDecisions.value) return
         val pending = transferOffers.take(key) ?: return
-        cleanupScope.launch { runCatchingNonCancel { pending.offer.reject("rejected by user") } }
+        _inFlightOfferDecisions.update { it + key }
+        val released = AtomicBoolean(false)
+        fun releaseDecision() {
+            if (released.compareAndSet(false, true)) {
+                _inFlightOfferDecisions.update { it - key }
+            }
+        }
+        cleanupScope.launch {
+            try {
+                runCatchingNonCancel { pending.offer.reject("rejected by user") }
+            } finally {
+                releaseDecision()
+            }
+        }.invokeOnCompletion { releaseDecision() }
         appendSystemMessage("rejected file '${pending.name}' from ${pending.peerName}")
         recordDiagnostic(
             DiagnosticRecord(
@@ -1487,8 +1513,10 @@ class P2pKitViewModel internal constructor(
     }
 
     fun acceptFileOffer(key: SessionTransferKey) {
-        val scope = runScope ?: return
+        val scope = runScope?.takeIf { it.isActive } ?: return
+        if (key in _inFlightOfferDecisions.value) return
         val pending = transferOffers.take(key) ?: return
+        _inFlightOfferDecisions.update { it + key }
         recordDiagnostic(
             DiagnosticRecord(
                 peerId = pending.offer.peer.id.value,
@@ -1504,7 +1532,19 @@ class P2pKitViewModel internal constructor(
                 currentState = "Accepted"
             )
         )
-        scope.launch { acceptIncomingFile(pending, scope) }
+        val released = AtomicBoolean(false)
+        fun releaseDecision() {
+            if (released.compareAndSet(false, true)) {
+                _inFlightOfferDecisions.update { it - key }
+            }
+        }
+        scope.launch {
+            try {
+                acceptIncomingFile(pending, scope)
+            } finally {
+                releaseDecision()
+            }
+        }.invokeOnCompletion { releaseDecision() }
     }
 
     private suspend fun acceptIncomingFile(pending: IncomingFileOffer, scope: CoroutineScope) {
@@ -2084,6 +2124,7 @@ class P2pKitViewModel internal constructor(
         fileTransfers.clear()
         val offersToReject = pendingFileOffers.toList()
         pendingFileOffers.clear()
+        _inFlightOfferDecisions.value = emptySet()
         _hasConnectedSession.value = false
         _localPeerId.value = null
         _localPairingInfo.value = null
@@ -2135,6 +2176,7 @@ class P2pKitViewModel internal constructor(
         diagnostics.shutdown()
         val offersToReject = pendingFileOffers.toList()
         pendingFileOffers.clear()
+        _inFlightOfferDecisions.value = emptySet()
         // AUDIT-2026-06: ARCH-samples-18 — never cancel cleanupScope while a
         // stop() teardown launched into it is still in flight; join it first,
         // then finish our own teardown, and only cancel the scope at the end.

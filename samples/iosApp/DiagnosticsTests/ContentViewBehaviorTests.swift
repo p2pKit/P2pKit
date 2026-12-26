@@ -95,4 +95,95 @@ final class ContentViewBehaviorTests: XCTestCase {
             "session state"
         )
     }
+
+    func testSettledFeatureStateClassificationMatchesSdkFeatureStates() {
+        for settled in ["Idle", "Failed", "PermissionRequired", "Unsupported"] {
+            XCTAssertTrue(ContentView.isSettledFeatureStateName(settled), "\(settled) should be settled")
+        }
+        for unsettled in ["Active", "Starting", "Stopping", "Unknown"] {
+            XCTAssertFalse(ContentView.isSettledFeatureStateName(unsettled), "\(unsettled) should not be settled")
+        }
+    }
+
+    @MainActor
+    func testRestoreForegroundFeaturesWaitsForBackgroundStopToSettleBeforeRestarting() async {
+        var advertisingStates = ["Stopping", "Idle"]
+        var discoveryStates = ["Stopping", "Idle"]
+        var sleepCalls = 0
+        var events: [String] = []
+
+        let outcome = await ContentView.restoreForegroundFeatures(
+            isCurrent: { true },
+            advertisingStateName: { advertisingStates.count > 1 ? advertisingStates.removeFirst() : advertisingStates[0] },
+            discoveryStateName: { discoveryStates.count > 1 ? discoveryStates.removeFirst() : discoveryStates[0] },
+            startAdvertising: { events.append("startAdvertising") },
+            startDiscovery: { events.append("startDiscovery") },
+            sleep: { sleepCalls += 1 },
+            maxSettlePolls: 5
+        )
+
+        XCTAssertTrue(outcome.advertisingRestored)
+        XCTAssertNil(outcome.advertisingError)
+        XCTAssertTrue(outcome.discoveryRestored)
+        XCTAssertNil(outcome.discoveryError)
+        XCTAssertEqual(sleepCalls, 2)
+        XCTAssertEqual(events, ["startAdvertising", "startDiscovery"])
+    }
+
+    @MainActor
+    func testRestoreForegroundFeaturesStopsImmediatelyWhenInvalidatedBeforeDiscovery() async {
+        var stillCurrent = true
+        var events: [String] = []
+
+        let outcome = await ContentView.restoreForegroundFeatures(
+            isCurrent: { stillCurrent },
+            advertisingStateName: { "Idle" },
+            discoveryStateName: { "Idle" },
+            startAdvertising: {
+                events.append("startAdvertising")
+                stillCurrent = false
+            },
+            startDiscovery: {
+                events.append("startDiscovery")
+            },
+            sleep: {},
+            maxSettlePolls: 5
+        )
+
+        XCTAssertTrue(outcome.advertisingRestored)
+        XCTAssertFalse(outcome.discoveryRestored)
+        XCTAssertEqual(events, ["startAdvertising"])
+    }
+
+    func testInFlightOfferDecisionBlocksResurrectionUntilDecisionCompletes() {
+        let first = TransferKey(sessionId: "sess-1", transferId: "tx-1")
+        let second = TransferKey(sessionId: "sess-1", transferId: "tx-2")
+        let otherSessionSameTransfer = TransferKey(sessionId: "sess-2", transferId: "tx-1")
+
+        XCTAssertFalse(SessionTransferEntries.shouldAdmitOffer(
+            first,
+            inFlightDecisions: [first],
+            activeTransferKeys: []
+        ))
+        XCTAssertTrue(SessionTransferEntries.shouldAdmitOffer(
+            second,
+            inFlightDecisions: [first],
+            activeTransferKeys: []
+        ))
+        XCTAssertTrue(SessionTransferEntries.shouldAdmitOffer(
+            otherSessionSameTransfer,
+            inFlightDecisions: [first],
+            activeTransferKeys: []
+        ))
+        XCTAssertFalse(SessionTransferEntries.shouldAdmitOffer(
+            first,
+            inFlightDecisions: [],
+            activeTransferKeys: [first]
+        ))
+        XCTAssertTrue(SessionTransferEntries.shouldAdmitOffer(
+            first,
+            inFlightDecisions: [],
+            activeTransferKeys: []
+        ))
+    }
 }

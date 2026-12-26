@@ -6,6 +6,7 @@ import dev.p2pkit.core.P2pSession
 import dev.p2pkit.core.Peer
 import dev.p2pkit.core.PeerId
 import dev.p2pkit.core.Platform
+import dev.p2pkit.core.transfer.FileTransferDestination
 import dev.p2pkit.core.transfer.FileTransferState
 import dev.p2pkit.core.transfer.P2pFileOffer
 import dev.p2pkit.core.transfer.P2pFileTransfer
@@ -14,6 +15,7 @@ import dev.p2pkit.sample.diagnostics.DiagnosticEventNames
 import dev.p2pkit.sample.diagnostics.DiagnosticOutcome
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.PrintStream
 import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
@@ -24,6 +26,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.io.RawSink
 import kotlinx.io.RawSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -111,6 +114,42 @@ class FileConsolePrivacyTest {
             assertEquals("", output.toString("UTF-8"))
         }
     }
+
+    @Test
+    fun offerRejectionReasonsNeverLeakLocalFilesystemPaths() = runBlocking {
+        withFileConsole { home, _, _ ->
+            val realHome = home.canonicalFile
+            val canaryPath = "/Users/alice/private/secret-folder/$PRIVATE_FILE"
+            val prepareOffer = RejectCapturingOffer()
+            acceptIncomingFile(
+                offer = prepareOffer,
+                sessionId = "synthetic-session",
+                homeDir = realHome,
+                prepareDestination = { throw IOException("failed at $canaryPath") }
+            )
+            assertEquals(listOf("cannot prepare destination"), prepareOffer.rejectReasons)
+            assertFalse(prepareOffer.rejectReasons.single().contains(canaryPath))
+
+            val acceptOffer = RejectCapturingOffer(acceptFailure = IOException("disk error at $canaryPath"))
+            acceptIncomingFile(
+                offer = acceptOffer,
+                sessionId = "synthetic-session",
+                homeDir = realHome
+            )
+            assertEquals(listOf("accept failed on receiver"), acceptOffer.rejectReasons)
+            assertFalse(acceptOffer.rejectReasons.single().contains(canaryPath))
+        }
+    }
+
+    @Test
+    fun runCatchingCancellableRethrowsCancellationAndCapturesRegularFailures() {
+        assertFailsWith<CancellationException> {
+            runCatchingCancellable<Unit> { throw CancellationException("cancelled") }
+        }
+        val failure = runCatchingCancellable<Unit> { throw IllegalStateException("boom") }
+        assertTrue(failure.isFailure)
+        assertIs<IllegalStateException>(failure.exceptionOrNull())
+    }
 }
 
 private const val PRIVATE_FILE = "synthetic-private-document.txt"
@@ -175,5 +214,28 @@ private class FileTestSession : P2pSession {
         sendCalls++
         source.close()
         return FileTestTransfer()
+    }
+}
+
+private class RejectCapturingOffer(
+    private val acceptFailure: Throwable? = null
+) : P2pFileOffer {
+    override val id = "b".repeat(32)
+    override val peer = fileTestPeer
+    override val name = PRIVATE_FILE
+    override val sizeBytes = 16L
+    override val mimeType: String? = "application/octet-stream"
+    val rejectReasons = mutableListOf<String?>()
+
+    @Deprecated("Legacy flush-only transfer")
+    override suspend fun accept(sink: RawSink): P2pFileTransfer = error("legacy accept unused")
+
+    override suspend fun accept(destination: FileTransferDestination): P2pFileTransfer {
+        acceptFailure?.let { throw it }
+        return FileTestTransfer()
+    }
+
+    override suspend fun reject(reason: String?) {
+        rejectReasons += reason
     }
 }

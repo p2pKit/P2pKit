@@ -140,6 +140,28 @@ class CliSessionCollectorsTest {
             assertTrue(fixture.offers.isEmpty())
         }
     }
+
+    @Test
+    fun inFlightOfferDecisionsPreventSnapshotRefreshFromResurrectingOffer() = withCollectorFixture { fixture ->
+        val session = CollectorSession("session-in-flight")
+        fixture.register(session)
+        assertSame(session.offer, fixture.offers[session.offerKey])
+
+        fixture.inFlightOfferDecisions.add(session.offerKey)
+        assertTrue(fixture.offers.remove(session.offerKey, session.offer))
+
+        val secondOffer = CollectorOffer(session.peer, offerId = "b".repeat(32))
+        val secondKey = SessionTransferKey(session.id, secondOffer.id)
+        session.pendingFileOffers.value = listOf(session.offer, secondOffer)
+
+        assertEquals(setOf(secondKey), fixture.offers.keys)
+        assertSame(secondOffer, fixture.offers[secondKey])
+
+        fixture.inFlightOfferDecisions.remove(session.offerKey)
+        session.pendingFileOffers.value = listOf(session.offer)
+        assertEquals(setOf(session.offerKey), fixture.offers.keys)
+        assertSame(session.offer, fixture.offers[session.offerKey])
+    }
 }
 
 private fun withCollectorFixture(
@@ -174,9 +196,10 @@ private class CollectorFixture(val scope: CoroutineScope, val owner: Job) {
     val sessions = ConcurrentHashMap<String, P2pSession>()
     val wiredIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     val offers = ConcurrentHashMap<SessionTransferKey, P2pFileOffer>()
+    val inFlightOfferDecisions: MutableSet<SessionTransferKey> = ConcurrentHashMap.newKeySet()
 
     fun register(session: P2pSession) {
-        registerSession(session, scope, sessions, wiredIds, offers)
+        registerSession(session, scope, sessions, wiredIds, offers, inFlightOfferDecisions)
     }
 }
 
@@ -229,8 +252,11 @@ private class CollectorSession(
     ): P2pFileTransfer = error("Not used by collector test")
 }
 
-private class CollectorOffer(override val peer: Peer) : P2pFileOffer {
-    override val id = "a".repeat(32)
+private class CollectorOffer(
+    override val peer: Peer,
+    offerId: String = "a".repeat(32)
+) : P2pFileOffer {
+    override val id = offerId
     override val name = "synthetic.txt"
     override val sizeBytes = 1L
     override val mimeType: String? = null

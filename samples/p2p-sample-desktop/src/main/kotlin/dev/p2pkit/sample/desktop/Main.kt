@@ -14,6 +14,7 @@ import dev.p2pkit.core.ExperimentalP2pApi
 import dev.p2pkit.core.ReconnectPolicy
 import dev.p2pkit.core.SecurityMode
 import dev.p2pkit.core.dsl.jvmSecureIdentityStore
+import dev.p2pkit.core.transfer.FileTransferDestination
 import dev.p2pkit.core.transfer.FileTransferState
 import dev.p2pkit.core.transfer.P2pFileOffer
 import dev.p2pkit.core.transfer.P2pFileTransfer
@@ -181,6 +182,7 @@ private suspend fun runCli(appId: AppId, deviceName: String, reconnect: Reconnec
     // to join/verify an existing attempt against that caller's required pin.
     val pendingConnects = CliPendingConnects()
     val pendingFileOffers = ConcurrentHashMap<SessionTransferKey, P2pFileOffer>()
+    val inFlightOfferDecisions: MutableSet<SessionTransferKey> = ConcurrentHashMap.newKeySet()
     // AUDIT-2026-06 (B-G9-samples-desktop-ios-10): session ids whose collectors
     // are already wired. p2p.connect() is idempotent and can return the SAME
     // P2pSession instance (e.g. `connect` typed while that session is still
@@ -227,7 +229,14 @@ private suspend fun runCli(appId: AppId, deviceName: String, reconnect: Reconnec
     p2p.incomingSessions
         .onEach { session ->
             println("[incoming] from ${session.peer.consoleId}")
-            registerSession(session, scope, sessions, wiredSessionIds, pendingFileOffers)
+            registerSession(
+                session,
+                scope,
+                sessions,
+                wiredSessionIds,
+                pendingFileOffers,
+                inFlightOfferDecisions
+            )
         }
         .launchIn(scope)
 
@@ -248,7 +257,14 @@ private suspend fun runCli(appId: AppId, deviceName: String, reconnect: Reconnec
             )
             val session = p2p.connect(peer)
             admittedSession = session
-            registerSession(session, scope, sessions, wiredSessionIds, pendingFileOffers)
+            registerSession(
+                session,
+                scope,
+                sessions,
+                wiredSessionIds,
+                pendingFileOffers,
+                inFlightOfferDecisions
+            )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Throwable) {
@@ -278,6 +294,7 @@ private suspend fun runCli(appId: AppId, deviceName: String, reconnect: Reconnec
                 pendingConnects,
                 wiredSessionIds,
                 pendingFileOffers,
+                inFlightOfferDecisions,
                 advertising,
                 discovering,
                 autoMesh,
@@ -298,7 +315,8 @@ private suspend fun runCli(appId: AppId, deviceName: String, reconnect: Reconnec
             // collector can race teardown and reopen resources (SAMPLE-38).
             scope.cancel()
             scope.coroutineContext[Job]?.join()
-            runCatching { p2p.stop() }.onFailure {
+            inFlightOfferDecisions.clear()
+            runCatchingCancellable { p2p.stop() }.onFailure {
                 System.err.println("kit.stop() failed: ${SampleConsole.failure(it)}")
             }
             if (CliDiagnostics.recorder.summary().finalOutcome == null) {
@@ -408,6 +426,7 @@ private suspend fun repl(
     // see registerSession.
     wiredSessionIds: MutableSet<String>,
     pendingFileOffers: ConcurrentHashMap<SessionTransferKey, P2pFileOffer>,
+    inFlightOfferDecisions: MutableSet<SessionTransferKey>,
     advertising: StateLatch,
     discovering: StateLatch,
     autoMesh: MutableStateFlow<Boolean>,
@@ -430,7 +449,14 @@ private suspend fun repl(
             )
         },
         onConnected = { session ->
-            registerSession(session, scope, sessions, wiredSessionIds, pendingFileOffers)
+            registerSession(
+                session,
+                scope,
+                sessions,
+                wiredSessionIds,
+                pendingFileOffers,
+                inFlightOfferDecisions
+            )
         }
     )
     while (true) {
@@ -608,7 +634,7 @@ private suspend fun repl(
                 }
                 scope.launch {
                     @OptIn(ExperimentalP2pApi::class)
-                    val synthetic = runCatching {
+                    val synthetic = runCatchingCancellable {
                         p2p.networkProvisioning.createManualPeer(
                             host,
                             port,
@@ -619,9 +645,16 @@ private suspend fun repl(
                             System.err.println("manual createManualPeer failed: ${SampleConsole.failure(it)}")
                             return@launch
                         }
-                    runCatching {
+                    runCatchingCancellable {
                         val session = p2p.connect(synthetic)
-                        registerSession(session, scope, sessions, wiredSessionIds, pendingFileOffers)
+                        registerSession(
+                            session,
+                            scope,
+                            sessions,
+                            wiredSessionIds,
+                            pendingFileOffers,
+                            inFlightOfferDecisions
+                        )
                         println("connected manual peer ${session.peer.consoleId}")
                     }.onFailure {
                         System.err.println("manual connect failed: ${SampleConsole.failure(it)}")
@@ -646,14 +679,14 @@ private suspend fun repl(
             "adv" -> {
                 when (arg) {
                     "on"  -> scope.launch {
-                        runCatching { p2p.startAdvertising() }
+                        runCatchingCancellable { p2p.startAdvertising() }
                             .onSuccess { advertising.set(true); println("advertising on") }
                             .onFailure {
                                 System.err.println("startAdvertising failed: ${SampleConsole.failure(it)}")
                             }
                     }
                     "off" -> scope.launch {
-                        runCatching { p2p.stopAdvertising() }
+                        runCatchingCancellable { p2p.stopAdvertising() }
                             .onSuccess { advertising.set(false); println("advertising off") }
                             .onFailure {
                                 System.err.println("stopAdvertising failed: ${SampleConsole.failure(it)}")
@@ -666,14 +699,14 @@ private suspend fun repl(
             "disc" -> {
                 when (arg) {
                     "on"  -> scope.launch {
-                        runCatching { p2p.startDiscovery() }
+                        runCatchingCancellable { p2p.startDiscovery() }
                             .onSuccess { discovering.set(true); println("discovery on") }
                             .onFailure {
                                 System.err.println("startDiscovery failed: ${SampleConsole.failure(it)}")
                             }
                     }
                     "off" -> scope.launch {
-                        runCatching { p2p.stopDiscovery() }
+                        runCatchingCancellable { p2p.stopDiscovery() }
                             .onSuccess { discovering.set(false); println("discovery off") }
                             .onFailure {
                                 System.err.println("stopDiscovery failed: ${SampleConsole.failure(it)}")
@@ -721,7 +754,7 @@ private suspend fun repl(
                                 details = mapOf("metadataKeys" to "")
                             )
                         )
-                        runCatching { session.send(msg) }
+                        runCatchingCancellable { session.send(msg) }
                             .onSuccess {
                                 CliDiagnostics.recorder.record(
                                     DiagnosticRecord(
@@ -800,7 +833,7 @@ private suspend fun repl(
                     )
                 )
                 scope.launch {
-                    runCatching { session.send(P2pMessage.Text(text)) }
+                    runCatchingCancellable { session.send(P2pMessage.Text(text)) }
                         .onSuccess {
                             CliDiagnostics.recorder.record(
                                 DiagnosticRecord(
@@ -852,7 +885,7 @@ private suspend fun repl(
                 }
                 val session = sessionMatches.single()
                 scope.launch {
-                    runCatching { session.close() }
+                    runCatchingCancellable { session.close() }
                         .onSuccess {
                             sessions.remove(session.peer.id.value, session)
                             println("closed session with ${session.peer.consoleId}")
@@ -943,41 +976,56 @@ private suspend fun repl(
                     continue
                 }
                 val key = matches.single()
+                if (!inFlightOfferDecisions.add(key)) {
+                    println("decision already in flight for offer ${SampleConsole.identifier(key.transferId)}")
+                    continue
+                }
                 val offer = pendingFileOffers[key]
                 if (offer == null || !pendingFileOffers.remove(key, offer)) {
+                    inFlightOfferDecisions.remove(key)
                     println("offer ${SampleConsole.identifier(key.transferId)} is no longer pending")
                     continue
                 }
-                scope.launch {
-                    if (cmd == "accept") {
-                        acceptIncomingFile(offer, key.sessionId)
-                    } else {
-                        runCatching { offer.reject("rejected by receiver") }
-                            .onSuccess {
-                                CliDiagnostics.transfer(
-                                    peerId = offer.peer.id.value,
-                                    transferId = offer.id,
-                                    sessionId = key.sessionId,
-                                    eventName = DiagnosticEventNames.TRANSFER_OFFER_REJECTED,
-                                    state = "Rejected",
-                                    size = offer.sizeBytes,
-                                    direction = dev.p2pkit.sample.diagnostics.DiagnosticDirection.RECEIVED,
-                                    outcome = DiagnosticOutcome.CANCELLATION,
-                                    details = mapOf("reason" to "operator rejected")
-                                )
-                                println(
-                                    "[file <- ${offer.peer.consoleId}] " +
-                                        "rejected <file>"
-                                )
-                            }
-                            .onFailure {
-                                System.err.println(
-                                    "[file <- ${offer.peer.consoleId}] " +
-                                        "reject failed: ${SampleConsole.failure(it)}"
-                                )
-                            }
+                val released = AtomicBoolean(false)
+                fun releaseDecision() {
+                    if (released.compareAndSet(false, true)) {
+                        inFlightOfferDecisions.remove(key)
                     }
                 }
+                scope.launch {
+                    try {
+                        if (cmd == "accept") {
+                            acceptIncomingFile(offer, key.sessionId)
+                        } else {
+                            runCatchingCancellable { offer.reject("rejected by receiver") }
+                                .onSuccess {
+                                    CliDiagnostics.transfer(
+                                        peerId = offer.peer.id.value,
+                                        transferId = offer.id,
+                                        sessionId = key.sessionId,
+                                        eventName = DiagnosticEventNames.TRANSFER_OFFER_REJECTED,
+                                        state = "Rejected",
+                                        size = offer.sizeBytes,
+                                        direction = dev.p2pkit.sample.diagnostics.DiagnosticDirection.RECEIVED,
+                                        outcome = DiagnosticOutcome.CANCELLATION,
+                                        details = mapOf("reason" to "operator rejected")
+                                    )
+                                    println(
+                                        "[file <- ${offer.peer.consoleId}] " +
+                                            "rejected <file>"
+                                    )
+                                }
+                                .onFailure {
+                                    System.err.println(
+                                        "[file <- ${offer.peer.consoleId}] " +
+                                            "reject failed: ${SampleConsole.failure(it)}"
+                                    )
+                                }
+                        }
+                    } finally {
+                        releaseDecision()
+                    }
+                }.invokeOnCompletion { releaseDecision() }
             }
 
             "quit", "exit" -> return
@@ -1105,6 +1153,7 @@ internal fun registerSession(
     sessions: ConcurrentHashMap<String, P2pSession>,
     wiredSessionIds: MutableSet<String>,
     pendingFileOffers: ConcurrentHashMap<SessionTransferKey, P2pFileOffer>,
+    inFlightOfferDecisions: MutableSet<SessionTransferKey> = ConcurrentHashMap.newKeySet(),
 ) {
     // Publish the snapshot source and its diagnostic owner atomically with `diag start`.
     synchronized(CliDiagnostics) {
@@ -1129,7 +1178,7 @@ internal fun registerSession(
         try {
             supervisorScope {
                 try {
-                    wireIncoming(session, this, pendingFileOffers)
+                    wireIncoming(session, this, pendingFileOffers, inFlightOfferDecisions)
                     var previous: String? = session.state.value.toString()
                     session.state.first { st ->
                         println("[state] ${session.peer.consoleId} -> $st")
@@ -1160,6 +1209,7 @@ internal fun wireIncoming(
     session: P2pSession,
     scope: CoroutineScope,
     pendingFileOffers: ConcurrentHashMap<SessionTransferKey, P2pFileOffer>,
+    inFlightOfferDecisions: MutableSet<SessionTransferKey> = ConcurrentHashMap.newKeySet(),
 ) {
     session.incoming
         .onEach { msg ->
@@ -1205,7 +1255,12 @@ internal fun wireIncoming(
                 (previousKeys - currentKeys).forEach(pendingFileOffers::remove)
                 for (offer in offers) {
                     val key = SessionTransferKey(session.id, offer.id)
-                    if (pendingFileOffers.put(key, offer) == null) {
+                    if (key in inFlightOfferDecisions) continue
+                    if (pendingFileOffers.putIfAbsent(key, offer) == null) {
+                        if (key in inFlightOfferDecisions) {
+                            pendingFileOffers.remove(key, offer)
+                            continue
+                        }
                         CliDiagnostics.transfer(
                             peerId = session.peer.id.value,
                             transferId = offer.id,
@@ -1248,7 +1303,7 @@ internal suspend fun sendSelectedFile(session: P2pSession, file: File, scope: Co
         )
     )
     println("[file -> ${session.peer.consoleId}] sha256=$sourceDigest")
-    runCatching { session.sendFile(file) }
+    runCatchingCancellable { session.sendFile(file) }
         .onSuccess { transfer ->
             CliDiagnostics.transfer(
                 peerId = session.peer.id.value,
@@ -1308,11 +1363,16 @@ internal suspend fun sendSelectedFile(session: P2pSession, file: File, scope: Co
 private const val MAX_INCOMING_FILE_BYTES: Long = 50L * 1024L * 1024L
 private const val REQUIRED_FREE_SPACE_RESERVE_BYTES: Long = 1024L * 1024L
 
-private suspend fun acceptIncomingFile(offer: P2pFileOffer, sessionId: String) {
+internal suspend fun acceptIncomingFile(
+    offer: P2pFileOffer,
+    sessionId: String,
+    homeDir: File = File(System.getProperty("user.home") ?: "."),
+    prepareDestination: (File) -> FileTransferDestination = ::reservedFileDestination
+) {
     val peerName = offer.peer.consoleId
     val fileName = SampleConsole.identifier(offer.id)
     if (offer.sizeBytes < 0L || offer.sizeBytes > MAX_INCOMING_FILE_BYTES) {
-        runCatching { offer.reject("file exceeds receiver limit") }
+        runCatchingCancellable { offer.reject("file exceeds receiver limit") }
         CliDiagnostics.transfer(
             peerId = offer.peer.id.value,
             transferId = offer.id,
@@ -1331,10 +1391,9 @@ private suspend fun acceptIncomingFile(offer: P2pFileOffer, sessionId: String) {
         return
     }
 
-    val homeDir = File(System.getProperty("user.home") ?: ".")
     val requiredBytes = offer.sizeBytes + REQUIRED_FREE_SPACE_RESERVE_BYTES
     if (homeDir.usableSpace < requiredBytes) {
-        runCatching { offer.reject("insufficient receiver storage") }
+        runCatchingCancellable { offer.reject("insufficient receiver storage") }
         CliDiagnostics.transfer(
             peerId = offer.peer.id.value,
             transferId = offer.id,
@@ -1355,12 +1414,12 @@ private suspend fun acceptIncomingFile(offer: P2pFileOffer, sessionId: String) {
 
     val saveDir = File(File(homeDir, ".p2pkit"), "incoming/${sanitizeName(offer.peer.name)}")
     if (!saveDir.isDirectory && !saveDir.mkdirs()) {
-        runCatching { offer.reject("cannot create destination directory") }
+        runCatchingCancellable { offer.reject("cannot create destination directory") }
         System.err.println("[file <- $peerName] cannot create <app-private directory>")
         return
     }
     runCatching { cleanupStaleTransferPartsOnce(saveDir) }.getOrElse { error ->
-        runCatching { offer.reject("cannot clean stale destination parts") }
+        runCatchingCancellable { offer.reject("cannot clean stale destination parts") }
         System.err.println(
             "[file <- $peerName] stale-part cleanup failed: ${SampleConsole.failure(error)}"
         )
@@ -1371,15 +1430,15 @@ private suspend fun acceptIncomingFile(offer: P2pFileOffer, sessionId: String) {
     // destination only after the operator consents and storage checks pass.
     val saveFile = runCatching { uniqueSaveFile(saveDir, sanitizeName(offer.name)) }
         .getOrElse { error ->
-            runCatching { offer.reject("cannot claim destination") }
+            runCatchingCancellable { offer.reject("cannot claim destination") }
             System.err.println(
                 "[file <- $peerName] destination claim failed: ${SampleConsole.failure(error)}"
             )
             return
         }
-    val destination = runCatching { reservedFileDestination(saveFile) }.getOrElse { error ->
+    val destination = runCatching { prepareDestination(saveFile) }.getOrElse { error ->
         runCatching { saveFile.delete() }
-        runCatching { offer.reject("cannot prepare destination: ${error.message}") }
+        runCatchingCancellable { offer.reject("cannot prepare destination") }
         System.err.println("[file <- $peerName] destination failed: ${SampleConsole.failure(error)}")
         return
     }
@@ -1407,7 +1466,7 @@ private suspend fun acceptIncomingFile(offer: P2pFileOffer, sessionId: String) {
     } catch (error: Throwable) {
         val cleanup = withContext(NonCancellable) {
             val result = runCatching { destination.abort(null) }
-            runCatching { offer.reject("accept failed: ${error.message}") }
+            runCatching { offer.reject("accept failed on receiver") }
             result
         }
         recordTemporaryFileEvent(
@@ -1560,9 +1619,17 @@ private suspend fun rejectPendingOffers(
 ) {
     pendingFileOffers.entries.toList().forEach { (key, offer) ->
         if (pendingFileOffers.remove(key, offer)) {
-            runCatching { offer.reject(reason) }
+            runCatchingCancellable { offer.reject(reason) }
         }
     }
+}
+
+internal inline fun <T> runCatchingCancellable(block: () -> T): Result<T> = try {
+    Result.success(block())
+} catch (e: CancellationException) {
+    throw e
+} catch (t: Throwable) {
+    Result.failure(t)
 }
 
 private fun sanitizeName(raw: String): String {

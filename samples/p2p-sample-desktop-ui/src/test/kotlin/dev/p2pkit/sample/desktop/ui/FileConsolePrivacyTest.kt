@@ -12,11 +12,13 @@ import dev.p2pkit.core.transfer.P2pFileTransfer
 import dev.p2pkit.core.transfer.PreparedFileSource
 import dev.p2pkit.sample.diagnostics.DiagnosticEventNames
 import dev.p2pkit.sample.diagnostics.DiagnosticOutcome
+import dev.p2pkit.sample.diagnostics.SessionTransferKey
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.PrintStream
 import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.io.RawSink
 import kotlinx.io.RawSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -136,6 +139,38 @@ class FileConsolePrivacyTest {
             assertTrue(fixture.state.roomMessages.isEmpty())
         }
     }
+
+    @Test
+    fun inFlightOfferDecisionGuardsDuplicateClicksAndSnapshotResurrection() = runBlocking {
+        withFileConsole { fixture ->
+            val rejectGate = CompletableDeferred<Unit>()
+            val firstOffer = GatedTestOffer(id = "a".repeat(32), rejectGate = rejectGate)
+            val secondOffer = GatedTestOffer(id = "b".repeat(32))
+            val session = FileTestSession()
+            fixture.state.reconcileSessions(listOf(session), fixture.scope)
+            session.pendingFileOffers.value = listOf(firstOffer)
+
+            val firstKey = SessionTransferKey(session.id, firstOffer.id)
+            assertEquals(listOf(firstKey), fixture.state.pendingFileOffers.map { it.key })
+
+            fixture.state.rejectFileOffer(firstKey)
+            assertEquals(1, firstOffer.rejectCalls)
+            assertTrue(firstKey in fixture.state.inFlightOfferDecisions.value)
+            assertTrue(fixture.state.pendingFileOffers.isEmpty())
+
+            // Duplicate click while decision is in flight must be ignored.
+            fixture.state.rejectFileOffer(firstKey)
+            assertEquals(1, firstOffer.rejectCalls)
+
+            // A pending-offer snapshot refresh containing firstOffer must not resurrect it.
+            session.pendingFileOffers.value = listOf(firstOffer, secondOffer)
+            val secondKey = SessionTransferKey(session.id, secondOffer.id)
+            assertEquals(listOf(secondKey), fixture.state.pendingFileOffers.map { it.key })
+
+            rejectGate.complete(Unit)
+            assertFalse(firstKey in fixture.state.inFlightOfferDecisions.value)
+        }
+    }
 }
 
 private const val PRIVATE_FILE = "synthetic-private-document.txt"
@@ -186,6 +221,7 @@ private class FileTestSession : P2pSession {
     override val peer = fileTestPeer
     override val state = MutableStateFlow(ConnectionState.Connected)
     override val incoming = MutableSharedFlow<P2pMessage>()
+    override val pendingFileOffers = MutableStateFlow<List<P2pFileOffer>>(emptyList())
     @Deprecated("Observe pendingFileOffers")
     override val incomingFiles = MutableSharedFlow<P2pFileOffer>()
     var sendCalls = 0
@@ -203,5 +239,24 @@ private class FileTestSession : P2pSession {
         sendCalls++
         source.close()
         return FileTestTransfer()
+    }
+}
+
+private class GatedTestOffer(
+    override val id: String,
+    private val rejectGate: CompletableDeferred<Unit>? = null
+) : P2pFileOffer {
+    override val peer = fileTestPeer
+    override val name = PRIVATE_FILE
+    override val sizeBytes = 16L
+    override val mimeType: String? = "application/octet-stream"
+    var rejectCalls = 0
+
+    @Deprecated("Legacy flush-only transfer")
+    override suspend fun accept(sink: RawSink): P2pFileTransfer = error("legacy accept unused")
+
+    override suspend fun reject(reason: String?) {
+        rejectCalls++
+        rejectGate?.await()
     }
 }

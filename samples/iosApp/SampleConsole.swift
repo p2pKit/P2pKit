@@ -25,7 +25,7 @@ enum SampleConsole {
 
     /// UI transfer labels may include arbitrary rejection/error text. Emit the fixed state only.
     static func transferState(_ label: String) -> String {
-        let states = ["Offered", "Accepted", "Sending", "Completed", "Rejected", "Cancelled", "Failed"]
+        let states = ["Offered", "Accepted", "Sending", "Receiving", "Completed", "Rejected", "Cancelled", "Failed"]
         return states.first { label == $0 || label.hasPrefix($0 + "(") || label.hasPrefix($0 + ":") || label.hasPrefix($0 + " ") }
             ?? "Unknown"
     }

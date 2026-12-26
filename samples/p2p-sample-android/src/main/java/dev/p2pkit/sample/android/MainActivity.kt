@@ -542,6 +542,7 @@ private fun RoomScreen(
     val localPairingInfo by vm.localPairingInfo.collectAsState()
     val isStopping by vm.isStopping.collectAsState()
     val networkPathStatus by vm.networkPathStatus.collectAsState()
+    val inFlightOfferDecisions by vm.inFlightOfferDecisions.collectAsState()
     // AUDIT-2026-06: C-G8-samples-android-05 — survive configuration changes.
     var draft by rememberSaveable { mutableStateOf("") }
 
@@ -725,12 +726,19 @@ private fun RoomScreen(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val decisionInFlight = offer.key in inFlightOfferDecisions
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End
                             ) {
-                                TextButton(onClick = { vm.rejectFileOffer(offer.key) }) { Text("Reject") }
-                                TextButton(onClick = { vm.acceptFileOffer(offer.key) }) { Text("Accept") }
+                                TextButton(
+                                    onClick = { vm.rejectFileOffer(offer.key) },
+                                    enabled = !decisionInFlight
+                                ) { Text("Reject") }
+                                TextButton(
+                                    onClick = { vm.acceptFileOffer(offer.key) },
+                                    enabled = !decisionInFlight
+                                ) { Text("Accept") }
                             }
                         }
                     }

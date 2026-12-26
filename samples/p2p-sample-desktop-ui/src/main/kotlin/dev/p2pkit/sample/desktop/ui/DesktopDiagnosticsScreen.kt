@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -38,6 +39,9 @@ import dev.p2pkit.sample.diagnostics.diagnosticJson
 import java.awt.Desktop
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun DesktopDiagnosticsScreen(
@@ -57,8 +61,10 @@ internal fun DesktopDiagnosticsScreen(
     var pausedEvents by remember { mutableStateOf<List<DiagnosticEvent>>(emptyList()) }
     var showClearConfirmation by remember { mutableStateOf(false) }
     var exportStatus by remember { mutableStateOf<String?>(null) }
+    var isExporting by remember { mutableStateOf(false) }
     var clearRevision by remember { mutableStateOf(0L) }
     val selected = remember { mutableStateListOf<Long>() }
+    val coroutineScope = rememberCoroutineScope()
 
     val filter = DiagnosticFilter(
         testId = diagnostics.recorder.activeTestId,
@@ -201,16 +207,34 @@ internal fun DesktopDiagnosticsScreen(
                     exportStatus = "${selected.size} selected event(s) copied"
                 }
             ) { Text("Copy selected") }
-            Button(onClick = {
-                runCatching { diagnostics.export() }
-                    .onSuccess { file ->
-                        exportStatus = "Exported ${file.absolutePath}"
-                        runCatching {
-                            if (Desktop.isDesktopSupported()) Desktop.getDesktop().open(file.parentFile)
+            Button(
+                enabled = !isExporting,
+                onClick = {
+                    isExporting = true
+                    exportStatus = "Exporting test evidence…"
+                    coroutineScope.launch {
+                        try {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching { diagnostics.export() }
+                            }
+                            result
+                                .onSuccess { file ->
+                                    exportStatus = "Exported ${file.absolutePath}"
+                                    withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            if (Desktop.isDesktopSupported()) {
+                                                Desktop.getDesktop().open(file.parentFile)
+                                            }
+                                        }
+                                    }
+                                }
+                                .onFailure { exportStatus = "Export failed: ${it.message}" }
+                        } finally {
+                            isExporting = false
                         }
                     }
-                    .onFailure { exportStatus = "Export failed: ${it.message}" }
-            }) { Text("Export Test Evidence") }
+                }
+            ) { Text("Export Test Evidence") }
             TextButton(onClick = { showClearConfirmation = true }) { Text("Clear session") }
         }
         exportStatus?.let {

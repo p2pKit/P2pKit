@@ -70,6 +70,7 @@ internal fun AndroidDiagnosticsScreen(
     var pausedEvents by remember { mutableStateOf<List<DiagnosticEvent>>(emptyList()) }
     var showClearConfirmation by remember { mutableStateOf(false) }
     var clearStatus by remember { mutableStateOf<String?>(null) }
+    var isExporting by remember { mutableStateOf(false) }
     val selected = remember { mutableStateListOf<Long>() }
 
     val filter = DiagnosticFilter(
@@ -221,21 +222,31 @@ internal fun AndroidDiagnosticsScreen(
                     }
                 }
             ) { Text("Copy selected") }
-            Button(onClick = {
-                val file = vm.exportDiagnosticEvidence() ?: return@Button
-                val uri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.test-evidence",
-                    file
-                )
-                val share = Intent(Intent.ACTION_SEND).apply {
-                    type = "application/zip"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    clipData = ClipData.newRawUri(file.name, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            Button(
+                enabled = !isExporting,
+                onClick = {
+                    isExporting = true
+                    clipboardScope.launch {
+                        try {
+                            val file = vm.exportDiagnosticEvidenceAsync() ?: return@launch
+                            val uri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.test-evidence",
+                                file
+                            )
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/zip"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                clipData = ClipData.newRawUri(file.name, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(share, "Share Test Evidence"))
+                        } finally {
+                            isExporting = false
+                        }
+                    }
                 }
-                context.startActivity(Intent.createChooser(share, "Share Test Evidence"))
-            }) { Text("Export Test Evidence") }
+            ) { Text("Export Test Evidence") }
             TextButton(onClick = { showClearConfirmation = true }) { Text("Clear session") }
         }
         clearStatus?.let {

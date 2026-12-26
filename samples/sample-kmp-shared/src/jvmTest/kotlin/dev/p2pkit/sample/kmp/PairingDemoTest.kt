@@ -11,9 +11,12 @@ import dev.p2pkit.core.Platform
 import dev.p2pkit.core.transfer.P2pFileOffer
 import dev.p2pkit.core.transfer.P2pFileTransfer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import kotlinx.io.RawSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -78,11 +81,45 @@ class PairingDemoTest {
         }
     }
 
+    @Test
+    fun coroutineCancellationStillClosesSessionAndStopsKitInNonCancellableFinally() = runBlocking {
+        val base = createPinnedP2pKit("synthetic.pairing.demo", "Synthetic demo", emptySet())
+        try {
+            val calls = mutableListOf<String>()
+            val fingerprint = assertNotNull(base.localFingerprint)
+            val sendEntered = CompletableDeferred<Unit>()
+            val sendGate = CompletableDeferred<Unit>()
+            val kit = demoKit(
+                base = base,
+                calls = calls,
+                fingerprint = fingerprint,
+                onSend = {
+                    sendEntered.complete(Unit)
+                    sendGate.await()
+                },
+                onClose = { yield() },
+                onStop = { yield() }
+            )
+            val job = launch {
+                runDiscoverAndGreet(kit, "Alice", fingerprint, {})
+            }
+            sendEntered.await()
+            job.cancel()
+            job.join()
+            assertEquals(listOf("advertise", "discover", "pin", "send", "close", "stop"), calls)
+        } finally {
+            base.stop()
+        }
+    }
+
     private fun demoKit(
         base: P2pKit,
         calls: MutableList<String>,
         fingerprint: PeerFingerprint,
-        failure: Throwable? = null
+        failure: Throwable? = null,
+        onSend: suspend () -> Unit = {},
+        onClose: suspend () -> Unit = {},
+        onStop: suspend () -> Unit = {}
     ): P2pKit {
         val discovered = Peer(PeerId("synthetic-discovered"), "Synthetic peer", Platform.UNKNOWN, emptySet())
         val session = object : P2pSession {
@@ -95,8 +132,12 @@ class PairingDemoTest {
             override suspend fun send(message: P2pMessage) {
                 assertEquals(P2pMessage.Text("hello from Alice"), message)
                 calls += "send"
+                onSend()
             }
-            override suspend fun close() { calls += "close" }
+            override suspend fun close() {
+                onClose()
+                calls += "close"
+            }
             @Deprecated("Legacy only")
             override suspend fun sendFile(
                 name: String, sizeBytes: Long, mimeType: String?, source: RawSource
@@ -115,6 +156,7 @@ class PairingDemoTest {
                 return session
             }
             override suspend fun stop() {
+                onStop()
                 calls += "stop"
                 base.stop()
             }
