@@ -38,7 +38,9 @@ internal fun isPlainJvmStagingPathWithProbe(
     val windows = operatingSystemName.startsWith("Windows", ignoreCase = true)
     return try {
         val root = probe.readNoFollowAttributes(prefix)
-        if (!root.isDirectory || root.isSymbolicLink || root.isOther) return false
+        if (!root.isDirectory || root.isSymbolicLink || (root.isOther && (!windows || path.nameCount == 0))) {
+            return false
+        }
         // Do not normalize or canonicalize away an original `link/..` prefix.
         for ((index, name) in path.withIndex()) {
             val segment = name.toString()

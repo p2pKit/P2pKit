@@ -5,36 +5,110 @@ audits, trackers, and implementation evidence remain under `docs/archive/`.
 
 ## 0.9.0 — Unreleased
 
+### Breaking / Wire Compatibility
+
+- **Coordinated `0.9.0` upgrade required for `secure-v2` wire interoperability**
+  (Owner-approved pre-`1.0.0` wire upgrade; see the
+  [0.8.x-to-0.9.0 migration guide](docs/guides/migrating-to-0.9.md)):
+  - **Unconditional periodic Noise Rev. 34 §11.3 `Rekey()`** (#612, #655):
+    every `65,536` encrypted transport records per direction
+    (`NOISE_TRANSPORT_REKEY_INTERVAL_RECORDS = 65_536`, bounding each transport
+    key's lifetime to at most 1 GiB of plaintext at 16 KiB/record), both peers
+    unconditionally execute Noise Rev. 34 §11.3 `Rekey()` without resetting the
+    nonce counter. Pre-`0.9.0` peers do not perform periodic `Rekey()` and fail
+    AEAD authentication once the 65,536-record boundary is crossed.
+  - **Pipelined `-1 RTT` `secure-v2` handshake** (#611, #655): `0.9.0`
+    initiators coalesce `[initiatorPreface (16 B) | Noise Msg 1 frame (34 B)]`
+    into one 50-byte initial write, and `0.9.0` responders coalesce
+    `[responderPreface (16 B) | Noise Msg 2 frame (98 B)]` into one 114-byte
+    reply when Msg 1 is already buffered (retaining a non-deadlocking sequential
+    responder path for fragmented or sequential streams). Both endpoints must
+    run `0.9.0` for `secure-v2` wire interoperability; mismatched peers fail
+    closed without plaintext downgrade.
+
+### API, Protocol, and Cryptography
+
 - Add additive `0.9.0` API ergonomics across `p2p-core` and `p2p-transport-lan`
-  (#610): `P2pSession.collectIncomingWhileOpen`, Swift/Apple snapshot and
+  (#610, #655): `P2pSession.collectIncomingWhileOpen`, Swift/Apple snapshot and
   state-name helpers (`pendingFileOffersSnapshot`, `stateName`/`kitStateName`,
   `advertisingStateName`, `discoveryStateName`, `networkPathStatusName`),
-  cross-platform `sendFile(file, mimeType)` on JVM/Android/iOS and 3-arg
+  cross-platform `sendFile(file, mimeType)` on JVM/Android and
+  `sendFile(filePath, mimeType)` on iOS with `@Throws(Exception::class)` Swift
+  ergonomics, 3-arg
   `durableFileDestination(targetPath, stagingDirectoryPath, minimumFreeSpaceBytes)`
   on iOS, diagnostic `toString()` on `P2pSessionProfile`, `BoundedReconnect`,
   `PayloadBudget`, and privacy-redacted `ProvisioningContext`, plus value
   `equals`/`hashCode` on `BoundedReconnect`.
-- Deliver `-1 RTT` zero-deadlock pipelined `secure-v2` handshakes (backward
-  compatible with sequential peers), iOS CryptoKit slice-based AEAD acceleration
-  with zero intermediate ciphertext copies, and `p2p-core` `jvmAndroidMain`
-  source-set consolidation (#611).
-- Harden `secure-v2` cryptography (#612): implement Noise Rev. 34 §11.3 periodic
-  `Rekey()` across transport ciphers with independent Python/JVM/Android/iOS
-  interoperability tests, validate RFC 7748 low-order X25519 points, and route
-  `MessageId.random` and session/protocol randomness through platform CSPRNG
+- Deliver `-1 RTT` pipelined `secure-v2` handshakes, iOS CryptoKit slice-based
+  AEAD acceleration with zero intermediate ciphertext copies, and `p2p-core`
+  `jvmAndroidMain` source-set consolidation (#611, #655).
+- Harden `secure-v2` cryptography (#612, #655): implement unconditional Noise
+  Rev. 34 §11.3 periodic `Rekey()` across transport ciphers with automated
+  independent Python/JVM/Android ART/iOS `x86sim` interoperability tests,
+  validate all 14 RFC 7748 low-order X25519 points, and route `MessageId.random`
+  and session/protocol randomness through platform CSPRNG
   (`PlatformSecureRandom`).
-- Improve platform portability and host-test coverage (#613): handle macOS/iOS
-  root-owned system prefix aliases (`/var`, `/tmp`, `/etc`), Android SELinux
-  `EACCES` ancestors and `/data/data/<pkg>` rewrites, and Windows Dev Drive
-  volume mount points / 8.3 short paths in `durableFileDestination` and sample
-  staging helpers; reduce `profile_win32.c` nested stack frames via a gated
-  scratch arena; add `IosNetworkPathObserver` tests, offline Robolectric SDK 35
-  `AndroidSecureIdentityStorage` and `p2p-rpc` loopback host tests, and live
-  Darwin `AppleRpcLoopbackTest`.
-- Fix concurrency, lifecycle, and rollback bugs across file transfer
-  cancellation/rollback (#646, #654), Android provisioning state persistence
-  (#647), `RpcHost` failure ownership (#648), Android LAN transport stop/epoch
-  ownership (#649), and iOS LAN native listener recovery (#650, #651).
+
+### Transport, Portability, and Reliability
+
+- Deliver Wave 3 throughput, latency, and scaling improvements (#627),
+  decompose internal monoliths and deduplicate JVM/Android LAN socket transport
+  (#609, #653), and update embedded JmDNS to `3.6.3-p2pkit.410.9` (async
+  non-blocking `requestServiceInfoAsync`, per-key listener deduplication,
+  `forceQuery` refresh, bound `NetworkInterface` exposure for link-local IPv6
+  scoping, `setNoAutoRename(true)` on rapid rebind, and fail-closed multicast
+  socket binding; #615).
+- Fix Windows Winsock `WSAECONNRESET` close/drain race (#634, #643 in #645),
+  preserve buffered `CLOSE` classification under dispatcher load and ping-write
+  failures (#645), and resolve deterministic same-direction session arbitration
+  races (#652 in #645).
+- Improve platform portability and host-test coverage (#613, #655): handle
+  macOS/iOS root-owned system prefix aliases (`/var`, `/tmp`, `/etc`), Android
+  SELinux `EACCES` ancestors and `/data/data/<pkg>` rewrites, and Windows Dev
+  Drive volume mount points / 8.3 short paths in `durableFileDestination` and
+  sample staging helpers; reduce `profile_win32.c` nested stack frames via a
+  gated scratch arena; add `IosNetworkPathObserver` tests, offline Robolectric
+  SDK 35 `AndroidSecureIdentityStorage` and `p2p-rpc` loopback host tests, and
+  live Darwin `AppleRpcLoopbackTest`.
+- Fix concurrency, lifecycle, and rollback bugs (#655):
+  - File transfer cancellation/rollback and non-cancellable watchdog
+    terminalization in `FileTransferDispatcher`, `FileTransferWatchdogs`, and
+    `OutgoingFileTransferImpl` (#646, #654).
+  - `RpcHostEngine` (`RpcHostEngineRecordStore` / `RpcHostEngineExecutor`)
+    closing-host guard preventing authorization and reply attempts after host
+    closure (#647).
+  - `AndroidNetworkProvisioningManager` (`AndroidProvisioningStateStore` /
+    `AndroidHotspotController`) tokenized retained hotspot cleanup ownership
+    preventing double-claim or dropped cleanup across concurrent system stops
+    (#648).
+  - `AndroidLanDataTransport` dial `CancellationException` propagation on
+    socket-open failure and `IosLanDataTransport` /
+    `IosLanNativeListenerController` start/rebind `Result` failure propagation
+    (#649).
+
+### Tooling, Samples, and CI
+
+- Harden `scripts/prepare-api-candidate.py` with DarwinKit
+  `DARWINKIT_IOS_ALL_ACTIVE=1` lenient verification mode and
+  `p2p-transport-lan` module support (#650 in #655), and align sample staging
+  path checks with Android SELinux `EACCES` ancestors and Windows Dev Drive /
+  8.3 short paths (#651 in #655).
+- Improve sample reliability and UITA LiveUI qualification (#645): fix CLI
+  connect/reconnect command flakes, harden Android/Desktop UI/iOS sample
+  transfer states, directional labels, and screenshot settlement, and refine
+  published-consumer checks.
+- Complete pre-release audit hardening and CI infrastructure refresh
+  (#656–#662, #664): fix `recover-maven-central.yml` DarwinKit checkout paths
+  and loopback multicast parity, admit Linux/DarwinKit `dependency-generate` in
+  `run-ci-terminal-component.py` (#664), and upgrade all Linux Apple
+  qualification, publication, and recovery workflows to DarwinKit `v1.2.5`
+  (#656); harden core
+  concurrency/cipher cleanup and non-cancellable transfer failure settlement
+  (#657, #662), portability, iOS fd cancellation cleanup, and Swift `@Throws`
+  interop (#658, #662), transport/RPC/native lifecycle (#659, #662), and sample
+  reliability/off-EDT diagnostics (#660, #662); and add the `0.9.0` migration
+  guide alongside refreshed protocol, security, and release documentation
+  (#661).
 
 ## 0.8.0-rc16 — development release candidate (2026-12-17)
 

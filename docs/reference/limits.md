@@ -39,7 +39,7 @@ On JVM/Android, `durableFileDestination(target, minimumFreeSpaceBytes)` is an
 additional public storage-policy knob: the margin must be non-negative and
 defaults to 64 MiB beyond the declared file size. See the
 [JVM](../../library/p2p-core/src/jvmMain/kotlin/dev/p2pkit/core/transfer/FileTransferDestinationJvm.kt#L48-L63)
-and [Android](../../library/p2p-core/src/androidMain/kotlin/dev/p2pkit/core/transfer/FileTransferDestinationAndroid.kt#L36-L54)
+and [Android](../../library/p2p-core/src/androidMain/kotlin/dev/p2pkit/core/transfer/FileTransferDestinationAndroid.kt#L37-L55)
 factories; application-provided destinations own their storage policy.
 
 Reconnect is **disabled by default**. [`ReconnectPolicy.Enabled`](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/Config.kt#L66-L71)
@@ -61,8 +61,8 @@ ordinary fallback failures retain the existing retry policy. See
 
 The accepted/streaming-phase overall timer is `20 × offerTimeoutMillis`
 (default 600 s). In secure v2 it stops when the
-[receiver enters finalization](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/FileTransferDispatcher.kt#L1762-L1767)
-or the [sender enters COMMIT_WAIT](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/FileTransferDispatcher.kt#L1530-L1535).
+[receiver enters finalization](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/FileTransferDispatcher.kt#L1847-L1852)
+or the [sender enters COMMIT_WAIT](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/FileTransferDispatcher.kt#L1607-L1612).
 FILE_FINISH writing, receiver verification/commit, sender acknowledgement and
 cleanup use separate phase waits. This is **not an end-to-end transfer or
 resource-release deadline**, even with cooperative callbacks.
@@ -317,10 +317,10 @@ leases or sockets.
 | `SESSION_COMMIT_CLEANUP_TIMEOUT_MS` | `2,000` ms (2 s) | Per raw connection during failed session-publication rollback. Expiry reports incomplete cleanup. | [SessionManager.kt:1311](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/SessionManager.kt#L1311) |
 | `DEFAULT_DISCOVERY_REFRESH_TIMEOUT_MS` | `6,000` ms (6 s) | One reconnect discovery-refresh callback. Timeout is logged and does not itself exhaust the reconnect policy. | [SessionReconnectCoordinator.kt:549](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/SessionReconnectCoordinator.kt#L549) |
 | `SESSION_CLOSE_TIMEOUT_MS` | `10,000` ms (10 s) | Manager wait for each session/setup during background or terminal cleanup; separate from the session's 8 s controlled-wait budget. Expiry is a cleanup issue, not a clean-close guarantee. | [SessionManager.kt:1314](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/SessionManager.kt#L1314) |
-| `SESSION_CLOSE_BUDGET_MS` | `8,000` ms (8 s) | Aggregate elapsed allowance across terminal session controlled waits and followers; not a preemptive API or native-release guarantee. | [SessionEpochManager.kt:1128](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/SessionEpochManager.kt#L1128) |
-| `CLOSE_FRAME_TIMEOUT_MS` | `2,000` ms (2 s) | Best-effort CLOSE wait, further capped by the aggregate remainder. Retirement of that exact epoch also ends the wait. Expiry proceeds to teardown; delivery is not guaranteed. | [SessionEpochManager.kt:1120](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/SessionEpochManager.kt#L1120) |
-| `SESSION_RESOURCE_CLOSE_TIMEOUT_MS` | `2,000` ms (2 s) | Each terminal resource observation (also default application-delivery join), further capped by the aggregate remainder. Expiry reports pending cleanup, not a cancelled owner. | [SessionEpochManager.kt:1131](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/SessionEpochManager.kt#L1131) |
-| `SESSION_RUNTIME_CLOSE_TIMEOUT_MS` | `2,000` ms (2 s) | Final runtime join, further capped by the aggregate remainder. Cancellation is still requested at zero allowance; an incomplete join reports pending runtime termination. | [SessionEpochManager.kt:1132](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/SessionEpochManager.kt#L1132) |
+| `SESSION_CLOSE_BUDGET_MS` | `8,000` ms (8 s) | Aggregate elapsed allowance across terminal session controlled waits and followers; not a preemptive API or native-release guarantee. | [SessionEpochManager.kt:1133](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/SessionEpochManager.kt#L1133) |
+| `CLOSE_FRAME_TIMEOUT_MS` | `2,000` ms (2 s) | Best-effort CLOSE wait, further capped by the aggregate remainder. Retirement of that exact epoch also ends the wait. Expiry proceeds to teardown; delivery is not guaranteed. | [SessionEpochManager.kt:1125](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/SessionEpochManager.kt#L1125) |
+| `SESSION_RESOURCE_CLOSE_TIMEOUT_MS` | `2,000` ms (2 s) | Each terminal resource observation (also default application-delivery join), further capped by the aggregate remainder. Expiry reports pending cleanup, not a cancelled owner. | [SessionEpochManager.kt:1136](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/SessionEpochManager.kt#L1136) |
+| `SESSION_RUNTIME_CLOSE_TIMEOUT_MS` | `2,000` ms (2 s) | Final runtime join, further capped by the aggregate remainder. Cancellation is still requested at zero allowance; an incomplete join reports pending runtime termination. | [SessionEpochManager.kt:1137](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/SessionEpochManager.kt#L1137) |
 | `STOP_START_MUTEX_TIMEOUT_MS` | `5,000` ms (5 s) | Kit stop waiting for an active startup lock. Expiry warns, records a cleanup issue and continues terminal teardown without that lock. | [P2pKitImpl.kt:1073](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/P2pKitImpl.kt#L1073) |
 | `OBSERVER_CLOSE_TIMEOUT_MS` | `5,000` ms (5 s) | Kit path-observer close wait. Expiry records incomplete observer cleanup. | [P2pKitImpl.kt:1081](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/P2pKitImpl.kt#L1081) |
 | `INTERNAL_JOB_CLOSE_TIMEOUT_MS` | `5,000` ms (5 s) | Kit internal-job cancellation/join wait. Expiry records failure and retains the destructive-identity-reset lease fail-closed. | [P2pKitImpl.kt:1084](../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/P2pKitImpl.kt#L1084) |

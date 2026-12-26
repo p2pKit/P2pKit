@@ -75,6 +75,10 @@ internal class IncomingFileSession(
         dispatcher.cancelIncoming(this, reason)
     }
 
+    /** Deterministic contention seam for cancellation-terminalization tests. */
+    internal suspend fun <T> withOperationLockForTest(block: suspend () -> T): T =
+        operationLock.withLock { block() }
+
     internal suspend fun installReceiver(
         sink: RawSink,
         destination: FileTransferDestination? = null

@@ -30,6 +30,14 @@ enum SessionTransferEntries {
         }
     }
 
+    static func shouldAdmitOffer(
+        _ key: TransferKey,
+        inFlightDecisions: Set<TransferKey>,
+        activeTransferKeys: Set<TransferKey>
+    ) -> Bool {
+        !inFlightDecisions.contains(key) && !activeTransferKeys.contains(key)
+    }
+
     /// Keep every active row and the newest 24 terminal rows in insertion order.
     /// History pressure must never remove a live transfer's progress or controls.
     static func trimTerminalHistory<Row>(in rows: inout [Row], isTerminal: (Row) -> Bool) {
@@ -131,6 +139,10 @@ struct ContentView: View {
     @State private var kit: P2pKit?
     @State private var pollTask: Task<Void, Never>?
     @State private var permissionCheckTask: Task<Void, Never>?
+    @State private var foregroundRestoreTask: Task<Void, Never>?
+    @State private var needsForegroundRestore: Bool = false
+    @State private var foregroundRestoreWaitingForBackgroundStop: Bool = false
+    @State private var foregroundRestoreEpoch: Int = 0
 
     // Flow collectors belong to the exact Run, including removed-session
     // retirees. Swift Task.cancel alone does not cancel an exported collect.
@@ -146,6 +158,7 @@ struct ContentView: View {
     @State private var isManualDialing: Bool = false
     @State private var pendingConnectPeerIds: Set<String> = []
     @State private var sendingFileSessionIds: Set<String> = []
+    @State private var inFlightOfferDecisions: Set<TransferKey> = []
 
     /// UI-test-only input-loss seam. This models XCTest reporting a delivered
     /// tap while leaving the application untouched, without changing release
@@ -407,13 +420,41 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             switch phase {
             case .active:
+                foregroundRestoreEpoch += 1
                 diagnostics.record(TestDiagnosticRecord(
                     category: "application",
                     eventName: TestDiagnosticEventName.applicationForegrounded,
                     currentState: "foreground"
                 ))
                 kit?.notifyAppForegrounded()
+                if runLifecycle.phase == .running, let activeKit = kit {
+                    let waitForBackgroundStop = needsForegroundRestore || foregroundRestoreWaitingForBackgroundStop
+                    let shouldRestore = waitForBackgroundStop ||
+                        Self.isSettledFeatureStateName(IosSwiftHelpersKt.advertisingStateName(activeKit)) ||
+                        Self.isSettledFeatureStateName(IosSwiftHelpersKt.discoveryStateName(activeKit))
+                    if shouldRestore {
+                        needsForegroundRestore = false
+                        foregroundRestoreWaitingForBackgroundStop = waitForBackgroundStop
+                        let epoch = foregroundRestoreEpoch
+                        foregroundRestoreTask?.cancel()
+                        foregroundRestoreTask = runLifecycle.launchAction { run in
+                            await restoreAfterForeground(
+                                kit: activeKit,
+                                run: run,
+                                epoch: epoch,
+                                waitForBackgroundStop: waitForBackgroundStop
+                            )
+                        }
+                    }
+                }
             case .background:
+                foregroundRestoreEpoch += 1
+                foregroundRestoreTask?.cancel()
+                foregroundRestoreTask = nil
+                foregroundRestoreWaitingForBackgroundStop = false
+                if kit != nil, let run = runLifecycle.current, runLifecycle.acceptsWork(run) {
+                    needsForegroundRestore = true
+                }
                 diagnostics.record(TestDiagnosticRecord(
                     category: "application",
                     eventName: TestDiagnosticEventName.applicationBackgrounded,
@@ -714,6 +755,7 @@ struct ContentView: View {
             Text("Incoming file offers").font(.headline)
             ForEach(Array(pendingOffers.values)) { pending in
                 let offer = pending.offer
+                let decisionInFlight = inFlightOfferDecisions.contains(pending.id)
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(offer.name) from \(offer.peer.name)").font(.caption)
@@ -727,11 +769,13 @@ struct ContentView: View {
                         runLifecycle.launchAction { run in await acceptIncomingOffer(pending, run: run) }
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(decisionInFlight)
                     .accessibilityIdentifier("accept-offer-\(offer.name)")
                     Button("Reject") {
                         runLifecycle.launchAction { run in await rejectIncomingOffer(pending, run: run) }
                     }
                     .buttonStyle(.bordered)
+                    .disabled(decisionInFlight)
                 }
             }
         }
@@ -874,6 +918,242 @@ struct ContentView: View {
         return "\(n) B"
     }
 
+    static func isSettledFeatureStateName(_ stateName: String) -> Bool {
+        switch stateName {
+        case "Idle", "Failed", "PermissionRequired", "Unsupported":
+            return true
+        default:
+            return false
+        }
+    }
+
+    struct ForegroundRestoreOutcome {
+        let advertisingRestored: Bool
+        let advertisingError: Error?
+        let discoveryRestored: Bool
+        let discoveryError: Error?
+    }
+
+    @MainActor
+    static func restoreForegroundFeatures(
+        isCurrent: () -> Bool,
+        advertisingStateName: () -> String,
+        discoveryStateName: () -> String,
+        startAdvertising: () async throws -> Void,
+        startDiscovery: () async throws -> Void,
+        waitForBackgroundStop: Bool = true,
+        sleep: () async throws -> Void = {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        },
+        maxSettlePolls: Int = 100
+    ) async -> ForegroundRestoreOutcome {
+        var advertisingRestored = false
+        var advertisingError: Error?
+        var shouldStartAdvertising = true
+        if !waitForBackgroundStop {
+            let initialAdvertising = advertisingStateName()
+            if initialAdvertising == "Active" || initialAdvertising == "Starting" {
+                shouldStartAdvertising = false
+            }
+        }
+        if shouldStartAdvertising {
+            var advertisingPolls = 0
+            while (waitForBackgroundStop ? !isSettledFeatureStateName(advertisingStateName()) : advertisingStateName() == "Stopping") &&
+                advertisingPolls < maxSettlePolls {
+                guard isCurrent(), !Task.isCancelled else {
+                    return ForegroundRestoreOutcome(
+                        advertisingRestored: false,
+                        advertisingError: nil,
+                        discoveryRestored: false,
+                        discoveryError: nil
+                    )
+                }
+                do {
+                    try await sleep()
+                } catch {
+                    return ForegroundRestoreOutcome(
+                        advertisingRestored: false,
+                        advertisingError: nil,
+                        discoveryRestored: false,
+                        discoveryError: nil
+                    )
+                }
+                advertisingPolls += 1
+            }
+            guard isCurrent(), !Task.isCancelled else {
+                return ForegroundRestoreOutcome(
+                    advertisingRestored: false,
+                    advertisingError: nil,
+                    discoveryRestored: false,
+                    discoveryError: nil
+                )
+            }
+            if waitForBackgroundStop || isSettledFeatureStateName(advertisingStateName()) {
+                do {
+                    try await startAdvertising()
+                    advertisingRestored = true
+                } catch is CancellationError {
+                    return ForegroundRestoreOutcome(
+                        advertisingRestored: false,
+                        advertisingError: nil,
+                        discoveryRestored: false,
+                        discoveryError: nil
+                    )
+                } catch {
+                    advertisingError = error
+                }
+            }
+        }
+
+        var discoveryRestored = false
+        var discoveryError: Error?
+        var shouldStartDiscovery = true
+        if !waitForBackgroundStop {
+            let initialDiscovery = discoveryStateName()
+            if initialDiscovery == "Active" || initialDiscovery == "Starting" {
+                shouldStartDiscovery = false
+            }
+        }
+        if shouldStartDiscovery {
+            var discoveryPolls = 0
+            while (waitForBackgroundStop ? !isSettledFeatureStateName(discoveryStateName()) : discoveryStateName() == "Stopping") &&
+                discoveryPolls < maxSettlePolls {
+                guard isCurrent(), !Task.isCancelled else {
+                    return ForegroundRestoreOutcome(
+                        advertisingRestored: advertisingRestored,
+                        advertisingError: advertisingError,
+                        discoveryRestored: false,
+                        discoveryError: nil
+                    )
+                }
+                do {
+                    try await sleep()
+                } catch {
+                    return ForegroundRestoreOutcome(
+                        advertisingRestored: advertisingRestored,
+                        advertisingError: advertisingError,
+                        discoveryRestored: false,
+                        discoveryError: nil
+                    )
+                }
+                discoveryPolls += 1
+            }
+            guard isCurrent(), !Task.isCancelled else {
+                return ForegroundRestoreOutcome(
+                    advertisingRestored: advertisingRestored,
+                    advertisingError: advertisingError,
+                    discoveryRestored: false,
+                    discoveryError: nil
+                )
+            }
+            if waitForBackgroundStop || isSettledFeatureStateName(discoveryStateName()) {
+                do {
+                    try await startDiscovery()
+                    discoveryRestored = true
+                } catch is CancellationError {
+                    return ForegroundRestoreOutcome(
+                        advertisingRestored: advertisingRestored,
+                        advertisingError: advertisingError,
+                        discoveryRestored: false,
+                        discoveryError: nil
+                    )
+                } catch {
+                    discoveryError = error
+                }
+            }
+        }
+
+        return ForegroundRestoreOutcome(
+            advertisingRestored: advertisingRestored,
+            advertisingError: advertisingError,
+            discoveryRestored: discoveryRestored,
+            discoveryError: discoveryError
+        )
+    }
+
+    @MainActor
+    private func restoreAfterForeground(
+        kit activeKit: P2pKit,
+        run: SampleRunLifecycle.Run,
+        epoch: Int,
+        waitForBackgroundStop: Bool
+    ) async {
+        defer {
+            if foregroundRestoreEpoch == epoch {
+                foregroundRestoreTask = nil
+                foregroundRestoreWaitingForBackgroundStop = false
+            }
+        }
+        let outcome = await Self.restoreForegroundFeatures(
+            isCurrent: {
+                self.runLifecycle.acceptsWork(run) &&
+                    self.runLifecycle.phase == .running &&
+                    self.foregroundRestoreEpoch == epoch
+            },
+            advertisingStateName: { IosSwiftHelpersKt.advertisingStateName(activeKit) },
+            discoveryStateName: { IosSwiftHelpersKt.discoveryStateName(activeKit) },
+            startAdvertising: { try await activeKit.startAdvertising() },
+            startDiscovery: {
+                if self.foregroundRestoreEpoch == epoch {
+                    self.foregroundRestoreWaitingForBackgroundStop = false
+                }
+                try await activeKit.startDiscovery()
+            },
+            waitForBackgroundStop: waitForBackgroundStop
+        )
+        if foregroundRestoreEpoch == epoch {
+            foregroundRestoreWaitingForBackgroundStop = false
+        }
+        guard runLifecycle.acceptsWork(run),
+              runLifecycle.phase == .running,
+              foregroundRestoreEpoch == epoch,
+              !Task.isCancelled else {
+            return
+        }
+        if outcome.advertisingRestored {
+            diagnostics.record(TestDiagnosticRecord(
+                category: "discovery",
+                eventName: TestDiagnosticEventName.discoveryStarted,
+                currentState: "advertising-restored-on-foreground"
+            ))
+            diag("kit", "foreground startAdvertising restored")
+        } else if let error = outcome.advertisingError {
+            diag("kit", "foreground startAdvertising failed: \(SampleConsole.failure(error))")
+            appendMessage(
+                "foreground advertising restore failed: \(SampleP2pError.userMessage(error))",
+                kind: .error
+            )
+        }
+        if outcome.discoveryRestored {
+            diagnostics.record(TestDiagnosticRecord(
+                category: "discovery",
+                eventName: TestDiagnosticEventName.discoveryStarted,
+                currentState: "discovery-restored-on-foreground"
+            ))
+            diag("kit", "foreground startDiscovery restored")
+        } else if let error = outcome.discoveryError {
+            diag("kit", "foreground startDiscovery failed: \(SampleConsole.failure(error))")
+            appendMessage(
+                "foreground discovery restore failed: \(SampleP2pError.userMessage(error))",
+                kind: .error
+            )
+        }
+        let info = try? await activeKit.networkProvisioning.getManualConnectionInfo()
+        guard runLifecycle.acceptsWork(run),
+              foregroundRestoreEpoch == epoch,
+              !Task.isCancelled else {
+            return
+        }
+        if let info {
+            let port = Int(info.port)
+            if port > 0 && port != localTcpPort {
+                diag("kit", "localTcpPort changed \(localTcpPort) -> \(port) (foreground resume)")
+                localTcpPort = port
+            }
+        }
+        refreshPeersAndSessions(from: activeKit, run: run)
+    }
+
     private func fmtBytes(_ n: Int64) -> String {
         Self.formatBytes(n)
     }
@@ -918,6 +1198,11 @@ struct ContentView: View {
         collectedSessionIds = []
         pendingConnectPeerIds = []
         sendingFileSessionIds = []
+        inFlightOfferDecisions = []
+        needsForegroundRestore = false
+        foregroundRestoreWaitingForBackgroundStop = false
+        foregroundRestoreTask?.cancel()
+        foregroundRestoreTask = nil
         browserEverReady = false
         lastCrossCheckSignature = nil
         // AUDIT-2026-06 (A-G9-samples-desktop-ios-06): fresh probe epoch per
@@ -1491,10 +1776,19 @@ struct ContentView: View {
     private func reconcileIncomingOffers(_ offers: [P2pFileOffer], sessionId: String) {
         let previous = fileOfferIdsBySession[sessionId] ?? []
         let current = Set(offers.map(\.id))
+        let activeTransferKeys = Set(transfers.map(\.id))
         SessionTransferEntries.remove(
             sessionId: sessionId, transferIds: previous.subtracting(current), from: &pendingOffers
         )
         for offer in offers {
+            let key = TransferKey(sessionId: sessionId, transferId: offer.id)
+            guard SessionTransferEntries.shouldAdmitOffer(
+                key,
+                inFlightDecisions: inFlightOfferDecisions,
+                activeTransferKeys: activeTransferKeys
+            ) else {
+                continue
+            }
             if !previous.contains(offer.id) {
                 diag(
                     "file",
@@ -1512,7 +1806,6 @@ struct ContentView: View {
                 )
                 appendMessage("incoming file offer '\(offer.name)' — review to accept or reject", kind: .info)
             }
-            let key = TransferKey(sessionId: sessionId, transferId: offer.id)
             pendingOffers[key] = PendingOffer(id: key, offer: offer)
         }
         fileOfferIdsBySession[sessionId] = current
@@ -1521,7 +1814,13 @@ struct ContentView: View {
     @MainActor
     private func rejectIncomingOffer(_ pending: PendingOffer, run: SampleRunLifecycle.Run) async {
         guard runLifecycle.acceptsWork(run) else { return }
-        guard let pending = SessionTransferEntries.take(pending.id, from: &pendingOffers) else { return }
+        let key = pending.id
+        guard !inFlightOfferDecisions.contains(key) else { return }
+        guard let pending = SessionTransferEntries.take(key, from: &pendingOffers) else { return }
+        inFlightOfferDecisions.insert(key)
+        defer {
+            if runLifecycle.owns(run) { inFlightOfferDecisions.remove(key) }
+        }
         let offer = pending.offer
         let sessionId = pending.id.sessionId
         diagnostics.transfer(
@@ -1563,7 +1862,13 @@ struct ContentView: View {
     @MainActor
     private func acceptIncomingOffer(_ pending: PendingOffer, run: SampleRunLifecycle.Run) async {
         guard runLifecycle.acceptsWork(run) else { return }
-        guard let pending = SessionTransferEntries.take(pending.id, from: &pendingOffers) else { return }
+        let key = pending.id
+        guard !inFlightOfferDecisions.contains(key) else { return }
+        guard let pending = SessionTransferEntries.take(key, from: &pendingOffers) else { return }
+        inFlightOfferDecisions.insert(key)
+        defer {
+            if runLifecycle.owns(run) { inFlightOfferDecisions.remove(key) }
+        }
         let offer = pending.offer
         let maxBytes: Int64 = 50 * 1024 * 1024
         guard offer.sizeBytes >= 0 && offer.sizeBytes <= maxBytes else {
@@ -2427,6 +2732,11 @@ struct ContentView: View {
         collectedSessionIds = []
         pendingConnectPeerIds = []
         sendingFileSessionIds = []
+        inFlightOfferDecisions = []
+        needsForegroundRestore = false
+        foregroundRestoreWaitingForBackgroundStop = false
+        foregroundRestoreTask?.cancel()
+        foregroundRestoreTask = nil
         isManualDialing = false
         localPeerId = ""
         localTcpPort = 0
@@ -2438,6 +2748,11 @@ struct ContentView: View {
         pollTask = nil
         permissionCheckTask?.cancel()
         permissionCheckTask = nil
+        foregroundRestoreEpoch += 1
+        foregroundRestoreTask?.cancel()
+        foregroundRestoreTask = nil
+        needsForegroundRestore = false
+        foregroundRestoreWaitingForBackgroundStop = false
         // SampleRunLifecycle closes/cancels native observers after this
         // synchronous snapshot; their handles remain in the Run until drained.
         fileOfferIdsBySession = [:]

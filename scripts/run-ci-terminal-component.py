@@ -100,7 +100,7 @@ def apple_parent(env):
 
 
 def allowed_environment(component):
-    return ENVIRONMENT | (DEPENDENCY_ENVIRONMENT if component == 'dependency-generate' else
+    return ENVIRONMENT | ((DEPENDENCY_ENVIRONMENT | RELEASE_DARWINKIT_ENVIRONMENT) if component == 'dependency-generate' else
         RELEASE_ENVIRONMENT if component == 'release-consumers' else
         APPLE_ENVIRONMENT if component == APPLE_COMPONENT else frozenset())
 
@@ -241,9 +241,9 @@ def environment_admit(env, component=COMPONENT):
         events = {'push'} if env['GITHUB_JOB'] == 'publish-release' else {'workflow_dispatch'}
     darwin_host = (platform.system() == 'Darwin' and platform.machine() == ('arm64' if apple else 'x86_64') and
                    env.get('RUNNER_OS') == 'macOS' and env.get('RUNNER_ARCH') == ('ARM64' if apple else 'X64'))
-    linux_release_host = (releasing and platform.system() == 'Linux' and platform.machine() == 'x86_64' and
-                          env.get('RUNNER_OS') == 'Linux' and env.get('RUNNER_ARCH') == 'X64')
-    require((darwin_host or linux_release_host) and
+    linux_hosted = ((releasing or generating) and platform.system() == 'Linux' and platform.machine() == 'x86_64' and
+                    env.get('RUNNER_OS') == 'Linux' and env.get('RUNNER_ARCH') == 'X64')
+    require((darwin_host or linux_hosted) and
             env.get('GITHUB_ACTIONS') == 'true' and env.get('RUNNER_ENVIRONMENT') == 'github-hosted' and
             env.get('GITHUB_REPOSITORY') == 'p2pKit/P2pKit' and env.get('GITHUB_EVENT_NAME') in events and
             env.get('GITHUB_WORKFLOW_REF', '').startswith('p2pKit/P2pKit/.github/workflows/' + workflow + '@') and
@@ -543,6 +543,40 @@ def run(component=COMPONENT, *, released=None, environment=None):
         outcome = release_outcome(Path(released['directory']))
         require((0 if outcome['code'] == 'PASS' else 1) == code, 'RESULT_IDENTITY')
         return outcome
+    if generating and platform.system() == 'Linux' and env.get('RUNNER_OS') == 'Linux':
+        cancelled = threading.Event()
+        previous = {sig: signal.signal(sig, lambda _s, _f: cancelled.set()) for sig in (signal.SIGINT, signal.SIGTERM)}
+        failed, code = None, 125
+        try:
+            account = pwd.getpwuid(os.getuid())
+            run_env = {**env, 'HOME': account.pw_dir, 'USER': account.pw_name, 'LOGNAME': account.pw_name,
+                       'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUNBUFFERED': '1'}
+            remaining = dependency_deadline(env) - time.monotonic() - 450
+            require(remaining > 0, 'DEPENDENCY_DEADLINE')
+            remaining = min(10800, remaining)
+            reports = ROOT / 'build/reports/dependency-generation'
+            reports.parent.mkdir(parents=True, exist_ok=True)
+            require(not cancelled.is_set(), 'CANCELLED')
+            outcome = evidence.run_command(command(env, 'dependency-generate'), cwd=ROOT, environment=run_env,
+                private=reports, timeout=remaining, cancelled=cancelled.is_set)
+            private.write_json(reports / 'result.json', outcome)
+            code = 0 if outcome['code'] == 'PASS' else 1
+            require(outcome['cleanupKnown'] and outcome['capturesClosed'], 'GENERATION_CLEANUP')
+        except BaseException as error:
+            failed = error
+        finally:
+            try:
+                finish_source(component, source, before)
+                require(time.monotonic() < outer_end - 30, 'WRAPPER_DEADLINE')
+                require(not cancelled.is_set(), 'CANCELLED')
+            except BaseException as error:
+                failed = failed or error
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+        if failed is not None:
+            raise failed
+        print('CI_TERMINAL FINALIZED ' + ('PASS' if code == 0 else 'COMPONENT_FAILED'))
+        return code
     script = command_bytes(directory)
     command_path = directory / 'native.command'
     private.write_new(command_path, script)

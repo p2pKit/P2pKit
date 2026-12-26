@@ -46,6 +46,7 @@ public class RpcInvitation internal constructor(
 
     public companion object {
         /** Syntax only; pair() verifies AppId binding, numeric LAN policy, host pin and remote invitation validity. */
+        @Throws(IllegalArgumentException::class)
         public fun parse(qr: String): RpcInvitation {
             require(qr.length <= 512) { "Invalid RPC invitation" }
             val fields = qr.split('|')

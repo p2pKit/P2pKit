@@ -11,11 +11,17 @@ import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.io.Buffer
 import kotlinx.io.IOException
 import kotlinx.io.RawSource
 import platform.posix.EINTR
+import platform.posix.ENOENT
+import platform.posix.ENOTDIR
+import platform.posix.O_CLOEXEC
 import platform.posix.O_NONBLOCK
 import platform.posix.O_RDONLY
 import platform.posix.SEEK_SET
@@ -73,11 +79,7 @@ public suspend fun P2pSession.sendFile(filePath: String, mimeType: String?): P2p
         "File path must name a file: $filePath"
     }
     if (this !is P2pSessionImpl || !usesAuthenticatedFileTransfer) {
-        val (initialSize, source) = withContext(blockingIoDispatcher()) {
-            val size = statRegularFileSize(filePath)
-            val fd = openReadOnlyRegularFile(filePath)
-            size to PosixFdRawSource(fd)
-        }
+        val (initialSize, source) = openLegacyIosFileSourceOffCaller(filePath)
         return try {
             sendFile(fileName, initialSize, mimeType, source)
         } catch (e: Throwable) {
@@ -90,6 +92,32 @@ public suspend fun P2pSession.sendFile(filePath: String, mimeType: String?): P2p
         prepareIosFileSource(filePath)
     }
     return sendFile(name = fileName, mimeType = mimeType, source = prepared)
+}
+
+private suspend fun openLegacyIosFileSourceOffCaller(
+    filePath: String
+): Pair<Long, PosixFdRawSource> {
+    var openedSource: PosixFdRawSource? = null
+    try {
+        val opened = withContext(blockingIoDispatcher()) {
+            val (fd, size) = openReadOnlyRegularFileWithSize(filePath)
+            val source = PosixFdRawSource(fd)
+            openedSource = source
+            size to source
+        }
+        currentCoroutineContext().ensureActive()
+        openedSource = null
+        return opened
+    } catch (error: Throwable) {
+        val sourceToClose = openedSource
+        openedSource = null
+        if (sourceToClose != null) {
+            withContext(NonCancellable + blockingIoDispatcher()) {
+                runCatching { sourceToClose.close() }
+            }
+        }
+        throw error
+    }
 }
 
 /** No descriptor is retained while an offer is pending; every open validates its own handle. */
@@ -141,27 +169,37 @@ private fun statRegularFileSize(filePath: String): Long = memScoped {
     info.st_size
 }
 
-private fun openReadOnlyRegularFile(filePath: String): Int {
+private fun openReadOnlyRegularFile(filePath: String): Int =
+    openReadOnlyRegularFileWithSize(filePath, missingAsIllegalArgument = false).first
+
+private fun openReadOnlyRegularFileWithSize(
+    filePath: String,
+    missingAsIllegalArgument: Boolean = true,
+): Pair<Int, Long> {
     // O_NONBLOCK prevents blocking indefinitely if filePath was swapped for a FIFO/named pipe
     // before fstat() verifies S_IFREG. On Darwin regular files, O_NONBLOCK has no effect on reads.
-    val fd = open(filePath, O_RDONLY or O_NONBLOCK)
+    val fd = open(filePath, O_RDONLY or O_NONBLOCK or O_CLOEXEC)
     if (fd < 0) {
-        throw IOException("Failed to open file $filePath (errno=$errno)")
+        val code = errno
+        if (missingAsIllegalArgument && (code == ENOENT || code == ENOTDIR)) {
+            throw IllegalArgumentException("File does not exist or cannot be opened: $filePath (errno=$code)")
+        }
+        throw IOException("Failed to open file $filePath (errno=$code)")
     }
-    val isRegular = memScoped {
+    val size = memScoped {
         val info = alloc<stat>()
         if (fstat(fd, info.ptr) != 0) {
             val code = errno
             close(fd)
             throw IOException("Failed to stat opened file $filePath (errno=$code)")
         }
-        (info.st_mode.toInt() and S_IFMT) == S_IFREG
+        if ((info.st_mode.toInt() and S_IFMT) != S_IFREG) {
+            close(fd)
+            throw IllegalArgumentException("Not a regular file: $filePath")
+        }
+        info.st_size
     }
-    if (!isRegular) {
-        close(fd)
-        throw IllegalArgumentException("Not a regular file: $filePath")
-    }
-    return fd
+    return fd to size
 }
 
 private fun hashPosixFd(

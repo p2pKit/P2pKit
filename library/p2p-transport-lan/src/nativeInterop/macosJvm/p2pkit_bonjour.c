@@ -134,17 +134,25 @@ int32_t p2p_bonjour_open(uint32_t index, int32_t operation, int32_t profile,
     if (slot == NULL) return EMFILE;
     memcpy(slot->name, name, strlen(name) + 1);
     slot->queue = calloc(P2P_BONJOUR_QUEUE, P2P_BONJOUR_FRAME);
+    DNSServiceRef ref = NULL;
     int32_t error = ENOMEM;
     if (slot->queue != NULL) {
-        if (operation == 1) error = DNSServiceBrowse(&slot->ref, 0, index, slot->type, "local.", browse_reply, slot);
-        else if (operation == 2) error = DNSServiceRegister(&slot->ref, kDNSServiceFlagsNoAutoRename,
+        if (operation == 1) error = DNSServiceBrowse(&ref, 0, index, slot->type, "local.", browse_reply, slot);
+        else if (operation == 2) error = DNSServiceRegister(&ref, kDNSServiceFlagsNoAutoRename,
             index, name, slot->type, "local.", NULL, htons(port), (uint16_t)length, txt, register_reply, slot);
-        else error = DNSServiceResolve(&slot->ref, 0, index, name, slot->type, "local.", resolve_reply, slot);
+        else error = DNSServiceResolve(&ref, 0, index, name, slot->type, "local.", resolve_reply, slot);
     }
-    if (error == 0) {
-        int fd = DNSServiceRefSockFD(slot->ref);
-        int flags = fd < 0 ? -1 : fcntl(fd, F_GETFD);
-        if (flags < 0 || fcntl(fd, F_SETFD, flags | FD_CLOEXEC) < 0) error = fd < 0 ? EBADF : errno;
+    if (error == kDNSServiceErr_NoError) {
+        if (ref == NULL) {
+            error = EPROTO;
+        } else {
+            pthread_mutex_lock(&gate);
+            slot->ref = ref;
+            pthread_mutex_unlock(&gate);
+            int fd = DNSServiceRefSockFD(ref);
+            int flags = fd < 0 ? -1 : fcntl(fd, F_GETFD);
+            if (flags < 0 || fcntl(fd, F_SETFD, flags | FD_CLOEXEC) < 0) error = fd < 0 ? EBADF : errno;
+        }
     }
     release(slot);
     return error;

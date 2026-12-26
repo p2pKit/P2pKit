@@ -24,6 +24,34 @@ resistance for protocol records. Authenticated application metadata and the
 application-envelope replay checks below apply when the envelope feature is
 negotiated; the secure profile and optional features are not interchangeable.
 
+In `0.9.0`, the `secure-v2` transport channel additionally enforces:
+
+- **Pipelined `-1 RTT` handshake**: initiators coalesce
+  `[initiatorPreface (16 B) | Noise Msg 1 (34 B)]` (carrying only the ephemeral
+  key; the initiator's static key and `AppId` are never exposed before
+  validating `responderPreface` and authorizing the responder static key).
+  Responders validate `initiatorPreface` before instantiating Noise state,
+  performing any X25519/AEAD operations, or writing any bytes, then coalesce
+  `[responderPreface (16 B) | Noise Msg 2 (98 B)]` when Msg 1 is buffered.
+- **Unconditional periodic Noise Rev. 34 §11.3 `Rekey()`**: every `65,536`
+  encrypted transport records per direction
+  (`NOISE_TRANSPORT_REKEY_INTERVAL_RECORDS = 65_536`, bounding each transport
+  key to at most 1 GiB of plaintext at 16 KiB/record), the cipher replaces its
+  32-byte key via `ENCRYPT(k, 2^64 - 1, ad = empty, plaintext = zeros_32)[:32]`
+  and wipes the superseded key while keeping the monotonic nonce unchanged so
+  `(k, n)` can never repeat. Both endpoints must run `0.9.0` for `secure-v2`
+  wire interoperability.
+- **RFC 7748 curve validation and CSPRNG randomness**: all 14 low-order
+  X25519 points and all-zero DH outputs are rejected across providers;
+  `MessageId.random` and session/protocol randomness use `PlatformSecureRandom`
+  (`java.security.SecureRandom` on JVM/Android, `SecRandomCopyBytes` on iOS).
+- **Independent transport cipher key zeroization on close**: closing or failing
+  a secure connection bounds and destroys the outbound (`sendCipher`) and
+  inbound (`receiveCipher`) cipher states independently so a stalled or
+  timed-out directional lock in one direction does not skip wiping the other
+  direction's key material (memory wiping remains best effort on managed
+  runtimes).
+
 `PeerAuthorizationPolicy.RejectUnknown` is the fail-closed default. A caller
 must supply an exact trusted fingerprint or configure an approved pin. Pairing
 QR text and full fingerprints must be exchanged through a trusted out-of-band
@@ -73,25 +101,29 @@ attack on the property has been excluded. See the
 | Claimed property | Enforcement in current source | Specific authored negative assertion | Scope / residual risk |
 | --- | --- | --- | --- |
 | Confidentiality of secure records | [Noise handshake/cipher][noise], [record codec][records] and [secure connection][secure-connection]; [session setup][sessions] establishes security before creating a protocol reader. | [SecureV2TransportTest][transport-tests] `queuedTamperedRecordIsClassifiedBeforeSecureStateBecomesTerminal` rejects changed ciphertext with authentication failure rather than delivering plaintext. | Relies on provider/RNG/key secrecy. This assertion checks fail-closed delivery, not a proof of the cipher; discovery, sizes and timing remain visible. |
-| Integrity and terminal record failure | [Noise cipher][noise] authenticates associated data/ciphertext and destroys failed state; [secure connection][secure-connection] publishes the typed terminal failure. | [NoiseXXHandshakeTest][noise-tests] `cipherAuthenticationAndNonceFailuresAreTerminal` rejects a changed tag and refuses even the original valid ciphertext after failure; it also rejects nonce exhaustion and reuse of that failed state. | Does not make an authorized endpoint honest or provide durable application-level delivery. |
+| Periodic `Rekey()` and key-lifetime bound (`0.9.0`) | [Noise cipher][noise] (`NoiseCipherState.rekey()`) unconditionally executes Noise Rev. 34 §11.3 `Rekey()` every 65,536 transport records per direction (at most 1 GiB plaintext/key at 16 KiB/record), wiping superseded keys while keeping nonces monotonic. | [NoiseXXHandshakeTest][noise-tests] `noiseCipherStatePeriodicRekeyMatchesRfc8439KnownAnswerVectorAndPreservesNonce`, `noiseCipherStatePeriodicRekeyWorksAcrossAllFourRecordPathsAndCoalescedBatches`, `noiseCipherStatePeriodicRekeyFailureFailsClosedAndWipesState`, and `noiseCipherStatePeriodicRekeyWipesOldKeyMaterial`. | Provides forward-ratcheting key replacement within an epoch, not post-compromise healing from fresh DH or protection against live process memory inspection. Requires `0.9.0` on both peers. |
+| Integrity, terminal record failure, and independent key zeroization | [Noise cipher][noise] authenticates associated data/ciphertext and destroys failed state; [secure connection][secure-connection] publishes the typed terminal failure and destroys send/receive ciphers independently on close. | [NoiseXXHandshakeTest][noise-tests] `cipherAuthenticationAndNonceFailuresAreTerminal` rejects a changed tag and refuses even the original valid ciphertext after failure; it also rejects nonce exhaustion and reuse of that failed state. | Managed/native memory wiping is best effort. Does not make an authorized endpoint honest or provide durable application-level delivery. |
+| X25519 curve validation and CSPRNG randomness | [Noise handshake/cipher][noise] rejects all-zero DH outputs and low-order X25519 points; [PlatformSecureRandom][csprng] backs `MessageId.random` and session/protocol randomness. | [NoiseXXHandshakeTest][noise-tests] `rfc7748AllFourteenLowOrderCurve25519PointsAreRejectedOnRealProviderAndHandshake`; [PlatformSecureRandomTest][csprng-tests] `messageIdRandomProducesDistinctNonZeroValuesFromPlatformCsprng`. | Relies on the OS/platform CSPRNG and crypto provider implementations. |
 | Peer key possession and approved identity | [Secure-v2 engine][engine] authorizes the Noise-authenticated static key; [identity derivation][identity] binds peer identity to AppId and the key fingerprint, not discovery text. | [AuthenticatedV2SecurityEngineTest][engine-tests] `rejectUnknownDoesNotTreatExpectedPeerIdAsAuthorization`, `pinnedOnlyRejectsWhenNoConfiguredFingerprintMatches` and `differentExactAppIdsCannotCompleteTheHandshake` reject those unauthorized/mismatched cases. | Trusted full pins/OOB exchange remain essential. AppId and possession of a key do not prove human/product identity. |
 | Authenticated application metadata | [Envelope codec][envelopes] binds identities, message ID, sequence, length, digest and bounded metadata inside encrypted records. | [SecureMessageEnvelopeTest][envelope-tests] `digestTamperIdentityMismatchAndSequenceReplayFailClosed` rejects content/identity/frame-ID mismatch; `malformedAuthenticatedMetadataTextIsNormalizedBeforeStateCommit` rejects invalid metadata without consuming replay state. | This is the negotiated envelope feature, not a promise that every secure peer supports it. Decrypted values still need application validation. |
 | Replay protection | [Noise cipher][noise] maintains per-direction nonces; [envelope codec][envelopes] and [protocol session state][protocol-state] require the next sequence and bound the recent message-ID window. | [SecureMessageEnvelopeTest][envelope-tests] `digestTamperIdentityMismatchAndSequenceReplayFailClosed` rejects a repeated sequence and a duplicate recent ID even at the next sequence. | State is per connection epoch, not persistent application deduplication or global message-ID uniqueness. The recent-ID window is bounded. |
-| No automatic security downgrade | [Secure-v2 handshake driver][driver] rejects invalid prefaces; [session setup][sessions] selects one engine from local SecurityMode, without remote fallback; [protocol feature state][protocol-state] preserves negotiated envelope use. | [SecureV2TransportTest][transport-tests] `unsupportedPrefaceClosesPumpWithoutNoiseOrPlaintextFallback` closes on an unsupported preface; [SecureMessageEnvelopeTest][envelope-tests] `negotiatedReceiverRejectsRawDataDowngrade` rejects raw DATA once envelopes are negotiated. | An explicit local deprecated plaintext configuration is still possible and is not interoperable with v2. Failures must not cause the app to reconfigure to plaintext. |
+| Pipelined handshake and no automatic security downgrade | [Secure-v2 handshake driver][driver] pipelines `[initiatorPreface \| Msg 1]` and `[responderPreface \| Msg 2]` without exposing static keys before authorization and rejects invalid prefaces with zero writes/crypto; [session setup][sessions] selects one engine from local SecurityMode, without remote fallback; [protocol feature state][protocol-state] preserves negotiated envelope use. | [SecureV2TransportTest][transport-tests] `pipelinedHandshakeCoalescesInitiatorAndResponderFirstFlights`, `pipelinedResponderInteroperatesWithSequentialInitiatorWithoutDeadlock`, `responderRejectsBadPrefaceWithZeroWritesAndZeroCryptoOperations`, `rejectedResponderStaticNeverRevealsInitiatorStaticOrWritesThirdFlight`, and `unsupportedPrefaceClosesPumpWithoutNoiseOrPlaintextFallback`; [SecureMessageEnvelopeTest][envelope-tests] `negotiatedReceiverRejectsRawDataDowngrade` rejects raw DATA once envelopes are negotiated. | An explicit local deprecated plaintext configuration is still possible and is not interoperable with v2. Failures must not cause the app to reconfigure to plaintext. |
 
 [noise]: ../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/security/noise/NoiseXXHandshake.kt
 [records]: ../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/security/noise/NoiseRecordCodec.kt
 [secure-connection]: ../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/security/noise/NoiseSecureRawConnection.kt
 [sessions]: ../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/SessionManager.kt
 [engine]: ../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/security/AuthenticatedV2SecurityEngine.kt
-[identity]: ../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/security/IdentityDerivation.kt
+[identity]: ../../library/p2pkit/core/security/IdentityDerivation.kt
 [envelopes]: ../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/protocol/AppMessageEnvelope.kt
 [protocol-state]: ../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/protocol/ProtocolFeatures.kt
 [driver]: ../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/internal/security/noise/SecureV2HandshakeDriver.kt
+[csprng]: ../../library/p2p-core/src/commonMain/kotlin/dev/p2pkit/core/security/PlatformSecureRandom.kt
 [transport-tests]: ../../library/p2p-core/src/commonTest/kotlin/dev/p2pkit/core/internal/security/noise/SecureV2TransportTest.kt
 [noise-tests]: ../../library/p2p-core/src/commonTest/kotlin/dev/p2pkit/core/internal/security/noise/NoiseXXHandshakeTest.kt
 [engine-tests]: ../../library/p2p-core/src/commonTest/kotlin/dev/p2pkit/core/internal/security/AuthenticatedV2SecurityEngineTest.kt
 [envelope-tests]: ../../library/p2p-core/src/commonTest/kotlin/dev/p2pkit/core/protocol/SecureMessageEnvelopeTest.kt
+[csprng-tests]: ../../library/p2p-core/src/commonTest/kotlin/dev/p2pkit/core/security/PlatformSecureRandomTest.kt
 
 ## Trusted transport extensions
 

@@ -20,11 +20,10 @@ import java.net.NetworkInterface
  * sanitized `P2pKitLAN` logcat tag when [enabled]. Cleanup/resource warnings
  * remain visible even when routine diagnostics are disabled.
  *
- *  - [describeNetwork]: classifies a [Network] by transport (Wi-Fi / Cellular /
- *    Ethernet / VPN) + key addresses. This is the **Issue #2 smoking gun**: if
- *    JmDNS bound to a CELLULAR or VPN network, the LAN cannot carry our traffic
- *    and discovery / dials silently fail.
- *  - [describeInterfaces]: a full NIC dump (name, flags, MTU, addresses).
+ * When [enabled], internal diagnostics also classify the active network by
+ * transport (Wi-Fi / Cellular / Ethernet / VPN) with key addresses and log
+ * local interface snapshots (name, flags, MTU, addresses) so wrong-interface
+ * binds (such as cellular or VPN) are visible in the log trail.
  *
  * Filter the unified tag with `adb logcat -s P2pKitLAN`.
  */
@@ -38,8 +37,8 @@ public object AndroidLanDiag {
     /**
      * Per-frame byte-chunk logging gate (off by default — a single file
      * transfer is hundreds of chunks). Mirrors `JvmLanDiag.traceFrames`; set
-     * `AndroidLanDiag.traceFrames = true` from the host app when the byte-level
-     * trail is specifically needed.
+     * both `AndroidLanDiag.enabled = true` and `AndroidLanDiag.traceFrames = true`
+     * from the host app when the byte-level trail is specifically needed.
      */
     @Volatile
     public var traceFrames: Boolean = false

@@ -23,6 +23,7 @@ struct _DNSServiceRef_t {
     DNSServiceRegisterReply registration;
     DNSServiceResolveReply resolve;
 };
+static struct _DNSServiceRef_t invalid_ref;
 static int scenario = 0, allocations = 0, frees = 0;
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
@@ -31,7 +32,7 @@ static uint32_t selected;
 static DNSServiceErrorType create(DNSServiceRef *ref, int kind, uint32_t index,
     const char *type, const char *domain, const char *name, void *context) {
     assert(index == selected && index != 0 && strcmp(type, "_p2pkit2._tcp.") == 0 && strcmp(domain, "local.") == 0);
-    if (scenario == 9) return kDNSServiceErr_PolicyDenied;
+    if (scenario == 9) { *ref = &invalid_ref; return kDNSServiceErr_PolicyDenied; }
     *ref = calloc(1, sizeof(**ref)); assert(*ref != NULL);
     assert(pipe((*ref)->pipes) == 0 && write((*ref)->pipes[1], "x", 1) == 1);
     (*ref)->kind = kind; (*ref)->index = index; (*ref)->type = type; (*ref)->context = context;
@@ -63,7 +64,7 @@ DNSServiceErrorType DNSSD_API DNSServiceResolve(DNSServiceRef *ref, DNSServiceFl
 }
 dnssd_sock_t DNSSD_API DNSServiceRefSockFD(DNSServiceRef ref) { return ref->pipes[0]; }
 void DNSSD_API DNSServiceRefDeallocate(DNSServiceRef ref) {
-    assert(ref != NULL); close(ref->pipes[0]); close(ref->pipes[1]); frees++; free(ref);
+    assert(ref != NULL && ref != &invalid_ref); close(ref->pipes[0]); close(ref->pipes[1]); frees++; free(ref);
 }
 DNSServiceErrorType DNSSD_API DNSServiceProcessResult(DNSServiceRef ref) {
     char byte; assert(read(ref->pipes[0], &byte, 1) == 1);
@@ -147,8 +148,10 @@ static void test_rejections(void) {
     puts("PASS wrong interface domain identity policy and overflow rejection");
 }
 static void test_failed_open_and_capacity(void) {
+    uint8_t frame[P2P_BONJOUR_FRAME];
     uint64_t handle = 0; scenario = 9;
     assert(p2p_bonjour_open(selected, 1, 2, "", 0, NULL, 0, &handle) == kDNSServiceErr_PolicyDenied && handle != 0);
+    assert(p2p_bonjour_poll(handle, 0, frame) == -EBADF);
     assert(p2p_bonjour_close(handle) == 0);
     scenario = 0; uint64_t handles[P2P_BONJOUR_HANDLES];
     for (unsigned i = 0; i < P2P_BONJOUR_HANDLES; ++i) handles[i] = open_ref(1);

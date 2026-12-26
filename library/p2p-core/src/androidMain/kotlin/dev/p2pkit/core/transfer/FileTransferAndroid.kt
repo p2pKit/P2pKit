@@ -101,17 +101,26 @@ public suspend fun P2pSession.sendFile(context: Context, uri: Uri): P2pFileTrans
 /**
  * Send a file from the local Android filesystem to the peer.
  *
- * Secure SDK sessions hash one opened file on [Dispatchers.IO], retain no
- * stream while the offer is pending, and reopen [file] only after acceptance.
- * Before sending any payload, the reopened descriptor's size and SHA-256 are
- * verified against preparation, then that same descriptor is rewound. A path
- * substitution or edit whose changed content is present at reopen fails as
- * `SOURCE_CHANGED` without transmitting it. Verification reads at most the
- * prepared length plus one byte, even if the source grows.
+ * File validation, legacy stream opening, and secure-session preparation all
+ * run off the caller thread on [Dispatchers.IO]. Secure SDK sessions hash one
+ * opened file, retain no stream while the offer is pending, and reopen [file]
+ * only after acceptance. Before sending any payload, the reopened descriptor's
+ * size and SHA-256 are verified against preparation, then that same descriptor
+ * is rewound. A path substitution or edit whose changed content is present at
+ * reopen fails as `SOURCE_CHANGED` without transmitting it. This adds a full
+ * read before transmission, within the configured `offerTimeoutMillis`
+ * source-open budget. Verification reads at most the prepared length plus one
+ * byte, even if the source grows. Slow or large-file reads may require a higher
+ * timeout.
  *
- * Explicit legacy or third-party sessions retain the deprecated one-shot
- * behavior. The transfer's [P2pFileTransfer.name] is `file.name`; the prepared
- * size is measured while hashing rather than trusted from an earlier path stat.
+ * This is not an immutable filesystem snapshot: in-place writes after that
+ * verification can still be transmitted before the streaming rehash detects
+ * them and prevents commit. Keep the source immutable for the whole transfer
+ * when disclosure of concurrently edited content is unacceptable. Explicit
+ * legacy or third-party sessions retain the deprecated one-shot behavior.
+ *
+ * The transfer's [P2pFileTransfer.name] is `file.name`; the prepared size is
+ * measured while hashing rather than trusted from an earlier path stat.
  *
  * @throws IllegalArgumentException if [file] does not exist or is not a regular file
  */
@@ -131,20 +140,59 @@ public suspend fun P2pSession.sendFile(file: File): P2pFileTransfer =
  */
 @Suppress("DEPRECATION")
 public suspend fun P2pSession.sendFile(file: File, mimeType: String?): P2pFileTransfer {
-    require(file.exists()) { "File does not exist: ${file.absolutePath}" }
-    require(file.isFile) { "Not a regular file: ${file.absolutePath}" }
     if (this !is P2pSessionImpl || !usesAuthenticatedFileTransfer) {
-        val stream = file.inputStream()
-        val source = stream.asSource()
+        val (sizeBytes, source) = openLegacyAndroidFileSourceOffCaller(file)
         return try {
-            sendFile(file.name, stream.channel.size(), mimeType, source)
+            sendFile(file.name, sizeBytes, mimeType, source)
         } catch (e: Throwable) {
             runCatching { source.close() }
             throw e
         }
     }
-    val prepared = withContext(blockingFileReadDispatcher()) { prepareAndroidFileSource(file) }
+    val prepared = withContext(blockingFileReadDispatcher()) {
+        require(file.exists()) { "File does not exist: ${file.absolutePath}" }
+        require(file.isFile) { "Not a regular file: ${file.absolutePath}" }
+        prepareAndroidFileSource(file)
+    }
     return sendFile(name = file.name, mimeType = mimeType, source = prepared)
+}
+
+private suspend fun openLegacyAndroidFileSourceOffCaller(file: File): Pair<Long, RawSource> {
+    currentCoroutineContext().ensureActive()
+    var openedSource: RawSource? = null
+    var openedSize = 0L
+    var openFailure: Throwable? = null
+    try {
+        withContext(blockingFileReadDispatcher() + NonCancellable) {
+            try {
+                require(file.exists()) { "File does not exist: ${file.absolutePath}" }
+                require(file.isFile) { "Not a regular file: ${file.absolutePath}" }
+                val stream = file.inputStream()
+                val source = stream.asSource()
+                openedSize = try {
+                    stream.channel.size()
+                } catch (e: Throwable) {
+                    runCatching { source.close() }
+                    throw e
+                }
+                openedSource = source
+            } catch (e: Throwable) {
+                openFailure = e
+            }
+        }
+    } catch (cancelled: CancellationException) {
+        openedSource?.let { runCatching { it.close() } }
+        throw cancelled
+    }
+    openFailure?.let { throw it }
+    val source = checkNotNull(openedSource)
+    try {
+        currentCoroutineContext().ensureActive()
+    } catch (cancelled: CancellationException) {
+        runCatching { source.close() }
+        throw cancelled
+    }
+    return openedSize to source
 }
 
 /** No descriptor is retained while an offer is pending; every open validates its own handle. */

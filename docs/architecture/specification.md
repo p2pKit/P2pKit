@@ -1,7 +1,8 @@
 # Current high-level API and protocol contract
 
-This document is the maintained high-level contract for the `0.7` release
-candidate line. Public ABI files under each library module are the executable
+This document is the maintained high-level contract for the current `0.9.0`
+development line (and its preceding `0.7`/`0.8` authenticated-v2 lineage).
+Public ABI files under each library module are the executable
 binary-compatibility baselines. Kotlin's built-in Android view uses
 `api/android/`; the separate BCV view in `api/android-bcv/` retains additional
 published compiler-generated symbols. Both checks remain required.
@@ -9,7 +10,9 @@ published compiler-generated symbols. Both checks remain required.
 The [July design record](../archive/remediation/2026-07/P2pKit-Spec.md) is frozen
 historical rationale, **not a current normative specification**. Its dated
 status and milestone language do not describe this checkout. Use the maintained
-[migration guide](../guides/migrating-to-0.7.md) for current migration instructions.
+[0.8.x-to-0.9.0 migration guide](../guides/migrating-to-0.9.md) when upgrading
+to `0.9.0` and the [0.6.x-to-0.7 migration guide](../guides/migrating-to-0.7.md)
+for historical v1-to-v2 security-profile migrations.
 
 A complete, candidate-bound byte-level secure-v2 specification is still required
 for [independent interoperability](../validation/secure-v2-interoperability.md)
@@ -79,7 +82,10 @@ before using it as an independent test oracle.
   [custom transport contract](../guides/custom-transports.md) for profile
   propagation, resource-inert construction, cancellation, and raw-stream ownership.
 - Incoming sessions and messages are hot streams. Subscribe before exposing a
-  peer and attach collectors promptly.
+  peer and attach collectors promptly. Prefer
+  `P2pSession.collectIncomingWhileOpen`, which observes `session.state`
+  concurrently and returns cleanly when the session reaches
+  `ConnectionState.Closed` or `ConnectionState.Failed`.
 - Only the outgoing owner reconnects. Clean close is terminal; interruption may
   enter bounded reconnect according to policy.
 - Optional `P2pSession.protectedRouteStatus` describes a finite, process-local
@@ -105,9 +111,33 @@ before using it as an independent test oracle.
 
 ## Authenticated protocol v2
 
-- Default handshake: `Noise_XX_25519_ChaChaPoly_SHA256`.
+- Default handshake: `Noise_XX_25519_ChaChaPoly_SHA256`, rejecting all 14
+  RFC 7748 low-order X25519 points and any all-zero Diffie-Hellman output.
+- **Pipelined `-1 RTT` handshake (`0.9.0`)**: initiators coalesce
+  `[initiatorPreface (16 B) | Noise Msg 1 frame (34 B)]` into one 50-byte
+  initial write. Msg 1 carries only the initiator's ephemeral public key; the
+  initiator never reveals its static key or `AppId` before validating
+  `responderPreface` and authorizing the responder's static key. Responders
+  validate `initiatorPreface` before creating Noise state, running X25519, or
+  emitting any bytes, and coalesce
+  `[responderPreface (16 B) | Noise Msg 2 frame (98 B)]` into a single
+  114-byte write when Msg 1 is already buffered (falling back to sending
+  `responderPreface` first if Msg 1 arrives later so sequential or fragmented
+  peers never deadlock).
+- **Unconditional periodic Noise Rev. 34 §11.3 `Rekey()` (`0.9.0`)**: every
+  `65,536` encrypted transport records per direction
+  (`NOISE_TRANSPORT_REKEY_INTERVAL_RECORDS = 65_536`, bounding each transport
+  key to at most 1 GiB of plaintext at 16 KiB/record), both endpoints invoke
+  Noise Rev. 34 §11.3 `Rekey()`
+  (`k = ENCRYPT(k, maxnonce = 2^64 - 1, ad = empty, plaintext = zeros_32)[:32]`)
+  while leaving the monotonic record nonce unchanged so `(k, n)` can never
+  repeat. Because pre-`0.9.0` peers do not perform periodic `Rekey()`, **both
+  endpoints must run `0.9.0` for `secure-v2` wire interoperability**.
 - Persistent X25519 identity is AppId-bound; discovered names and TXT values
   are never identity proof.
+- `MessageId.random` and session/protocol randomness are backed by the platform
+  CSPRNG (`PlatformSecureRandom`: `java.security.SecureRandom` on JVM/Android
+  and `SecRandomCopyBytes` on iOS).
 - The authenticated message envelope binds protocol version, message type,
   sender/recipient identity context, message identifier, sequence/replay data,
   content length, and digest using a canonical encoding inside the secure
@@ -193,14 +223,18 @@ native throwing-call tests are required evidence, not a source-only `try` check.
   watched/synced destinations when premature consumption is unacceptable.
   Crashes after opening may leave staging files; reconcile only files the
   application can establish it owns, not arbitrary prefix matches.
-- For authenticated SDK sessions, JVM `sendFile(File)` retains no descriptor
-  while its offer is pending. After acceptance it rechecks the reopened
-  descriptor's length and SHA-256 before sending any payload, then rewinds that
-  same descriptor for streaming. This adds a full read within the source-open
-  `offerTimeoutMillis` budget. It is not an immutable snapshot: in-place edits
-  after verification can be transmitted
-  before the streaming digest check rejects them. Keep sources immutable when
-  disclosure of concurrent edits is unacceptable.
+- For authenticated SDK sessions, JVM/Android `sendFile(File[, mimeType])` and
+  iOS `sendFile(filePath[, mimeType])` retain no descriptor while an offer is
+  pending. After acceptance they recheck the reopened descriptor's length and
+  SHA-256 before sending any payload, then rewind that same descriptor for
+  streaming. This adds a full read within the source-open `offerTimeoutMillis`
+  budget. It is not an immutable snapshot: in-place edits after verification can
+  be transmitted before the streaming digest check rejects them. Keep sources
+  immutable when disclosure of concurrent edits is unacceptable. On iOS,
+  `durableFileDestination` (including the 3-argument app-owned
+  `stagingDirectoryPath` overload) stages with `O_CREAT | O_EXCL | O_NOFOLLOW`
+  (`0600`), flushes with `F_FULLFSYNC` (falling back to `fsync`), atomically
+  renames, and fsyncs parent/staging directories.
 - Duplicate/retry handling is transfer-ID based and must not create multiple
   committed outputs. SHA-256 detects corruption but is not authentication; the
   authenticated-v2 transport supplies authenticity.
@@ -218,6 +252,10 @@ budget.
 
 ## Compatibility
 
-The published `0.7.0-rc3` API and wire protocol are immutable. Later commits
-may change repository paths and documentation but must not rewrite the tag,
-coordinates, artifacts, ABI, or protocol. See [compatibility](../compatibility.md).
+Published releases (`0.7.0-rc2` through `0.8.0-rc16`) and their tags,
+coordinates, artifacts, ABI baselines, and wire protocols are immutable.
+`0.9.0` introduces intentional Owner-approved `secure-v2` wire-level upgrades
+(pipelined `-1 RTT` handshakes and unconditional 65,536-record periodic Noise
+`Rekey()`) requiring `0.9.0` on both endpoints for wire interoperability.
+See [compatibility](../compatibility.md) and the
+[0.8.x-to-0.9.0 migration guide](../guides/migrating-to-0.9.md).

@@ -180,6 +180,60 @@ class StagingPathChecksTest {
         assertFalse(isPlainJvmStagingPathWithProbe(nestedPart, "Windows 11", nestedJunctionProbe))
     }
 
+    @Test
+    fun windowsAllowsRootIsOtherWhileRejectingNonRootReparseAndNonWindowsRootIsOther() = withInbox { inbox ->
+        val sub = File(inbox, "sub")
+        val part = File(sub, "ownership")
+        val partPath = part.toPath().toAbsolutePath()
+        val rootPath = partPath.root
+        val rootOtherAttrs = JvmStagingPathAttributes(
+            isDirectory = true, isRegularFile = false, isSymbolicLink = false, isOther = true
+        )
+
+        val rootOtherProbe = FakeJvmStagingPathProbe(
+            mountPoint = File(inbox, "unused-mount").toPath().toAbsolutePath(),
+            mountAttrs = rootOtherAttrs,
+            mountStore = "store-os",
+            mountRealFollow = rootPath,
+            leafPath = partPath,
+            extraAttrs = mapOf(rootPath to rootOtherAttrs),
+        )
+
+        // Windows accepts isOther on the filesystem root for descendants (parity with durableFileDestination).
+        assertTrue(isPlainJvmStagingPathWithProbe(part, "Windows 11", rootOtherProbe))
+        assertTrue(isPlainJvmStagingPathWithProbe(sub, "Windows 11", rootOtherProbe))
+
+        // Non-Windows platforms continue rejecting root.isOther.
+        assertFalse(isPlainJvmStagingPathWithProbe(part, "Linux", rootOtherProbe))
+        assertFalse(isPlainJvmStagingPathWithProbe(part, "Mac OS X", rootOtherProbe))
+
+        // Root itself with isOther == true is still rejected when used as the leaf path.
+        assertFalse(isPlainJvmStagingPathWithProbe(rootPath.toFile(), "Windows 11", rootOtherProbe))
+
+        // Non-root same-volume junction or symlink beneath an isOther root is still rejected on Windows.
+        val junction = File(inbox, "junction")
+        val junctionPart = File(junction, "ownership")
+        val junctionUnderRootOther = rootOtherProbe.copy(
+            leafPath = junctionPart.toPath().toAbsolutePath(),
+            extraAttrs = mapOf(
+                rootPath to rootOtherAttrs,
+                junction.toPath().toAbsolutePath() to rootOtherAttrs,
+            ),
+        )
+        assertFalse(isPlainJvmStagingPathWithProbe(junctionPart, "Windows 11", junctionUnderRootOther))
+
+        val symlinkUnderRootOther = rootOtherProbe.copy(
+            leafPath = junctionPart.toPath().toAbsolutePath(),
+            extraAttrs = mapOf(
+                rootPath to rootOtherAttrs,
+                junction.toPath().toAbsolutePath() to JvmStagingPathAttributes(
+                    isDirectory = true, isRegularFile = false, isSymbolicLink = true, isOther = false
+                ),
+            ),
+        )
+        assertFalse(isPlainJvmStagingPathWithProbe(junctionPart, "Windows 11", symlinkUnderRootOther))
+    }
+
     private data class FakeJvmStagingPathProbe(
         val mountPoint: Path,
         val mountAttrs: JvmStagingPathAttributes,

@@ -115,12 +115,12 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: bash scripts/setup-ci-component.sh "$PART"
-      - name: Check out pinned DarwinKit v1.2.3 scripts for Linux Apple RPC checks
+      - name: Check out pinned DarwinKit v1.2.5 scripts for Linux Apple RPC checks
         if: ${{ matrix.part == 'macos' || matrix.part == 'macos-abi' || matrix.part == 'ios-phone' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ios-linux/darwinkit
-          ref: 8eff66f98f3f122127773d86699d004a95bf9f54
+          ref: d2a54a0b2b9c3f6f09b22bc6617dc8d45e6e9a79
           path: _darwinkit_src
           persist-credentials: false
       - name: Stage DarwinKit scripts outside workspace and prepare mount directories
@@ -144,9 +144,9 @@ jobs:
             echo "A64_STALL_IDLE=45"
             echo "A64_DROP=com.apple.PosterBoard"
           } >> "$GITHUB_ENV"
-      - name: Install DarwinKit v1.2.3 toolchain on ubuntu-24.04
+      - name: Install DarwinKit v1.2.5 toolchain on ubuntu-24.04
         if: ${{ matrix.part == 'macos' || matrix.part == 'macos-abi' || matrix.part == 'ios-phone' }}
-        uses: ios-linux/darwinkit/actions/setup-toolchain@8eff66f98f3f122127773d86699d004a95bf9f54
+        uses: ios-linux/darwinkit/actions/setup-toolchain@d2a54a0b2b9c3f6f09b22bc6617dc8d45e6e9a79
         with:
           install_xtool: ${{ (matrix.part == 'macos-abi' || matrix.part == 'ios-phone') && 'true' || 'false' }}
           install_x86sim: ${{ matrix.part == 'ios-phone' && 'true' || 'false' }}

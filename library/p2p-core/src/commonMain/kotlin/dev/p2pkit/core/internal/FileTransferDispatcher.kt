@@ -463,18 +463,23 @@ internal class FileTransferDispatcher(
             outgoing.remove(handle.transferId)
             current
         }
-        val changed = withContext(NonCancellable) {
+        withContext(NonCancellable) {
             entry.cancelJobs()
-            terminalizeOutgoing(
+            val changed = terminalizeOutgoing(
                 entry,
                 FileTransferState.Cancelled(reason),
                 "cancelled outgoing transfer ${handle.transferId}"
             )
+            if (changed) {
+                wire.sendCleanupBestEffort(
+                    "FILE_CANCEL for ${handle.transferId}",
+                    entry.writeEpoch
+                ) { connection ->
+                    protocol.sendFileCancel(connection, handle.transferId, reason)
+                }
+            }
         }
-        if (!changed) return
-        wire.sendBestEffort("FILE_CANCEL for ${handle.transferId}", entry.writeEpoch) { connection ->
-            protocol.sendFileCancel(connection, handle.transferId, reason)
-        }
+        currentCoroutineContext().ensureActive()
     }
 
     // ---- Incoming API ----
@@ -504,9 +509,70 @@ internal class FileTransferDispatcher(
             current
         }
 
-        if (!session.installReceiver(sink)) {
+        val installed = try {
+            session.installReceiver(sink)
+        } catch (e: CancellationException) {
+            val response = IncomingTerminalResponse.Cancel("receiver acceptance cancelled")
             withContext(NonCancellable) {
-                removeIncoming(session.transferId, entry)?.cancelJobs()
+                val removed = removeIncoming(session.transferId, entry)
+                removed?.cancelJobs()
+                entry.acceptanceCommitted.complete(false)
+                terminalizeIncoming(
+                    entry,
+                    FileTransferState.Cancelled("accept cancelled while installing receiver")
+                )
+                if (removed != null) {
+                    wire.sendIncomingTerminalResponse(
+                        session.transferId,
+                        response,
+                        entry.writeEpoch,
+                        "cancelled receiver install"
+                    )
+                }
+            }
+            throw e
+        } catch (e: Throwable) {
+            val error = fileFailureFromCause(
+                FileTransferFailureKind.STORAGE,
+                FileTransferPhase.ACCEPT,
+                Retryability.RETRY_AFTER_USER_ACTION,
+                session.transferId,
+                "receiver install failed",
+                e
+            )
+            val response = IncomingTerminalResponse.Cancel("receiver install failed")
+            withContext(NonCancellable) {
+                val removed = removeIncoming(session.transferId, entry)
+                removed?.cancelJobs()
+                entry.acceptanceCommitted.complete(false)
+                terminalizeIncoming(entry, FileTransferState.Failed(error))
+                if (removed != null) {
+                    wire.sendIncomingTerminalResponse(
+                        session.transferId,
+                        response,
+                        entry.writeEpoch,
+                        "failed receiver install"
+                    )
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            throw error
+        }
+
+        if (!installed) {
+            val response = IncomingTerminalResponse.Cancel("receiver acceptance did not commit")
+            withContext(NonCancellable) {
+                val removed = removeIncoming(session.transferId, entry)
+                removed?.cancelJobs()
+                entry.acceptanceCommitted.complete(false)
+                if (removed != null) {
+                    wire.sendIncomingTerminalResponse(
+                        session.transferId,
+                        response,
+                        entry.writeEpoch,
+                        "terminal receiver install"
+                    )
+                }
             }
             currentCoroutineContext().ensureActive()
             throw IllegalStateException("Offer ${session.id} became terminal during acceptance")
@@ -607,7 +673,10 @@ internal class FileTransferDispatcher(
                     cause = null,
                     label = "cancelled destination open for ${session.transferId}"
                 )
-                session.setState(FileTransferState.Cancelled("accept cancelled while opening destination"))
+                terminalizeIncoming(
+                    entry,
+                    FileTransferState.Cancelled("accept cancelled while opening destination")
+                )
                 if (removed != null) {
                     wire.sendIncomingTerminalResponse(
                         session.transferId,
@@ -641,7 +710,10 @@ internal class FileTransferDispatcher(
                     cause = null,
                     label = "cancelled destination install for ${session.transferId}"
                 )
-                session.setState(FileTransferState.Cancelled("accept cancelled while installing destination"))
+                terminalizeIncoming(
+                    entry,
+                    FileTransferState.Cancelled("accept cancelled while installing destination")
+                )
                 if (removed != null) {
                     wire.sendIncomingTerminalResponse(
                         session.transferId,
@@ -714,14 +786,17 @@ internal class FileTransferDispatcher(
             }
             removeIncomingLocked(current, response)
         }
-        entry.cancelJobs()
-        session.setState(FileTransferState.Rejected(reason))
-        wire.sendIncomingTerminalResponse(
-            transferId = session.transferId,
-            response = response,
-            expectedEpoch = entry.writeEpoch,
-            label = "FILE_REJECT"
-        )
+        withContext(NonCancellable) {
+            entry.cancelJobs()
+            terminalizeIncoming(entry, FileTransferState.Rejected(reason))
+            wire.sendIncomingTerminalResponse(
+                transferId = session.transferId,
+                response = response,
+                expectedEpoch = entry.writeEpoch,
+                label = "FILE_REJECT"
+            )
+        }
+        currentCoroutineContext().ensureActive()
     }
 
     suspend fun cancelIncoming(session: IncomingFileSession, reason: String?) {
@@ -736,17 +811,19 @@ internal class FileTransferDispatcher(
             }
             removeIncomingLocked(current, terminalResponse) to terminalResponse
         }
-        val changed = withContext(NonCancellable) {
+        withContext(NonCancellable) {
             entry.cancelJobs()
-            terminalizeIncoming(entry, FileTransferState.Cancelled(reason))
+            val changed = terminalizeIncoming(entry, FileTransferState.Cancelled(reason))
+            if (changed) {
+                wire.sendIncomingTerminalResponse(
+                    transferId = session.transferId,
+                    response = response,
+                    expectedEpoch = entry.writeEpoch,
+                    label = "cancel"
+                )
+            }
         }
-        if (!changed) return
-        wire.sendIncomingTerminalResponse(
-            transferId = session.transferId,
-            response = response,
-            expectedEpoch = entry.writeEpoch,
-            label = "cancel"
-        )
+        currentCoroutineContext().ensureActive()
     }
 
     // ---- Inbound protocol events ----
@@ -1626,44 +1703,48 @@ internal class FileTransferDispatcher(
             cause = cause
         )
         val removed = removeOutgoing(handle.transferId, entry) ?: return
-        removed.cancelTimers()
-        val changed = terminalizeOutgoing(
-            removed,
-            FileTransferState.Failed(err),
-            "failed outgoing transfer ${handle.transferId}"
-        )
-        logger.warn("Session $sessionId: outgoing transfer ${handle.transferId} failed", cause)
-        if (connectionWriteFailure || !changed) return
-        if (handle.expectedDigest != null &&
-            err is P2pError.FileTransferFailed &&
-            err.kind == FileTransferFailureKind.TIMEOUT
-        ) {
-            wire.sendBestEffort(
-                "source-timeout FILE_RESULT for ${handle.transferId}",
-                entry.writeEpoch
-            ) { connection ->
-                protocol.sendFileResult(
-                    connection,
-                    SecureFileResult(
-                        handle.transferId,
-                        FileResultCode.TIMEOUT,
-                        err.phase,
-                        "sender source timeout"
-                    )
-                )
-            }
-        } else {
-            wire.sendBestEffort(
-                "FILE_CANCEL for ${handle.transferId}",
-                entry.writeEpoch
-            ) { connection ->
-                protocol.sendFileCancel(
-                    connection,
-                    handle.transferId,
-                    "sender source failure"
-                )
+        withContext(NonCancellable) {
+            removed.cancelTimers()
+            val changed = terminalizeOutgoing(
+                removed,
+                FileTransferState.Failed(err),
+                "failed outgoing transfer ${handle.transferId}"
+            )
+            logger.warn("Session $sessionId: outgoing transfer ${handle.transferId} failed", cause)
+            if (!connectionWriteFailure && changed) {
+                if (handle.expectedDigest != null &&
+                    err is P2pError.FileTransferFailed &&
+                    err.kind == FileTransferFailureKind.TIMEOUT
+                ) {
+                    wire.sendCleanupBestEffort(
+                        "source-timeout FILE_RESULT for ${handle.transferId}",
+                        entry.writeEpoch
+                    ) { connection ->
+                        protocol.sendFileResult(
+                            connection,
+                            SecureFileResult(
+                                handle.transferId,
+                                FileResultCode.TIMEOUT,
+                                err.phase,
+                                "sender source timeout"
+                            )
+                        )
+                    }
+                } else {
+                    wire.sendCleanupBestEffort(
+                        "FILE_CANCEL for ${handle.transferId}",
+                        entry.writeEpoch
+                    ) { connection ->
+                        protocol.sendFileCancel(
+                            connection,
+                            handle.transferId,
+                            "sender source failure"
+                        )
+                    }
+                }
             }
         }
+        currentCoroutineContext().ensureActive()
     }
 
     private suspend fun openPreparedSourceWithinDeadline(handle: OutgoingFileTransferImpl) {
@@ -1718,31 +1799,35 @@ internal class FileTransferDispatcher(
             reason,
             cause
         )
-        val changed = terminalizeOutgoing(
-            removed,
-            FileTransferState.Failed(error),
-            "changed prepared source ${handle.transferId}"
-        )
-        try {
-            if (changed) {
-                wire.sendBestEffort(
-                    "SOURCE_CHANGED FILE_RESULT for ${handle.transferId}",
-                    entry.writeEpoch
-                ) { connection ->
-                    protocol.sendFileResult(
-                        connection,
-                        SecureFileResult(
-                            handle.transferId,
-                            FileResultCode.SOURCE_CHANGED,
-                            FileTransferPhase.SOURCE_READ,
-                            "prepared source changed"
+        withContext(NonCancellable) {
+            try {
+                removed.cancelTimers()
+                val changed = terminalizeOutgoing(
+                    removed,
+                    FileTransferState.Failed(error),
+                    "changed prepared source ${handle.transferId}"
+                )
+                if (changed) {
+                    wire.sendCleanupBestEffort(
+                        "SOURCE_CHANGED FILE_RESULT for ${handle.transferId}",
+                        entry.writeEpoch
+                    ) { connection ->
+                        protocol.sendFileResult(
+                            connection,
+                            SecureFileResult(
+                                handle.transferId,
+                                FileResultCode.SOURCE_CHANGED,
+                                FileTransferPhase.SOURCE_READ,
+                                "prepared source changed"
+                            )
                         )
-                    )
+                    }
                 }
+            } finally {
+                removed.cancelJobs()
             }
-        } finally {
-            removed.cancelJobs()
         }
+        currentCoroutineContext().ensureActive()
     }
 
     private suspend fun beginIncomingFinalization(

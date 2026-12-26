@@ -465,11 +465,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Check out pinned DarwinKit v1.2.3 scripts
+      - name: Check out pinned DarwinKit v1.2.5 scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ios-linux/darwinkit
-          ref: 8eff66f98f3f122127773d86699d004a95bf9f54
+          ref: d2a54a0b2b9c3f6f09b22bc6617dc8d45e6e9a79
           path: _darwinkit_src
           persist-credentials: false
       - name: Check out pinned ui-test-actions v5.9.0 SDK
@@ -505,8 +505,8 @@ jobs:
       - name: Prepare /mnt/x86sim and /mnt/darwinkit directories for runner user
         run: |
           sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit /mnt/x86sim /mnt/x86sim/data /mnt/x86sim/cache /mnt/x86sim/data/applesim
-      - name: Install DarwinKit v1.2.3 toolchain on ubuntu-24.04
-        uses: ios-linux/darwinkit/actions/setup-toolchain@8eff66f98f3f122127773d86699d004a95bf9f54
+      - name: Install DarwinKit v1.2.5 toolchain on ubuntu-24.04
+        uses: ios-linux/darwinkit/actions/setup-toolchain@d2a54a0b2b9c3f6f09b22bc6617dc8d45e6e9a79
         with:
           install_xtool: 'true'
           install_x86sim: 'true'

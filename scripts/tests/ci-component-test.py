@@ -1550,6 +1550,46 @@ class TerminalDependencyTests(unittest.TestCase):
         self.assertNotIn('GITHUB_TOKEN', native)
         self.assertEqual(self.T.PROFILES['dependency-generate'], ('modular-dependency-generate', 10800))
 
+    def test_linux_dependency_generate_admits_darwinkit_and_bypasses_appkit(self):
+        T = self.T
+        source = dict(commit='c' * 40, tree='d' * 40)
+        with tempfile.TemporaryDirectory(prefix='terminal-generator-linux-') as tmp, ExitStack() as stack:
+            root = Path(tmp).resolve(); candidate = root / 'candidate'; candidate.mkdir()
+            env = {
+                **self.environment(root),
+                'RUNNER_OS': 'Linux',
+                'RUNNER_ARCH': 'X64',
+                'DARWINKIT_IOS_ALL_ACTIVE': '1',
+                'XTOOL_KONAN_TARGET': 'all_ios',
+                'GH_TOKEN': 'PRIVATE_TOKEN',
+            }
+            stack.enter_context(patch.object(T, 'ROOT', candidate))
+            stack.enter_context(patch.dict(T.os.environ, env, clear=True))
+            stack.enter_context(patch.object(T.time, 'monotonic', return_value=100))
+            stack.enter_context(patch.object(T.platform, 'system', return_value='Linux'))
+            stack.enter_context(patch.object(T.platform, 'machine', return_value='x86_64'))
+            stack.enter_context(patch.object(T, 'validate_config'))
+            stack.enter_context(patch.object(T, 'begin_source', return_value=(source, {})))
+            stack.enter_context(patch.object(T, 'finish_source'))
+            popen = stack.enter_context(patch.object(T.subprocess, 'Popen'))
+            self.assertIn('DARWINKIT_IOS_ALL_ACTIVE', T.allowed_environment('dependency-generate'))
+            self.assertIn('XTOOL_KONAN_TARGET', T.allowed_environment('dependency-generate'))
+            def execute(argv, **kwargs):
+                self.assertEqual(argv, T.command(env, 'dependency-generate'))
+                self.assertEqual(kwargs['cwd'], candidate)
+                self.assertEqual(kwargs['environment']['DARWINKIT_IOS_ALL_ACTIVE'], '1')
+                self.assertEqual(kwargs['environment']['XTOOL_KONAN_TARGET'], 'all_ios')
+                self.assertIn('HOME', kwargs['environment'])
+                self.assertNotIn('GH_TOKEN', kwargs['environment'])
+                self.assertTrue(kwargs['private'].parent.is_dir())
+                kwargs['private'].mkdir(mode=0o700)
+                return dict(code='PASS', cleanupKnown=True, capturesClosed=True, exitCode=0)
+            executed = stack.enter_context(patch.object(T.evidence, 'run_command', side_effect=execute))
+            self.assertEqual(T.run('dependency-generate'), 0)
+            self.assertEqual(executed.call_count, 1)
+            self.assertTrue((candidate / 'build/reports/dependency-generation/result.json').is_file())
+            popen.assert_not_called()
+
 
 class TerminalReleaseTests(unittest.TestCase):
     @classmethod
@@ -1814,6 +1854,106 @@ class TerminalReleaseTests(unittest.TestCase):
                 # Non-release components must still reject Linux host admission.
                 with self.assertRaises(T.ContextFailure):
                     T.environment_admit(linux_env, 'jmdns-diagnostic')
+
+    def test_linux_dependency_generate_runs_directly_with_home_reports_parent_and_darwinkit_env(self):
+        T = self.T
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            root = Path(tmp).resolve()
+            workspace = root / 'workspace'
+            candidate = workspace / 'candidate'
+            runner_temp = root / 'temp'
+            gradle_home = root / 'gradle-home'
+            state_dir = root / 'audit-state'
+            for directory in (candidate, runner_temp, gradle_home, state_dir):
+                directory.mkdir(parents=True)
+            commit = 'a' * 40
+            tree = 'b' * 40
+            request = {
+                'controller_sha': commit, 'controller_tree': tree,
+                'candidate_sha': commit, 'candidate_tree': tree,
+                'dependency_base_sha': commit,
+            }
+            audit = T.evidence.audit_processes
+            domain = {'job': 'job-1', 'state': str(state_dir), 'home': str(gradle_home)}
+            darwinkit_env = {
+                'DARWINKIT_IOS_ALL_ACTIVE': '1',
+                'DARWINKIT_INIT_GRADLE': '/tmp/darwinkit-ios-all.gradle',
+                'DARWINKIT_KN_HOME': '/tmp/darwinkit-kn',
+                'XTOOL_WORK': '/tmp/darwinkit-ios-all',
+                'XTOOL_KONAN_TARGET': 'all_ios',
+                'XTOOL_KONAN_TARGETS': 'ios_arm64,ios_simulator_arm64,ios_x64',
+            }
+            linux_env = {
+                'PATH': '/usr/bin:/bin',
+                'CI': 'true',
+                'GITHUB_ACTIONS': 'true',
+                'RUNNER_ENVIRONMENT': 'github-hosted',
+                'RUNNER_OS': 'Linux',
+                'RUNNER_ARCH': 'X64',
+                'RUNNER_TEMP': str(runner_temp),
+                'RUNNER_TRACKING_ID': 'track-1',
+                'GITHUB_REPOSITORY': 'p2pKit/P2pKit',
+                'GITHUB_EVENT_NAME': 'workflow_dispatch',
+                'GITHUB_WORKFLOW_REF': 'p2pKit/P2pKit/.github/workflows/dependency-update-candidate.yml@refs/heads/main',
+                'GITHUB_SHA': commit,
+                'GITHUB_WORKFLOW_SHA': commit,
+                'GITHUB_WORKSPACE': str(workspace),
+                'GITHUB_JOB': 'generate',
+                'GRADLE_USER_HOME': str(gradle_home),
+                'DEPENDENCY_UPDATE_REQUEST': json.dumps(request),
+                'P2PKIT_CI_COMMAND_DEADLINE_NS': str(int((100 + 3600) * 1_000_000_000)),
+                audit.JOB_ENV: 'job-1',
+                audit.CHAIN_ENV: 'job-1',
+                audit.DOMAINS_ENV: json.dumps([domain]),
+                audit.STATE_ENV: str(state_dir),
+                audit.PIPE_ENV: '0',
+                'GH_TOKEN': 'PRIVATE',
+                **darwinkit_env,
+            }
+            source = {'commit': commit, 'tree': tree}
+            stack.enter_context(patch.object(T, 'ROOT', candidate))
+            stack.enter_context(patch.object(T.time, 'monotonic', return_value=100))
+            stack.enter_context(patch.object(T.platform, 'system', return_value='Linux'))
+            stack.enter_context(patch.object(T.platform, 'machine', return_value='x86_64'))
+            stack.enter_context(patch.object(audit, 'ownership_domains', return_value=[domain]))
+            stack.enter_context(patch.object(T, 'begin_source', return_value=(source, None)))
+            finish = stack.enter_context(patch.object(T, 'finish_source'))
+            stack.enter_context(patch.object(T, 'validate_config'))
+            wait_ctrl = stack.enter_context(patch.object(T, 'wait_controller'))
+            seen = {}
+            def execute(argv, **kwargs):
+                reports = kwargs['private']
+                self.assertEqual(reports, candidate / 'build/reports/dependency-generation')
+                self.assertTrue(reports.parent.is_dir())
+                self.assertEqual(kwargs['cwd'], candidate)
+                self.assertIn('HOME', kwargs['environment'])
+                self.assertTrue(kwargs['environment']['HOME'])
+                self.assertNotIn('GH_TOKEN', kwargs['environment'])
+                for key, val in darwinkit_env.items():
+                    self.assertEqual(kwargs['environment'][key], val)
+                reports.mkdir(mode=0o700)
+                seen['called'] = True
+                return dict(code='PASS', exitCode=0, timedOut=False, cleanupKnown=True, capturesClosed=True)
+            stack.enter_context(patch.object(T.evidence, 'run_command', side_effect=execute))
+            import io
+            from contextlib import redirect_stdout
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                code = T.run('dependency-generate', environment=linux_env)
+            self.assertEqual(code, 0)
+            self.assertTrue(seen.get('called'))
+            self.assertIn('CI_TERMINAL FINALIZED PASS', stdout.getvalue())
+            result_json = candidate / 'build/reports/dependency-generation/result.json'
+            self.assertTrue(result_json.is_file())
+            self.assertEqual(json.loads(result_json.read_text())['code'], 'PASS')
+            wait_ctrl.assert_not_called()
+            finish.assert_called_once()
+            # Unclean capture must fail closed with GENERATION_CLEANUP.
+            stack.enter_context(patch.object(T.evidence, 'run_command',
+                return_value=dict(code='PASS', exitCode=0, timedOut=False, cleanupKnown=False, capturesClosed=True)))
+            (candidate / 'build/reports/dependency-generation/result.json').unlink()
+            with self.assertRaisesRegex(T.ContextFailure, '^GENERATION_CLEANUP$'):
+                T.run('dependency-generate', environment=linux_env)
 
 
 

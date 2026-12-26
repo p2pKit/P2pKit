@@ -113,6 +113,10 @@ internal class JvmLanDataTransport(
             return null
         }
 
+        override fun onStartFailed() {
+            macBinding?.seal()
+        }
+
         override fun prepareListenerBind() = Unit
 
         override fun createListenerSocket(bindContext: Unit): ServerSocket =

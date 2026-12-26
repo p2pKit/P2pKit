@@ -25,6 +25,8 @@ final class SampleConsoleTests: XCTestCase {
             XCTAssertEqual(SampleConsole.transferState(state + ": " + canary), state)
         }
         XCTAssertEqual(SampleConsole.transferState("Sending 50%"), "Sending")
+        XCTAssertEqual(SampleConsole.transferState("Receiving 50%"), "Receiving")
+        XCTAssertEqual(SampleConsole.transferState("Receiving: " + canary), "Receiving")
         XCTAssertEqual(SampleConsole.transferState(canary), "Unknown")
     }
 }

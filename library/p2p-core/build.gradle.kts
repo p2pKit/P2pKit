@@ -121,9 +121,20 @@ kotlin {
 
     // Core types compile for iOS; the iOS LAN/TCP transport (Bonjour +
     // Network.framework) ships in :p2p-transport-lan's appleMain source set.
-    iosX64()
-    iosArm64()
-    iosSimulatorArm64()
+    val iosMinimumVersion = providers.gradleProperty("IOS_MIN_VERSION").get()
+    require(iosMinimumVersion.matches(Regex("[0-9]+\\.[0-9]+"))) {
+        "IOS_MIN_VERSION must be a major.minor version"
+    }
+    val iosMinimumVersionOverride =
+        "-Xoverride-konan-properties=minVersion.ios=$iosMinimumVersion"
+    listOf(iosX64(), iosArm64(), iosSimulatorArm64()).forEach { target ->
+        // Kotlin 2.4 raises the default iOS floor to 15. Apply the documented
+        // Kotlin/Native override to every linked test/framework binary so the
+        // repository's iOS 14 compatibility contract remains explicit.
+        target.binaries.configureEach {
+            freeCompilerArgs += iosMinimumVersionOverride
+        }
+    }
 
     applyDefaultHierarchyTemplate()
     sourceSets {

@@ -1,6 +1,7 @@
 package dev.p2pkit.core.transfer
 
 import android.annotation.SuppressLint
+import android.os.Build
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -79,7 +80,7 @@ internal class AndroidDurableFileDestination(
     private val chmod: (String, Int) -> Unit = DEFAULT_ANDROID_CHMOD,
     private val rename: (String, String) -> Unit = Os::rename,
     private val openDirectory: (String) -> FileDescriptor = { path ->
-        Os.open(path, OsConstants.O_RDONLY, 0)
+        openAndroidDirectoryForSync(path)
     },
     private val fsyncDirectory: (FileDescriptor) -> Unit = Os::fsync,
     private val closeDirectory: (FileDescriptor) -> Unit = Os::close,
@@ -528,13 +529,56 @@ internal fun requireAndroidUnlinkedDirectoryPath(
     }
 }
 
+internal fun openAndroidDirectoryForSync(
+    path: String,
+    openFd: (String) -> FileDescriptor = { targetPath ->
+        // Android OsConstants omits O_DIRECTORY (and Linux's O_DIRECTORY value is arch-specific).
+        // Open without following trailing links or blocking on FIFOs, then verify S_ISDIR via fstat.
+        Os.open(
+            targetPath,
+            OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK or androidCloexecFlag(),
+            0
+        )
+    },
+    isDirectoryFd: (FileDescriptor) -> Boolean = { fd -> OsConstants.S_ISDIR(Os.fstat(fd).st_mode) },
+    closeFd: (FileDescriptor) -> Unit = Os::close,
+): FileDescriptor {
+    val descriptor = openFd(path)
+    var verified = false
+    var primary: Throwable? = null
+    try {
+        if (!isDirectoryFd(descriptor)) {
+            throw IOException("Directory sync target is not a directory: $path")
+        }
+        verified = true
+        return descriptor
+    } catch (failure: Throwable) {
+        primary = failure
+        throw failure
+    } finally {
+        if (!verified) {
+            try {
+                closeFd(descriptor)
+            } catch (closeFailure: Throwable) {
+                val failure = primary
+                if (failure == null) throw closeFailure
+                if (closeFailure !== failure) failure.addSuppressed(closeFailure)
+            }
+        }
+    }
+}
+
+private fun androidCloexecFlag(): Int =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) OsConstants.O_CLOEXEC else 0
+
 internal fun createAndOpenAndroidStagingFile(
     stagingParent: File,
     targetName: String,
     openExclusive: (String, Int) -> FileDescriptor = { path, mode ->
         Os.open(
             path,
-            OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_NOFOLLOW,
+            OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or
+                OsConstants.O_NOFOLLOW or androidCloexecFlag(),
             mode
         )
     },

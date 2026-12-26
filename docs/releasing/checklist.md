@@ -1,16 +1,36 @@
 # Release checklist
 
 This checklist applies to each future non-snapshot release. It does not authorize
-a tag or Maven Central publication. The latest verified library publication is
-[`0.8.0-rc13`](../releases/0.8.0-rc13.md), source
-`a8f846a55f12212fb54d1365ecb445a3665e4f6f`. Main qualification
-[44444580051/2](https://github.com/p2pKit/P2pKit/actions/runs/44444580051/attempts/2)
-passed all fourteen components and four application producers across two
-attempts on the same source. Protected Maven
-[44450733359/1](https://github.com/p2pKit/P2pKit/actions/runs/44450733359)
-passed original signed-bundle validation, 242-file remote comparison and complete
-isolated consumer builds. Frozen sample delivery awaits separate owner evidence
-review. Installed phone tests retain their own source and artifacts.
+a tag or Maven Central publication. The current source version is `0.9.0`
+(unreleased, using `ubuntu-24.04` + pinned DarwinKit `v1.2.5` and `windows-2025`
+with zero `macos-*` runners). The latest verified library publication is
+[`0.8.0-rc16`](../releases/0.8.0-rc16.md) under `io.github.p2pkit`, source
+`6c2f5ffa1a5e5e4b4d9d7fd310419564df4af910`. Main qualification
+[50053202559/1](https://github.com/p2pKit/P2pKit/actions/runs/50053202559)
+passed all fourteen mandatory components and four application producers on
+`ubuntu-24.04` (with DarwinKit `v1.1.5`) and `windows-2025`, alongside hosted
+stress qualification
+([50053219015/1](https://github.com/p2pKit/P2pKit/actions/runs/50053219015))
+and 4-platform UITA LiveUI qualification
+([50053225911/1](https://github.com/p2pKit/P2pKit/actions/runs/50053225911)).
+Protected Maven
+[50059030158/1](https://github.com/p2pKit/P2pKit/actions/runs/50059030158)
+validated 121 signed originals across 21 coordinates (`88`-component SBOM),
+published deployment `8116bd3e-6fca-4182-9fbb-63e4614ada1a`, and passed
+242-file remote byte comparison; isolated live consumer builds passed against
+Maven Central in
+[published-consumers-diagnostic 50072970135/1](https://github.com/p2pKit/P2pKit/actions/runs/50072970135).
+Frozen sample delivery awaits separate owner evidence review. Installed phone
+tests retain their own source and artifacts.
+
+Historical publications under `io.github.apdelrahman1911` remain immutable:
+[`0.8.0-rc15`](../releases/0.8.0-rc15.md) (source
+`830107806988c6b2602176935ce284ee9e662422`, publisher `49371226792/2`, live
+consumers `49506176006`) and [`0.8.0-rc13`](../releases/0.8.0-rc13.md) (source
+`a8f846a55f12212fb54d1365ecb445a3665e4f6f`, Main qualification
+[44444580051/2](https://github.com/p2pKit/P2pKit/actions/runs/44444580051/attempts/2),
+protected Maven
+[44450733359/1](https://github.com/p2pKit/P2pKit/actions/runs/44450733359)).
 
 Historical [`0.8.0-rc10`](../releases/0.8.0-rc10.md), source
 `c22762af6c9a62728528d49ccca1fa4b28089712`.
@@ -64,12 +84,15 @@ authorize a subsequent release or replace its qualification.
    docs/changelog. Keep `LATEST_PUBLISHED_VERSION` at the previous release until
    remote publication is verified.
 2. Confirm a clean worktree and exact ancestry from `origin/main`.
-3. Pass the modular `ci.yml` components and exact-source aggregation, plus
-   `git diff --check`. Retain genuine `build/reports/platform-tests/` evidence
-   from the same-source `macos-shared`, native ARM64 `ios-arm64` and native Intel
-   `ios-x64` profiles: all 24 portable test tasks plus non-test `check` dependencies
-   remain required across the three components. The arm64 gate cannot verify the published `iosX64` slice;
-   no Intel execution may be inferred from cross-compilation. See the
+3. Pass the modular `ci.yml` components and exact-source aggregation (running
+   on `ubuntu-24.04` with pinned DarwinKit `v1.2.5` for Apple/iOS/macOS lanes
+   and `windows-2025`, with zero `macos-*` runners), plus `git diff --check`.
+   Retain genuine `build/reports/platform-tests/` evidence from the same-source
+   `macos-shared`, `ios-arm64` (`apple-arm64`), and `ios-x64` (`apple-x64`)
+   profiles: all 24 portable test tasks plus non-test `check` dependencies
+   remain required across the three components. The arm64 gate cannot verify
+   the published `iosX64` slice; no Intel execution may be inferred from
+   cross-compilation. See the
    [platform coverage guide](../testing/local.md#platform-execution-evidence).
 4. Require the component results for OSV, ABI, strict Dokka, SBOM, publication shape,
    isolated consumers, Swift warnings-as-errors, and XCFramework provenance.
@@ -156,18 +179,22 @@ For future candidate builds, the root `Jar`/`BundleAar` rules copy the repositor
 | Nine Kotlin/Native main `.klib` and three LAN `-cinterop-p2pkit_nw.klib` archives | Explicit **embedded-license-check exemption**: not produced by `Jar`/`BundleAar`, and not rewritten. The gate requires each archive to exist and be readable, plus the sibling POM's Apache-2.0 metadata; the nine main KLIBs also require identity checks. It prints `EXEMPT`, not an embedded-license pass. |
 | Source-built `P2pKitShared.xcframework` | Separate Apple output, not an artifact in this Maven publication set. Its provenance/minimum-OS checks do not certify license embedding. A redistributor must separately include the applicable license/notice material. |
 
-The current source configuration, including RPC published in `0.8.0-rc2`,
-requires 75 archives on macOS: 63 license-covered JARs/AARs and 12 explicitly
-exempt KLIBs, across 21 publication coordinates. The rc2 release record binds its
-actual inspected publication. This configured shape alone is not inspection
-evidence for a later source or qualification of unfinished RPC runtime behavior.
+The current source configuration, including RPC published since `0.8.0-rc2`,
+requires 75 archives for a complete Apple-enabled publication (produced in CI on
+`ubuntu-24.04` via pinned DarwinKit `v1.2.5`, or locally on macOS): 63
+license-covered JARs/AARs and 12 explicitly exempt KLIBs, across 21 publication
+coordinates. Each release record binds its actual inspected publication. This
+configured shape alone is not inspection evidence for a later source or
+qualification of unfinished RPC runtime behavior.
 The immutable historical four-library set remains 54 archives (45 covered, nine exempt) across 15 coordinates;
 no RPC coordinate is inferred for those historical 0.7 releases.
 Every checked publication produces success, failure or an explicit KLIB
 exception; missing, changed or duplicate license entries in a covered JAR/AAR
-fail the gate. Non-macOS omission of the nine current-source iOS publication rows is a host
-execution limitation, **not** that license exception or a complete release pass.
-Retain a macOS inspection of the complete publication set before release.
+fail the gate. Omission of the nine current-source iOS publication rows on a
+host without DarwinKit or macOS Apple tooling is a host execution limitation,
+**not** that license exception or a complete release pass. Retain a complete
+21-coordinate inspection (via hosted `ubuntu-24.04` + DarwinKit `v1.2.5` or
+macOS) before release.
 
 This describes packaging/check scope, not legal advice or a waiver of Apache-2.0
 redistribution obligations. A vendored KLIB without its POM is not promised to

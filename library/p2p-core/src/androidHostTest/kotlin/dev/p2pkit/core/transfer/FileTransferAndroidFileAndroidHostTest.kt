@@ -33,11 +33,15 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.io.Buffer
 import kotlinx.io.RawSink
@@ -269,6 +273,148 @@ class FileTransferAndroidFileAndroidHostTest {
                     outgoingSession.sendFile(file.parentFile!!, "text/plain")
                 }
             }
+        }
+    }
+
+    @Test
+    fun sendFileExecutesFilesystemChecksOffCallerThread() = runBlocking<Unit> {
+        val executor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "p2pkit-android-sendfile-caller")
+        }
+        val callerDispatcher = executor.asCoroutineDispatcher()
+        try {
+            val payload = ByteArray(512) { ((it * 5 + 1) and 0xFF).toByte() }
+            val realFile = tempFile(payload, "android-off-caller.bin")
+            val missingPath = File(realFile.parentFile, "missing-android-off-caller.bin").absolutePath
+
+            fun observedFile(path: String, recordedThreads: MutableList<Thread>): File = object : File(path) {
+                override fun exists(): Boolean {
+                    recordedThreads += Thread.currentThread()
+                    return super.exists()
+                }
+
+                override fun isFile(): Boolean {
+                    recordedThreads += Thread.currentThread()
+                    return super.isFile()
+                }
+            }
+
+            // 1. Legacy session path (valid file + missing file).
+            val legacyPair = FakeConnectionPair()
+            withTestKit(create = { recorder -> legacyOutgoingKit(legacyPair.a, recorder) }) { alice ->
+                withTestKit(create = { recorder -> legacyIncomingKit(legacyPair.b, recorder) }) { bob ->
+                    val bobPeer = Peer(
+                        id = PeerId("bob-id"),
+                        name = "Bob",
+                        platform = Platform.ANDROID,
+                        supportedTransports = setOf(TransportKind.LAN)
+                    )
+                    val incomingReady = CompletableDeferred<Unit>()
+                    val incomingDeferred = async {
+                        withTimeout(5_000) {
+                            bob.incomingSessions
+                                .onSubscription { incomingReady.complete(Unit) }
+                                .first()
+                        }
+                    }
+                    incomingReady.await()
+                    val outgoingSession = withTimeout(5_000) { alice.connect(bobPeer) }
+                    val incomingSession = incomingDeferred.await()
+
+                    withContext(callerDispatcher) {
+                        val callerThread = Thread.currentThread()
+
+                        val missingThreads = CopyOnWriteArrayList<Thread>()
+                        assertFailsWith<IllegalArgumentException> {
+                            outgoingSession.sendFile(observedFile(missingPath, missingThreads))
+                        }
+                        assertTrue(missingThreads.isNotEmpty())
+                        assertTrue(missingThreads.none { it === callerThread })
+
+                        val legacyThreads = CopyOnWriteArrayList<Thread>()
+                        val transfer = outgoingSession.sendFile(observedFile(realFile.absolutePath, legacyThreads))
+                        assertTrue(legacyThreads.size >= 2)
+                        assertTrue(legacyThreads.none { it === callerThread })
+
+                        val offer = withTimeout(5_000) {
+                            incomingSession.pendingFileOffers.first { offers ->
+                                offers.any { it.id == transfer.id }
+                            }.single { it.id == transfer.id }
+                        }
+                        offer.reject("done")
+                        withTimeout(5_000) { transfer.state.first { it.isTerminal() } }
+                    }
+                }
+            }
+
+            // 2. Secure session path (valid file + missing file).
+            val securePair = FakeConnectionPair()
+            val appId = AppId("com.example.android-ft-off-caller-secure")
+            withTestKit(create = { recorder ->
+                createSecureTestKit(
+                    appId = appId,
+                    name = "Alice",
+                    store = MemorySecureIdentityStorage(),
+                    transport = FakeDataTransport(outgoingConnection = { CopyingRawConnection(securePair.a) }),
+                    authorization = PeerAuthorizationPolicy.AcceptAnyAuthenticatedSameApp
+                ) {
+                    logger = recorder
+                    permissionManager = NoOpP2pPermissionManager()
+                    lifecycle { networkPathObserver = FakeNetworkPathObserver() }
+                }
+            }) { alice ->
+                withTestKit(create = { recorder ->
+                    createSecureTestKit(
+                        appId = appId,
+                        name = "Bob",
+                        store = MemorySecureIdentityStorage(),
+                        transport = FakeDataTransport(preStagedIncoming = listOf(CopyingRawConnection(securePair.b))),
+                        authorization = PeerAuthorizationPolicy.AcceptAnyAuthenticatedSameApp
+                    ) {
+                        logger = recorder
+                        permissionManager = NoOpP2pPermissionManager()
+                        lifecycle { networkPathObserver = FakeNetworkPathObserver() }
+                    }
+                }) { bob ->
+                    val incomingReady = CompletableDeferred<Unit>()
+                    val incomingDeferred = async {
+                        withTimeout(5_000) {
+                            bob.incomingSessions
+                                .onSubscription { incomingReady.complete(Unit) }
+                                .first()
+                        }
+                    }
+                    incomingReady.await()
+                    val outgoingSession = withTimeout(5_000) { alice.connect(peerForSecureKit(bob)) }
+                    val incomingSession = incomingDeferred.await()
+
+                    withContext(callerDispatcher) {
+                        val callerThread = Thread.currentThread()
+
+                        val missingThreads = CopyOnWriteArrayList<Thread>()
+                        assertFailsWith<IllegalArgumentException> {
+                            outgoingSession.sendFile(observedFile(missingPath, missingThreads))
+                        }
+                        assertTrue(missingThreads.isNotEmpty())
+                        assertTrue(missingThreads.none { it === callerThread })
+
+                        val secureThreads = CopyOnWriteArrayList<Thread>()
+                        val transfer = outgoingSession.sendFile(observedFile(realFile.absolutePath, secureThreads))
+                        assertTrue(secureThreads.size >= 2)
+                        assertTrue(secureThreads.none { it === callerThread })
+
+                        val offer = withTimeout(5_000) {
+                            incomingSession.pendingFileOffers.first { offers ->
+                                offers.any { it.id == transfer.id }
+                            }.single { it.id == transfer.id }
+                        }
+                        offer.reject("done")
+                        withTimeout(5_000) { transfer.state.first { it.isTerminal() } }
+                    }
+                }
+            }
+        } finally {
+            callerDispatcher.close()
         }
     }
 

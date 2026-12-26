@@ -10,23 +10,38 @@ The protected workflow is
 Before the protected publisher can run, the secret-free application preflight
 must freeze the matching four-platform main application/evidence set. Both
 protected approval and the final pre-upload check revalidate its original
-identity and retention. See the [exact-source release procedure](release-foundation.md)
-for owner challenge comments, post-Maven application delivery and partial-failure
-boundaries. The latest completed publication is
-[`0.8.0-rc13`](../releases/0.8.0-rc13.md), source
-`a8f846a55f12212fb54d1365ecb445a3665e4f6f`. Protected Maven
-[44450733359/1](https://github.com/p2pKit/P2pKit/actions/runs/44450733359)
-passed with its original PUBLISHED deployment, signed-original validation,
-242-file remote comparison and complete isolated consumer builds. Its
-publication-build SBOM contains 88 components. Frozen sample delivery awaits
-separate owner evidence review; installed phone tests remain bound to their
-existing lab products.
+identity and retention. Both `.github/workflows/publish-maven-central.yml` and
+`.github/workflows/recover-maven-central.yml` execute on `ubuntu-24.04` using
+pinned DarwinKit `v1.2.5` (with zero `macos-*` runners and loopback multicast
+enabled for consumer verification). See the
+[exact-source release procedure](release-foundation.md) for owner challenge
+comments, post-Maven application delivery and partial-failure boundaries.
 
-The [rc10 record](../releases/0.8.0-rc10.md) retains its separately approved
-sample delivery and all seven complete download hashes. The
-[unpublished rc9 attempt](../releases/0.8.0-rc9.md) and
-[verified rc8 release](../releases/0.8.0-rc8.md) retain their historical scope.
-Later source requires its own qualification and protected approvals.
+The current source version is `0.9.0` (unreleased). The latest completed
+publication is [`0.8.0-rc16`](../releases/0.8.0-rc16.md) under
+`io.github.p2pkit`, source `6c2f5ffa1a5e5e4b4d9d7fd310419564df4af910`.
+Protected Maven
+[50059030158/1](https://github.com/p2pKit/P2pKit/actions/runs/50059030158)
+ran on `ubuntu-24.04` via DarwinKit `v1.1.5` and passed signed-original
+validation (121 originals across 21 coordinates, 88-component publication-build
+SBOM), uploaded deployment `8116bd3e-6fca-4182-9fbb-63e4614ada1a`
+(`PUBLISHED`), and passed 242-file remote byte verification; isolated live
+consumer builds passed against Maven Central in
+[published-consumers-diagnostic 50072970135/1](https://github.com/p2pKit/P2pKit/actions/runs/50072970135).
+Frozen sample delivery awaits separate owner evidence review; installed phone
+tests remain bound to their existing lab products.
+
+Earlier historical publications under `io.github.apdelrahman1911` remain
+immutable, including [`0.8.0-rc15`](../releases/0.8.0-rc15.md) (source
+`830107806988c6b2602176935ce284ee9e662422`, publisher `49371226792/2`, live
+consumers `49506176006`), [`0.8.0-rc13`](../releases/0.8.0-rc13.md) (source
+`a8f846a55f12212fb54d1365ecb445a3665e4f6f`, publisher
+[44450733359/1](https://github.com/p2pKit/P2pKit/actions/runs/44450733359)),
+the [rc10 record](../releases/0.8.0-rc10.md) (with separately approved sample
+delivery and all seven complete download hashes), the
+[unpublished rc9 attempt](../releases/0.8.0-rc9.md), and the
+[verified rc8 release](../releases/0.8.0-rc8.md). Later source requires its own
+qualification and protected approvals.
 
 Required secrets and variables remain in the GitHub Environment and must never
 be printed or committed. The workflow checks authenticated namespace-query access,
@@ -146,18 +161,24 @@ invocation environment afterward.
 
 For an explicit `--latest-published` consumer check after a later release,
 review its version-to-fixture mapping in `scripts/check-published-consumers.sh`.
-The retained 0.7 RC2/RC3 contracts use upstream JmDNS without RPC; `0.8.0-rc2`
-uses the qualified embedded-LAN/RPC contract. Unknown versions fail rather than
-silently selecting the historical graph. This mapping does not change the
-ordinary exact-source complete consumer gate used during publication.
+The retained 0.7 RC2/RC3 contracts use upstream JmDNS without RPC under
+`io.github.apdelrahman1911`; `0.8.0-rc2` through `0.8.0-rc15` use the qualified
+embedded-LAN/RPC contract under `io.github.apdelrahman1911`; and `0.8.0-rc16`
+uses `io.github.p2pkit` with embedded JmDNS `3.6.3-p2pkit.410.8` (future
+`0.9.0` publication will add its matching `3.6.3-p2pkit.410.9` contract entry).
+Unknown versions fail rather than silently selecting a historical graph. This
+mapping does not change the ordinary exact-source complete consumer gate used
+during publication.
 
 After publication, retain the deployment ID, bundle SHA-256, file counts,
 workflow URL, source/tag SHA, and remote byte/consumer verification in a release
-record. See [`0.8.0-rc13`](../releases/0.8.0-rc13.md) for the latest completed
-library publication, and the [rc8](../releases/0.8.0-rc8.md), [rc7](../releases/0.8.0-rc7.md),
-[rc6](../releases/0.8.0-rc6.md) and [0.7 RC3](../releases/0.7.0-rc3.md) records
-for immutable history. The rc6 final evidence-upload failure and successful
-separate read-only recovery remain rc6 facts, not an inferred rc10 recovery.
+record. See [`0.8.0-rc16`](../releases/0.8.0-rc16.md) for the latest completed
+library publication, and the [rc15](../releases/0.8.0-rc15.md),
+[rc13](../releases/0.8.0-rc13.md), [rc8](../releases/0.8.0-rc8.md),
+[rc7](../releases/0.8.0-rc7.md), [rc6](../releases/0.8.0-rc6.md), and
+[0.7 RC3](../releases/0.7.0-rc3.md) records for immutable history. The rc6
+final evidence-upload failure and successful separate read-only recovery remain
+rc6 facts, not an inferred later recovery.
 If an irreversible upload succeeds but verification fails, do not rerun the
 publisher. Follow the separately protected [read-only recovery procedure](release-foundation.md#partial-failure-and-recovery)
 using the original signed quartet, deployment receipt and frozen applications.

@@ -102,6 +102,7 @@ import dev.p2pkit.core.ReconnectPolicy
 import dev.p2pkit.core.SecurityMode
 import dev.p2pkit.core.dsl.jvmSecureIdentityStore
 import dev.p2pkit.core.provisioning.ManualConnectionInfo
+import dev.p2pkit.core.transfer.FileTransferDestination
 import dev.p2pkit.core.transfer.FileTransferState
 import dev.p2pkit.core.transfer.P2pFileOffer
 import dev.p2pkit.core.transfer.P2pFileTransfer
@@ -134,6 +135,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -143,6 +145,7 @@ import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 
@@ -439,6 +442,7 @@ private fun P2pKitSampleApp(
                     }
                 },
                 navigationEnabled = !navigation.leaving,
+                parentFrame = window as? Frame,
             )
         }
     }
@@ -451,6 +455,7 @@ internal fun DesktopSampleScreen(
     isRunning: Boolean,
     onOpenRpc: () -> Unit = {},
     navigationEnabled: Boolean = true,
+    parentFrame: Frame? = null,
     onOpenDiagnostics: () -> Unit,
 ) {
     val isStarting by state.isStarting.collectAsState()
@@ -492,7 +497,7 @@ internal fun DesktopSampleScreen(
             )
         }
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-            if (isRunning) RoomScreen(state) else SetupScreen(state)
+            if (isRunning) RoomScreen(state, parentFrame) else SetupScreen(state)
         }
     }
 }
@@ -597,6 +602,8 @@ internal class DesktopP2pState(
     val fileTransfers: SnapshotStateList<FileTransferRow> = mutableStateListOf()
     /** Incoming offers stay pending until explicit user consent. */
     val pendingFileOffers: SnapshotStateList<IncomingFileOffer> = mutableStateListOf()
+    private val _inFlightOfferDecisions = MutableStateFlow<Set<SessionTransferKey>>(emptySet())
+    val inFlightOfferDecisions: StateFlow<Set<SessionTransferKey>> = _inFlightOfferDecisions.asStateFlow()
     private val transferRows = SessionTransferList(fileTransfers) { it.key }
     private val transferOffers = SessionTransferList(pendingFileOffers) { it.key }
     var diagnosticRevision: Long by mutableStateOf(0L)
@@ -1117,6 +1124,7 @@ internal class DesktopP2pState(
         fileTransfers.clear()
         val offersToReject = pendingFileOffers.toList()
         pendingFileOffers.clear()
+        _inFlightOfferDecisions.value = emptySet()
         _localPeerId.value = null
         _localPairingInfo.value = null
         _manualConnectionInfo.value = null
@@ -1251,7 +1259,9 @@ internal class DesktopP2pState(
     }
 
     fun rejectFileOffer(key: SessionTransferKey) {
+        if (key in _inFlightOfferDecisions.value) return
         val pending = transferOffers.take(key) ?: return
+        _inFlightOfferDecisions.update { it + key }
         appendSystemMessage("rejected file '${pending.name}' from ${pending.peerName}")
         diagnostics.transfer(
             peerId = pending.offer.peer.id.value,
@@ -1264,12 +1274,26 @@ internal class DesktopP2pState(
             outcome = DiagnosticOutcome.CANCELLATION,
             details = mapOf("reason" to "operator rejected")
         )
-        appScope.launch { runCatchingCancellable { pending.offer.reject("rejected by user") } }
+        val released = AtomicBoolean(false)
+        fun releaseDecision() {
+            if (released.compareAndSet(false, true)) {
+                _inFlightOfferDecisions.update { it - key }
+            }
+        }
+        appScope.launch {
+            try {
+                runCatchingCancellable { pending.offer.reject("rejected by user") }
+            } finally {
+                releaseDecision()
+            }
+        }.invokeOnCompletion { releaseDecision() }
     }
 
     fun acceptFileOffer(key: SessionTransferKey) {
-        val scope = runScope ?: return
+        val scope = runScope?.takeIf { it.isActive } ?: return
+        if (key in _inFlightOfferDecisions.value) return
         val pending = transferOffers.take(key) ?: return
+        _inFlightOfferDecisions.update { it + key }
         diagnostics.transfer(
             peerId = pending.offer.peer.id.value,
             transferId = pending.id,
@@ -1279,7 +1303,19 @@ internal class DesktopP2pState(
             size = pending.sizeBytes,
             direction = DiagnosticDirection.RECEIVED
         )
-        scope.launch { acceptIncomingFile(pending, scope) }
+        val released = AtomicBoolean(false)
+        fun releaseDecision() {
+            if (released.compareAndSet(false, true)) {
+                _inFlightOfferDecisions.update { it - key }
+            }
+        }
+        scope.launch {
+            try {
+                acceptIncomingFile(pending, scope)
+            } finally {
+                releaseDecision()
+            }
+        }.invokeOnCompletion { releaseDecision() }
     }
 
     // AUDIT-2026-06 (A-G9-samples-desktop-ios-21): returns the collector Job so
@@ -1292,6 +1328,8 @@ internal class DesktopP2pState(
                     val currentIds = offers.mapTo(mutableSetOf()) { it.id }
                     transferOffers.remove(session.id, previousIds - currentIds)
                     for (offer in offers) {
+                        val key = SessionTransferKey(session.id, offer.id)
+                        if (key in _inFlightOfferDecisions.value || transferRows[key] != null) continue
                         if (pendingFileOffers.none { it.sessionId == session.id && it.id == offer.id }) {
                             pendingFileOffers += IncomingFileOffer(
                                 sessionId = session.id,
@@ -1329,34 +1367,76 @@ internal class DesktopP2pState(
             appendSystemMessage("rejected '${pending.name}': exceeds 50 MiB sample quota")
             return
         }
-        val baseDir = File(System.getProperty("user.home") ?: ".", ".p2pkit/incoming")
-        val saveDir = File(baseDir, sanitize(pending.peerName)).also { it.mkdirs() }
-        runCatching { cleanupStaleTransferPartsOnce(saveDir) }
-            .getOrElse { error ->
-                runCatchingCancellable { pending.offer.reject("cannot clean stale destination parts") }
-                appendSystemMessage(
-                    "rejected '${pending.name}': ${error.message ?: "stale-part cleanup failed"}"
-                )
-                return
+        var claimedFile: File? = null
+        var ownedDestination: FileTransferDestination? = null
+        suspend fun abortPreparedDestination() {
+            withContext(NonCancellable) {
+                withContext(Dispatchers.IO) {
+                    val destination = ownedDestination
+                    if (destination != null) runCatching { destination.abort(null) }
+                    else runCatching { claimedFile?.delete() }
+                }
             }
-        if (saveDir.usableSpace < pending.sizeBytes + 1L * 1024 * 1024) {
-            runCatchingCancellable { pending.offer.reject("receiver free space is insufficient") }
-            appendSystemMessage("rejected '${pending.name}': insufficient free space")
+        }
+        val prepared = try {
+            withContext(Dispatchers.IO) {
+                val baseDir = File(System.getProperty("user.home") ?: ".", ".p2pkit/incoming")
+                val saveDir = File(baseDir, sanitize(pending.peerName)).also { it.mkdirs() }
+                try {
+                    cleanupStaleTransferPartsOnce(saveDir)
+                } catch (error: Throwable) {
+                    if (error is CancellationException) throw error
+                    throw IncomingPreparationFailure(
+                        rejectReason = "cannot clean stale destination parts",
+                        uiMessage = error.message ?: "stale-part cleanup failed",
+                        cause = error
+                    )
+                }
+                if (saveDir.usableSpace < pending.sizeBytes + 1L * 1024 * 1024) {
+                    throw IncomingPreparationFailure(
+                        rejectReason = "receiver free space is insufficient",
+                        uiMessage = "insufficient free space"
+                    )
+                }
+                val claimed = try {
+                    uniqueSaveFile(saveDir, sanitize(pending.name))
+                } catch (error: Throwable) {
+                    if (error is CancellationException) throw error
+                    throw IncomingPreparationFailure(
+                        rejectReason = "cannot claim destination",
+                        uiMessage = error.message ?: "cannot claim destination",
+                        cause = error
+                    )
+                }
+                claimedFile = claimed
+                val destination = try {
+                    reservedFileDestination(claimed)
+                } catch (error: Throwable) {
+                    if (error is CancellationException) throw error
+                    throw IncomingPreparationFailure(
+                        rejectReason = "cannot open destination",
+                        uiMessage = error.message ?: "cannot open destination",
+                        cause = error
+                    )
+                }
+                ownedDestination = destination
+                claimed to destination
+            }
+        } catch (cancelled: CancellationException) {
+            abortPreparedDestination()
+            throw cancelled
+        } catch (failure: IncomingPreparationFailure) {
+            abortPreparedDestination()
+            runCatchingCancellable { pending.offer.reject(failure.rejectReason) }
+            appendSystemMessage("rejected '${pending.name}': ${failure.uiMessage}")
+            return
+        } catch (error: Throwable) {
+            abortPreparedDestination()
+            runCatchingCancellable { pending.offer.reject("cannot open destination") }
+            appendSystemMessage("rejected '${pending.name}': ${error.message ?: "cannot open destination"}")
             return
         }
-        val saveFile = runCatching { uniqueSaveFile(saveDir, sanitize(pending.name)) }
-            .getOrElse { error ->
-                runCatchingCancellable { pending.offer.reject("cannot claim destination") }
-                appendSystemMessage("rejected '${pending.name}': ${error.message ?: "cannot claim destination"}")
-                return
-            }
-        val destination = runCatching { reservedFileDestination(saveFile) }
-            .getOrElse { e ->
-                runCatching { saveFile.delete() }
-                runCatchingCancellable { pending.offer.reject("cannot open destination") }
-                appendSystemMessage("rejected '${pending.name}': ${e.message ?: "cannot open destination"}")
-                return
-            }
+        val (saveFile, destination) = prepared
         recordTemporaryFileEvent(
             peerId = pending.offer.peer.id.value,
             sessionId = pending.sessionId,
@@ -1371,7 +1451,7 @@ internal class DesktopP2pState(
                 // Cleanup is best effort and must not replace the caller's
                 // original cancellation if a broken callback throws its own
                 // CancellationException.
-                runCatching { destination.abort(null) }
+                withContext(Dispatchers.IO) { runCatching { destination.abort(null) } }
             }
             recordTemporaryFileEvent(
                 peerId = pending.offer.peer.id.value,
@@ -1385,7 +1465,7 @@ internal class DesktopP2pState(
             throw cancelled
         } catch (e: Throwable) {
             val cleanup = withContext(NonCancellable) {
-                val result = runCatching { destination.abort(null) }
+                val result = withContext(Dispatchers.IO) { runCatching { destination.abort(null) } }
                 runCatching { pending.offer.reject("accept failed on receiver") }
                 result
             }
@@ -1857,12 +1937,25 @@ data class IncomingFileOffer(
     val key: SessionTransferKey = SessionTransferKey(sessionId, id)
 }
 
-private fun pickFile(): File? {
-    val dialog = FileDialog(null as Frame?, "Select file to send", FileDialog.LOAD)
-    dialog.isVisible = true
-    val name = dialog.file ?: return null
-    val dir = dialog.directory ?: return null
-    return File(dir, name)
+private class IncomingPreparationFailure(
+    val rejectReason: String,
+    val uiMessage: String,
+    cause: Throwable? = null
+) : RuntimeException(uiMessage, cause)
+
+private fun pickFile(parentFrame: Frame? = null): File? {
+    val owner = parentFrame
+        ?: Frame.getFrames().firstOrNull { it.isShowing && it.isActive }
+        ?: Frame.getFrames().firstOrNull { it.isShowing }
+    val dialog = FileDialog(owner, "Select file to send", FileDialog.LOAD)
+    return try {
+        dialog.isVisible = true
+        val name = dialog.file ?: return null
+        val dir = dialog.directory ?: return null
+        File(dir, name)
+    } finally {
+        dialog.dispose()
+    }
 }
 
 // AUDIT-2026-06 (A-G9-samples-desktop-ios-24): a transfer is terminal once it can
@@ -2134,7 +2227,7 @@ private fun ReconnectChoicePicker(state: DesktopP2pState) {
 // =====================================================================
 
 @Composable
-private fun RoomScreen(state: DesktopP2pState) {
+private fun RoomScreen(state: DesktopP2pState, parentFrame: Frame? = null) {
     val peers by state.peers.collectAsState()
     val kitState by state.kitState.collectAsState()
     val advertising by state.advertising.collectAsState()
@@ -2146,6 +2239,7 @@ private fun RoomScreen(state: DesktopP2pState) {
     val isStopping by state.isStopping.collectAsState()
     val isManualDialing by state.isManualDialing.collectAsState()
     val lifecycleError by state.lifecycleError.collectAsState()
+    val inFlightOfferDecisions by state.inFlightOfferDecisions.collectAsState()
     var draft by remember { mutableStateOf("") }
 
     Row(modifier = Modifier.fillMaxSize().padding(Dimens.ScreenPadding)) {
@@ -2306,7 +2400,7 @@ private fun RoomScreen(state: DesktopP2pState) {
                                 onToggleTarget = { state.togglePeerTarget(session.peer.id.value) },
                                 onCloseSession = { state.closeSession(session.peer.id.value) },
                                 onSendFile = {
-                                    val file = pickFile()
+                                    val file = pickFile(parentFrame)
                                     if (file != null) state.sendFile(session.peer.id.value, file)
                                     else state.notifyFilePickerCancelled(session.peer.id.value)
                                 }
@@ -2337,10 +2431,14 @@ private fun RoomScreen(state: DesktopP2pState) {
                     )
                     Spacer(Modifier.height(Dimens.LabelGap))
                     Column(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 120.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 120.dp)
+                            .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(Dimens.LabelGap)
                     ) {
                         state.pendingFileOffers.toList().forEach { offer ->
+                            val decisionInFlight = offer.key in inFlightOfferDecisions
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -2356,8 +2454,14 @@ private fun RoomScreen(state: DesktopP2pState) {
                                         style = MaterialTheme.typography.labelSmall
                                     )
                                 }
-                                TextButton(onClick = { state.acceptFileOffer(offer.key) }) { Text("Accept") }
-                                TextButton(onClick = { state.rejectFileOffer(offer.key) }) { Text("Reject") }
+                                TextButton(
+                                    onClick = { state.acceptFileOffer(offer.key) },
+                                    enabled = !decisionInFlight
+                                ) { Text("Accept") }
+                                TextButton(
+                                    onClick = { state.rejectFileOffer(offer.key) },
+                                    enabled = !decisionInFlight
+                                ) { Text("Reject") }
                             }
                         }
                     }

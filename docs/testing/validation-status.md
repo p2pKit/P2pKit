@@ -3,26 +3,40 @@
 ## Verified release scope
 
 Use [`LATEST_PUBLISHED_VERSION`](../../gradle.properties) and its immutable
-[release record](../README.md#test-and-release) for published evidence. The latest
-verified record is [`0.8.0-rc13`](../releases/0.8.0-rc13.md), source
-`a8f846a55f12212fb54d1365ecb445a3665e4f6f`, tree
-`ad1152349bbb40300a08f96ad129ddb1fb755b8c`.
-Main qualification [44444580051/2](https://github.com/p2pKit/P2pKit/actions/runs/44444580051/attempts/2)
-passed all fourteen mandatory components, 125 declared commands and four
-application producers with closed captures and known cleanup. Android and
-Linux JVM passed on the same-source retry. The report
-entries are hash-bound metadata, not unique or decrypted test counts.
+[release record](../README.md#test-and-release) for published evidence. The
+current source version is `0.9.0` (unreleased; hosted CI uses `ubuntu-24.04`
+with pinned DarwinKit `v1.2.5` and `windows-2025`, with zero `macos-*` runners).
+The latest verified record is [`0.8.0-rc16`](../releases/0.8.0-rc16.md) under
+`io.github.p2pkit`, source `6c2f5ffa1a5e5e4b4d9d7fd310419564df4af910`, tree
+`a0c844645099202d1d87e64f91bb06c94b3ca8ce`.
+Main qualification [50053202559/1](https://github.com/p2pKit/P2pKit/actions/runs/50053202559)
+passed all fourteen mandatory components and four application producers on
+`ubuntu-24.04` (with DarwinKit `v1.1.5`) and `windows-2025`, alongside hosted
+stress qualification
+([50053219015/1](https://github.com/p2pKit/P2pKit/actions/runs/50053219015))
+and 4-platform UITA LiveUI qualification
+([50053225911/1](https://github.com/p2pKit/P2pKit/actions/runs/50053225911)).
 Protected Maven
-[44450733359/1](https://github.com/p2pKit/P2pKit/actions/runs/44450733359)
-passed original signed-bundle validation, 242-file byte comparison and complete
-isolated consumer builds. Read-only archive inspection checked all 726 file
-hashes; original publisher validation covers the 121 signatures across 21
-coordinates. The publication-build SBOM contains 88 components. Frozen sample
-delivery awaits separate owner evidence review. These results do not qualify
-the installed phone tests or other physical scope.
+[50059030158/1](https://github.com/p2pKit/P2pKit/actions/runs/50059030158)
+passed original signed-bundle validation (121 signed originals across 21
+coordinates, 726 manifest members, 88-component publication-build SBOM),
+published deployment `8116bd3e-6fca-4182-9fbb-63e4614ada1a`, and passed
+242-file remote byte comparison; isolated external consumer builds passed
+against live Maven Central in
+[published-consumers-diagnostic 50072970135/1](https://github.com/p2pKit/P2pKit/actions/runs/50072970135).
+Frozen sample delivery awaits separate owner evidence review. These results do
+not qualify the installed phone tests or other physical scope.
 
-The historical [rc10 record](../releases/0.8.0-rc10.md) retains its separately
-approved sample delivery and complete anonymous-download verification.
+Historical records under `io.github.apdelrahman1911` remain preserved:
+[`0.8.0-rc15`](../releases/0.8.0-rc15.md) (source
+`830107806988c6b2602176935ce284ee9e662422`, publisher `49371226792/2`, live
+consumers `49506176006`), [`0.8.0-rc13`](../releases/0.8.0-rc13.md) (source
+`a8f846a55f12212fb54d1365ecb445a3665e4f6f`, Main qualification
+[44444580051/2](https://github.com/p2pKit/P2pKit/actions/runs/44444580051/attempts/2),
+protected Maven
+[44450733359/1](https://github.com/p2pKit/P2pKit/actions/runs/44450733359)),
+and the historical [rc10 record](../releases/0.8.0-rc10.md) (with separately
+approved sample delivery and complete anonymous-download verification).
 
 The [rc9 attempt](../releases/0.8.0-rc9.md) preserves its original runner failure,
 missing private failure artifact and publisher refusal before signing/upload.
@@ -128,17 +142,23 @@ those library tests or the campaigns below.
 ## Maintained hosted coverage and limits
 
 The modular `ci.yml` workflow uses `ci-component.yml`; the current commands and
-host assignment are maintained in `scripts/ci_component.py`. JVM library and
-sample tests run in distinct Linux/Windows components; macOS shared checks and
-native ARM64/Intel simulator components retain their own source-bound reports.
+host assignment are maintained in `scripts/ci_component.py`. All fourteen
+mandatory components execute on `ubuntu-24.04` (using pinned DarwinKit `v1.2.5`
+for Apple/iOS/macOS qualification, XCFramework/Swift checks, publication, and
+recovery, with zero `macos-*` runners) and `windows-2025`.
 `complete-gate` requires their actual successful aggregation, including on
-ordinary documentation PRs. A focused component pass is not complete qualification.
+ordinary documentation PRs. A focused component pass is not complete
+qualification. Hosted stress/scale (`stress-qualification.yml`), 4-platform
+UITA LiveUI (`uita-qualification.yml`), and automated independent pure-Python
+`secure-v2` interop suites across JVM, Android ART emulator, and iOS `x86sim`
+provide additional automated coverage.
 
-The recorded rc13 selection has actual same-source results for all fourteen
-components from the two main attempts recorded above. They must not be
-reused as a pass for changed source. Deterministic callbacks, loopback TCP and
-hosted multicast still do not establish physical-network coverage.
-Release rc8 implements known-route protection for #120, not fair unknown-peer
+The recorded `0.8.0-rc16` selection has actual same-source results for all
+fourteen components from main run `50053202559/1`. They must not be reused as
+a pass for changed `0.9.0` source. Deterministic callbacks, loopback TCP,
+emulators/simulators, and hosted multicast still do not establish
+physical-network coverage.
+Release rc8 implemented known-route protection for #120, not fair unknown-peer
 discovery or guaranteed connectivity. **Stable/production remains NOT_READY**;
 #525 physical mobile capacity/energy/stress, #462 formal installed Windows and
 independent/physical campaigns remain incomplete. #520 investigation is deferred.
@@ -174,11 +194,14 @@ outcomes; signature skips in that mode are not failed signatures or remote
 Maven verification. Protected remote consumers belong to the separate release
 publication evidence.
 
-Historical rc2 used the temporary macOS 14 CLI/shared baseline. The maintained
-macOS 15 Intel/Xcode 26.3 replacement has actual same-source shared/native and
-consumer results in the later release records, including rc6. Do not revive the
-retired macOS 14 setup or confuse historical macOS 26 JVM multicast failures with
-a fresh result from the replacement. New source/toolchain changes still need
+Earlier `0.8.0-rc2` through `0.8.0-rc15` releases used retired GitHub-hosted
+`macos-14` / `macos-15-intel` (Xcode 26.3) / `macos-26` runners. Starting in
+`0.8.0-rc16` (DarwinKit `v1.1.5`) and upgraded to pinned DarwinKit `v1.2.5` in
+`0.9.0`, all hosted Apple/iOS/macOS qualification, Maven publication, and
+recovery run on `ubuntu-24.04` with zero `macos-*` runners (including Linux
+`x86sim` iOS Simulator execution for `apple-arm64`). Do not revive retired
+`macos-*` runner configurations or confuse historical macOS 26 JVM multicast
+failures with current-source results. New source/toolchain changes still need
 matching hosted qualification. Publication does not remove structural or
 physical-device limits.
 

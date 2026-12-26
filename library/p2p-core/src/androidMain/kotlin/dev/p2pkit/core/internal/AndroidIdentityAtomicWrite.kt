@@ -1,11 +1,11 @@
 package dev.p2pkit.core.internal
 
 import android.system.Os
-import android.system.OsConstants
 import dev.p2pkit.core.LocalIdentityFailureKind
 import dev.p2pkit.core.LocalIdentityRecovery
 import dev.p2pkit.core.P2pLogger
 import dev.p2pkit.core.security.localIdentityError
+import dev.p2pkit.core.transfer.openAndroidDirectoryForSync
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileOutputStream
@@ -74,7 +74,7 @@ internal fun writeAndroidIdentityAtomic(
 /** Syscall boundary kept separate so host tests exercise real failure ownership. */
 internal fun syncAndroidIdentityParentDirectory(
     directory: File,
-    openDirectory: (String) -> FileDescriptor = { Os.open(it, OsConstants.O_RDONLY, 0) },
+    openDirectory: (String) -> FileDescriptor = { openAndroidDirectoryForSync(it) },
     syncDirectory: (FileDescriptor) -> Unit = Os::fsync,
     closeDirectory: (FileDescriptor) -> Unit = Os::close
 ) {

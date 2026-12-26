@@ -71,4 +71,64 @@ class SampleConsoleTest {
             assertEquals("Unknown", SampleConsole.stateLabel("${it.name}: $canary"))
         }
     }
+
+    @Test
+    fun sdkLoggerClassifiesKnownCategoriesWithoutEchoingDetails() {
+        val cases = listOf(
+            "BuildInfo: p2pkit@abc1234 /private/secret" to "build-info",
+            "Identity mismatch for Alice 192.0.2.9" to "auth",
+            "Authentication rejected for Bob" to "auth",
+            "Authorization denied for peer-1" to "auth",
+            "Protocol version 2 frame /private/path" to "protocol",
+            "Reconnect attempt 2 for 192.0.2.9" to "reconnect",
+            "Provisioning LAN fallback on 10.0.0.1" to "provisioning",
+            "Hotspot lease ready for Alice" to "provisioning",
+            "Inbound socket from 192.0.2.9" to "inbound",
+            "Handshake completed with Alice" to "handshake",
+            "Keepalive tick for Alice" to "keepalive",
+            "Keep-alive missed from Bob" to "keepalive",
+            "Ping round-trip 4ms for Alice" to "keepalive",
+            "Advertising service _p2pkit2._tcp" to "advertising",
+            "Discovery browser ready on 192.0.2.9" to "discovery",
+            "Transfer 42 progressed for Alice" to "transfer",
+            "File chunk written to /private/secret.bin" to "transfer",
+            "Read timeout after 6000ms" to "timeout",
+            "Session state updated for Alice" to "session",
+            "Engine started on 192.0.2.9" to "lifecycle",
+            "Service stopped cleanly" to "lifecycle",
+            "Socket closed by Bob" to "lifecycle",
+            "Authentication failed during handshake session start" to "auth"
+        )
+        val emitted = mutableListOf<String>()
+        val logger = SampleConsoleLogger { _, line -> emitted += line }
+
+        for ((message, expectedCategory) in cases) {
+            emitted.clear()
+            logger.info(message)
+            val line = emitted.single()
+            assertEquals("SDK event (details omitted) [$expectedCategory]", line)
+            for (canary in listOf("Alice", "Bob", "/private/", "192.0.2.9", "10.0.0.1", "secret")) {
+                assertFalse(line.contains(canary))
+            }
+        }
+
+        emitted.clear()
+        logger.info("Stopping transport cleanly")
+        assertEquals("SDK event (details omitted) [lifecycle]", emitted.single())
+
+        emitted.clear()
+        logger.info("Dropping unrecognized diagnostic frame")
+        assertEquals("SDK event (details omitted)", emitted.single())
+
+        emitted.clear()
+        logger.info("Unclassified diagnostic note Alice /private/secret 192.0.2.9")
+        assertEquals("SDK event (details omitted)", emitted.single())
+
+        emitted.clear()
+        logger.error("Handshake failed for /private/secret", IllegalStateException("secret-cause"))
+        assertEquals(
+            "SDK event (details omitted) [handshake]; errorType=IllegalStateException",
+            emitted.single()
+        )
+    }
 }

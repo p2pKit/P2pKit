@@ -14,16 +14,32 @@ not reported as passing. Routine CI uses GitHub's source/run/job/artifact identi
 there are no owner VPS commands or special approval windows for routine tests.
 Final protected main merge, tag, signing and publication approvals remain required.
 
-The latest verified library publication is **`0.8.0-rc13`**, source
+The current source version is **`0.9.0`** (unreleased; hosted CI, publication,
+and recovery run on `ubuntu-24.04` with pinned DarwinKit `v1.2.5` and
+`windows-2025`, with zero `macos-*` runners). The latest verified library
+publication is **`0.8.0-rc16`** under `io.github.p2pkit`, source
+`6c2f5ffa1a5e5e4b4d9d7fd310419564df4af910`, tree
+`a0c844645099202d1d87e64f91bb06c94b3ca8ce`. Its
+[release record](../releases/0.8.0-rc16.md) binds all fourteen required main
+components ([50053202559/1](https://github.com/p2pKit/P2pKit/actions/runs/50053202559)),
+hosted stress ([50053219015/1](https://github.com/p2pKit/P2pKit/actions/runs/50053219015)),
+4-platform UITA LiveUI ([50053225911/1](https://github.com/p2pKit/P2pKit/actions/runs/50053225911)),
+dry run ([50058505652/1](https://github.com/p2pKit/P2pKit/actions/runs/50058505652)),
+protected Maven ([50059030158/1](https://github.com/p2pKit/P2pKit/actions/runs/50059030158)),
+and live isolated consumer verification
+([50072970135/1](https://github.com/p2pKit/P2pKit/actions/runs/50072970135))
+on `ubuntu-24.04` (via DarwinKit `v1.1.5`) and `windows-2025`. Frozen sample
+delivery awaits its separate owner evidence review; installed phone tests
+remain separate.
+
+Historical **`0.8.0-rc15`** ([release record](../releases/0.8.0-rc15.md),
+source `830107806988c6b2602176935ce284ee9e662422`, publisher `49371226792/2`,
+live consumers `49506176006`) and **`0.8.0-rc13`**
+([release record](../releases/0.8.0-rc13.md), source
 `a8f846a55f12212fb54d1365ecb445a3665e4f6f`, tree
-`ad1152349bbb40300a08f96ad129ddb1fb755b8c`. Its
-[release record](../releases/0.8.0-rc13.md) binds fourteen required main
-components across two attempts on the same source, four application producers,
-the dry run and protected Maven [44450733359/1](https://github.com/p2pKit/P2pKit/actions/runs/44450733359).
-The original publisher passed signed-original checks, 242-file remote comparison
-and complete isolated consumer builds. Frozen sample delivery awaits its
-separate owner evidence review. Latest-published/source metadata remain rc13;
-no next snapshot is selected. Installed phone tests remain separate.
+`ad1152349bbb40300a08f96ad129ddb1fb755b8c`, protected Maven
+[44450733359/1](https://github.com/p2pKit/P2pKit/actions/runs/44450733359))
+remain immutable under `io.github.apdelrahman1911`.
 
 Historical **`0.8.0-rc10`**, source
 `c22762af6c9a62728528d49ccca1fa4b28089712`, tree
@@ -110,21 +126,23 @@ a different source or later release.
 
 ## Independent components
 
-`ci.yml` calls `ci-component.yml` with these independently selectable components:
+`ci.yml` calls `ci-component.yml` with these independently selectable components
+(zero `macos-*` runners; hosted Apple/iOS/macOS execution uses `ubuntu-24.04`
+with pinned DarwinKit `v1.2.5`):
 
 | Component | Responsibility / runner |
 | --- | --- |
-| source | Repository, workflow, version and release-contract controls / Ubuntu |
-| dependencies | Locks, SHA-256 integrity, approved dependency floors / Ubuntu |
-| jvm-linux, jvm-windows | Real library JVM tests / Ubuntu, Windows x64 |
-| android | Android unit tests, build and native APK inspection / Ubuntu |
-| apple-arm64 | Four native Apple ARM64 test tasks / macOS 26 ARM64 |
-| macos-shared | Original aggregate `check`, delegating only eight native test tasks to the two mandatory Apple lanes / macOS 15 Intel, Xcode 26.3 |
-| apple-x64 | Actual `iosX64` execution, not cross-compilation / macOS Intel |
-| desktop-linux, desktop-windows, desktop-macos | Desktop tests and DEB/MSI/ARM64-DMG packaging |
-| security | Pinned unfiltered OSV scan / Ubuntu |
-| compatibility | API/ABI, strict Dokka, SBOM, publication, XCFramework and Swift / macOS 26 ARM64 |
-| consumers | Complete isolated published-coordinate JVM/Android/KMP/iOS consumers / macOS 15 Intel, Xcode 26.3 |
+| source | Repository, workflow, version and release-contract controls / `ubuntu-24.04` |
+| dependencies | Locks, SHA-256 integrity, approved dependency floors / `ubuntu-24.04` |
+| jvm-linux, jvm-windows | Real library JVM tests / `ubuntu-24.04`, `windows-2025` |
+| android | Android unit tests, build and native APK inspection / `ubuntu-24.04` |
+| apple-arm64 | Four native Apple ARM64 test tasks + `x86sim` iOS Simulator / `ubuntu-24.04` + DarwinKit `v1.2.5` |
+| macos-shared | Original aggregate `check`, delegating only eight native test tasks to the two mandatory Apple lanes / `ubuntu-24.04` + DarwinKit `v1.2.5` |
+| apple-x64 | Actual `iosX64` execution, not cross-compilation / `ubuntu-24.04` + DarwinKit `v1.2.5` |
+| desktop-linux, desktop-windows, desktop-macos | Desktop tests and DEB/MSI/ARM64-DMG packaging / `ubuntu-24.04`, `windows-2025`, `ubuntu-24.04` + DarwinKit `v1.2.5` |
+| security | Pinned unfiltered OSV scan / `ubuntu-24.04` |
+| compatibility | API/ABI, strict Dokka, SBOM, publication, XCFramework and Swift / `ubuntu-24.04` + DarwinKit `v1.2.5` |
+| consumers | Complete isolated published-coordinate JVM/Android/KMP/iOS consumers / `ubuntu-24.04` + DarwinKit `v1.2.5` |
 
 All fourteen components are mandatory for the same source. The `macos-shared`
 profile runs the original `check` with `-x` for exactly four ARM64 and four Intel
@@ -135,38 +153,27 @@ The three profiles cover all 24 portable policy tasks; the two already separate
 opt-in bundle/JNI tasks remain honestly unqualified here. No task is disabled and
 the standalone `full` profile is unchanged.
 
-The prior macOS 26 FULL [run](https://github.com/p2pKit/P2pKit/actions/runs/38823809770)
-failed actual JmDNS close tests with `NoRouteToHostException`; that failure is not
-reclassified as passed. The published rc2 shared CLI tests used the reviewed macOS 14 baseline.
-The released rc5 source uses macOS 15 Intel/Xcode 26.3; no result
-on either host proves macOS 26 JVM multicast functionality. New
-current-source results from all fourteen components are required, with all four
-application artifacts (18 frozen inputs total). Splitting consumers likewise
-does not omit or weaken their tests. The full dependency-update candidate writer
-also selects the macOS 15 Intel / Xcode 26.3 CLI baseline. The existing protected Maven
-`publish-release` and read-only `verify-recovery` jobs use this same explicit
-CLI setup, including Java 21 then Java 17, so complete remote consumers do not
-silently return to the failing plain macOS 26 context after irreversible upload.
-The three Maven jobs and original failed-publication recovery contract remain
-unchanged; no extra publication authority or signing credential is introduced.
-Configuring these hosts alone is not publication or recovery execution evidence.
-The original [RPC baseline run](https://github.com/p2pKit/P2pKit/actions/runs/38759538710)
-was followed by rc2's own completed qualification and protected publication;
-those results do not establish execution of the separate recovery procedure.
-macOS 26 remains the native ARM64, DMG,
-XCFramework and Swift lane, with Intel native execution on macOS 15 Intel.
+**Linux DarwinKit `v1.2.5` host baseline (replacing retired `macos-*` CI runners):**
+Starting in `0.8.0-rc16` (DarwinKit `v1.1.5`) and upgraded to pinned DarwinKit
+`v1.2.5` in `0.9.0` (#656), all hosted Apple/iOS/macOS qualification lanes,
+`publish-maven-central.yml`, `recover-maven-central.yml`,
+`prepare-api-candidate.yml`, `dependency-update-candidate.yml`,
+`rpc-io-validation.yml`, and `uita-qualification.yml` run on `ubuntu-24.04`
+with zero `macos-*` runners. Loopback multicast (`ip link set dev lo multicast on`)
+is enabled on multicast-dependent lanes (`apple-arm64`, `consumers`,
+`macos-shared`, `published-consumers-diagnostic`, `publish-maven-central`, and
+`recover-maven-central`). Java 21 (daemon/runtime) and Java 17 (library
+toolchain) remain configured explicitly on each lane. New current-source
+results from all fourteen components and all four application artifacts (18
+frozen inputs total) remain mandatory.
 
-**Replacement qualification:** macOS 14 retires on 2026-11-02. The current
-source selects explicit macOS 15 Intel/Xcode 26.3 instead, including the focused
-JmDNS diagnostic, complete shared/consumer components and dependency writer.
-The rc5 release record binds successful exact-source shared/consumer components
-and protected publication on this configuration. Those results are specific to
-that source; later sources still require their own real gates. Configuration
-alone is not signing/publication evidence, and the separate recovery procedure
-is not claimed executed. No Terminal/TCC permission workaround or Bonjour
-mutation is added to these CLI routes. Native
-ARM64/Intel and Desktop/Swift lanes are unchanged. Exact host/tool mismatches
-fail; no floating runner, architecture emulation or Xcode fallback is allowed.
+*Historical macOS runner transition (retired in `0.8.0-rc16`):* Earlier `0.8.0`
+candidates ran Apple lanes on GitHub-hosted `macos-14` (retired 2026-11-02),
+`macos-15-intel` (Xcode 26.3), and `macos-26` ARM64 runners. The prior macOS 26
+FULL [run](https://github.com/p2pKit/P2pKit/actions/runs/38823809770) failed
+actual JmDNS close tests with `NoRouteToHostException`; that historical failure
+is not reclassified as passed. Those retired `macos-*` CI runner records
+remain preserved in the `0.8.0-rc2` through `0.8.0-rc15` release records.
 
 List exact commands without executing them:
 
@@ -189,8 +196,8 @@ gh workflow run ci.yml --ref YOUR_BRANCH -f component=desktop-windows
 Run `gh workflow run ci.yml --ref YOUR_BRANCH -f component=bundle-diagnostic` for the existing disposable-key signed-bundle test alone.
 
 The 0.8+ Central bundle contains exactly 121 signed originals across 21 coordinates: 117 dependency artifacts plus the pinned Kotlin plugin's four root `-kotlin-tooling-metadata.json` sidecars (core, LAN, RPC, Android provisioning). Each original retains its signature and four checksums: 726 files. Exact filenames, bounded JSON objects, signatures and hashes are checked; equal-count substitutions are refused. Historical 0.7 bundles remain 15 coordinates / 84 originals, and the isolated-consumer dependency verification allowlist remains 117—not the four tooling sidecars.
-Run `gh workflow run ci.yml --ref YOUR_BRANCH -f component=jmdns-diagnostic` for only the existing real-resource JmDNS close tests on the explicit macOS 15 Intel CLI candidate.
-Run `gh workflow run ci.yml --ref YOUR_BRANCH -f component=published-consumers-diagnostic` for the complete maintained `--latest-published` consumer checks against fixed public Maven Central in the Terminal context; this downloads dependencies but does not publish.
+Run `gh workflow run ci.yml --ref YOUR_BRANCH -f component=jmdns-diagnostic` for only the existing real-resource JmDNS close tests on `ubuntu-24.04`.
+Run `gh workflow run ci.yml --ref YOUR_BRANCH -f component=published-consumers-diagnostic` for the complete maintained `--latest-published` consumer checks against fixed public Maven Central on `ubuntu-24.04` via DarwinKit `v1.2.5`; this downloads dependencies but does not publish.
 The required `consumers` component still checks locally produced current-source coordinates; the remote diagnostic cannot replace it.
 These optional diagnostics retain encrypted evidence but cannot aggregate/complete qualification or publish; the full required components remain unchanged.
 
@@ -241,16 +248,19 @@ manifest. It encrypts logs/reports to the **existing public key** in
 CI has no private key or passphrase. The retired policy's authorization dates do
 not govern routine tests; the real cryptographic key expiry still applies.
 
-Routine macOS CI uses the explicit `GITHUB_HOSTED_DARWIN_MARKER_DOMAIN_V1`
-cleanup boundary. It retains positive inherited markers, pipe capabilities,
-observed original-parent ownership, identity-scoped signaling, original child
-waits and closed capture pipes. A new same-user process with no ownership proof
-and only an unobserved original parent is not part of that observed domain. The
-receipt records a cumulative `outsideDomainObservations` count (capped at one
-million), not a claim that those lifetimes are unrelated or retired. Every later
-census can still establish ownership. Traced ancestry, unreadable environments,
-malformed markers, leaked native rights and uncertain known-child cleanup still
-fail. The strict audit/RPC supervisor itself is unchanged.
+Darwin-host CI runs (historical macOS CI and local Darwin executions) use the
+explicit `GITHUB_HOSTED_DARWIN_MARKER_DOMAIN_V1` cleanup boundary; current
+hosted CI runs on `ubuntu-24.04` Linux (with DarwinKit `v1.2.5`) and
+`windows-2025`. On Darwin hosts, that boundary retains positive inherited
+markers, pipe capabilities, observed original-parent ownership, identity-scoped
+signaling, original child waits and closed capture pipes. A new same-user
+process with no ownership proof and only an unobserved original parent is not
+part of that observed domain. The receipt records a cumulative
+`outsideDomainObservations` count (capped at one million), not a claim that
+those lifetimes are unrelated or retired. Every later census can still
+establish ownership. Traced ancestry, unreadable environments, malformed
+markers, leaked native rights and uncertain known-child cleanup still fail. The
+strict audit/RPC supervisor itself is unchanged.
 
 This ordinary hosted policy trusts reviewed commands to preserve their ownership
 markers; it is not containment of malicious detached/marker-erasing work. Known
@@ -296,8 +306,9 @@ reselecting after Maven.
 
 1. Develop normally from main. Preserve APIs, samples, MainKt, Windows components
    and all product functionality. Select canonical `VERSION_NAME` in the final
-   release PR; existing behavior changes require **0.8.0+**. Leave
-   `LATEST_PUBLISHED_VERSION` unchanged until remote publication is verified.
+   release PR (`0.9.0` includes documented Owner-approved `secure-v2` wire
+   upgrades; see the [0.8.x-to-0.9.0 migration guide](../guides/migrating-to-0.9.md)).
+   Leave `LATEST_PUBLISHED_VERSION` unchanged until remote publication is verified.
 2. Pass PR checks and obtain the owner's exact-head PR authorization. Use the
    protected history-preserving merge process. The actual main merge message
    must contain case-sensitive **`[release ci]`** for publication.
@@ -358,9 +369,9 @@ from publication. See the [Windows scope](../rpc/windows-release-scope.md);
 no unsafe load or inferred installed-runtime pass is permitted.
 
 For focused published-POM discovery diagnosis, dispatch CI with `component=consumers-pom-diagnostic`.
-This runs the original source-local POM smoke and cleanup, not the required complete consumer gate or release qualification.
-It uses the same supervised Terminal execution context as the full macOS
-consumer lane. Its existing 60-minute build envelope and 30-second discovery
+This runs the original source-local POM smoke and cleanup on `ubuntu-24.04` via
+DarwinKit `v1.2.5`, not the required complete consumer gate or release
+qualification. Its existing 60-minute build envelope and 30-second discovery
 assertion are unchanged; a passing diagnostic does not establish the cause of
 the intermittent failure tracked in [#516](https://github.com/p2pKit/P2pKit/issues/516).
 

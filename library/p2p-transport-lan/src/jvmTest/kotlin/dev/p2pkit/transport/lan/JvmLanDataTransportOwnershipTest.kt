@@ -857,6 +857,87 @@ class JvmLanDataTransportOwnershipTest {
     }
 
     @Test
+    fun failedPolicyRejectedInboundCloseRemainsOwnedUntilStopRetry() = runBlocking<Unit> {
+        val selected = InetAddress.getByName("192.0.2.1")
+        val rejected = ImmediateConnectSocket(
+            remoteHost = "198.51.100.3",
+            localHost = "198.51.100.2",
+            failFirstClose = true
+        )
+        val first = ScriptedAcceptServerSocket(listOf(rejected))
+        val second = TrackingServerSocket()
+        val listeners = ArrayDeque(listOf<ServerSocket>(first, second))
+        val transport = JvmLanDataTransport(
+            registration = registration("policy-rejected-close"),
+            selectedLanAddress = { selected },
+            serverSocketFactory = { listeners.removeFirst() }
+        )
+        val collector = launch(Dispatchers.Default) {
+            transport.incomingConnections().collect { error("policy-rejected socket must not be delivered") }
+        }
+        try {
+            transport.start().getOrThrow()
+            await(first.acceptEntries[1], "policy-rejected inbound socket processed")
+            collector.cancel()
+            withTimeout(TEST_TIMEOUT_MS) { collector.join() }
+            assertFalse(rejected.isClosed)
+            assertEquals(1, rejected.closeAttempts.get())
+            assertTrue(transport.start().isFailure, "uncertain policy-rejected close must block restart")
+            transport.stop()
+            assertTrue(rejected.isClosed)
+            assertEquals(2, rejected.closeAttempts.get())
+            assertTrue(transport.start().isSuccess)
+        } finally {
+            collector.cancel()
+            first.close()
+            second.close()
+            withTimeout(TEST_TIMEOUT_MS) { collector.join() }
+            transport.close()
+            rejected.closeFromFixture()
+        }
+    }
+
+    @Test
+    fun failedPerSourceThrottledInboundCloseRemainsOwnedUntilStopRetry() = runBlocking<Unit> {
+        val admitted = List(MAX_PRE_HANDSHAKE_CONNECTIONS_PER_SOURCE) { ImmediateConnectSocket() }
+        val throttled = ImmediateConnectSocket(failFirstClose = true)
+        val sockets = admitted + throttled
+        val first = ScriptedAcceptServerSocket(sockets)
+        val second = TrackingServerSocket()
+        val listeners = ArrayDeque(listOf<ServerSocket>(first, second))
+        val transport = JvmLanDataTransport(
+            registration = registration("throttled-close"),
+            serverSocketFactory = { listeners.removeFirst() }
+        )
+        val received = CopyOnWriteArrayList<RawConnection>()
+        val collector = launch(Dispatchers.Default) {
+            transport.incomingConnections().collect { raw -> received += raw }
+        }
+        try {
+            transport.start().getOrThrow()
+            await(first.acceptEntries[sockets.size], "throttled inbound socket processed")
+            collector.cancel()
+            withTimeout(TEST_TIMEOUT_MS) { collector.join() }
+            received.forEach { it.close() }
+            assertFalse(throttled.isClosed)
+            assertEquals(1, throttled.closeAttempts.get())
+            assertTrue(transport.start().isFailure, "uncertain throttled close must block restart")
+            transport.stop()
+            assertTrue(throttled.isClosed)
+            assertEquals(2, throttled.closeAttempts.get())
+            assertTrue(transport.start().isSuccess)
+        } finally {
+            collector.cancel()
+            first.close()
+            second.close()
+            withTimeout(TEST_TIMEOUT_MS) { collector.join() }
+            received.forEach { it.close() }
+            transport.close()
+            sockets.forEach(ImmediateConnectSocket::closeFromFixture)
+        }
+    }
+
+    @Test
     fun inboundBufferRejectsNewestAtTheSharedDepthAndRecoversAcrossRestart() = runBlocking<Unit> {
         val capacity = LanConstants.MAX_BUFFERED_INBOUND_CONNECTIONS
         // Core's existing admission tests independently pin its global setup gate to 16.

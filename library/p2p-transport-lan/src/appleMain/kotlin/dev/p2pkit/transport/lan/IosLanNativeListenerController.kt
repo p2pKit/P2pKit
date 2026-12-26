@@ -236,6 +236,9 @@ internal class IosLanNativeListenerController(
                                 nw_listener_set_new_connection_handler(lease.handle, null)
                                 nw_listener_set_advertised_endpoint_changed_handler(lease.handle, null)
                                 nw_listener_set_state_changed_handler(lease.handle, null)
+                                if (state == nw_listener_state_failed) {
+                                    nw_listener_cancel(lease.handle)
+                                }
                                 onListenerTerminated(lease, label)
                             }
                         }

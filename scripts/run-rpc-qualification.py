@@ -379,7 +379,7 @@ def junit_counts(raw):
 # add eleven unit and two UI cases; input observation adds five more UI-target
 # helper cases, including singleton guard/counter coverage. Counts alone cannot reject a replacement.
 SWIFT_INVENTORY = {
-    "p2pkit-sample-tests": (103, "da0e488bdbc7a95d47cfd5c9fda3fc7bd3271ae9083814f98407a243363debf5"),
+    "p2pkit-sample-tests": (108, "47da6377743a48b72d5381c99b8a8ae1c804a27ca02bff57979945a435acf99a"),
     "p2pkit-sample-uitests": (25, "1f8012924eb91f27081a0444695e97047cc255ff666b0051ca1815d834fa961b"),
 }
 

@@ -297,11 +297,12 @@ public class RpcClient private constructor(
             if (pin == null || (!trust.isTrusted(pin) && (!enrolling || enrollmentPin.value != pin))) {
                 throw RpcFailure(RpcFailureKind.Unauthorized, RpcFailurePhase.Trust)
             }
-            link.start(onMessage = { engine.onMessage(link, it) }, onClosed = { engine.detach(link) })
             engine.attach(link)
+            link.start(onMessage = { engine.onMessage(link, it) }, onClosed = { engine.detach(link) })
             return link
         } catch (failure: Throwable) {
             withContext(NonCancellable) {
+                try { engine.detach(link) } catch (_: Exception) { /* Best-effort rollback. */ }
                 try { link.close() } catch (_: Exception) { /* Kit retains cleanup; preserve the original cause. */ }
             }
             throw failure

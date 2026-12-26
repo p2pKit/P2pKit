@@ -7,7 +7,9 @@ import dev.p2pkit.core.P2pSession
 import dev.p2pkit.core.Peer
 import dev.p2pkit.core.PeerAuthorizationPolicy
 import dev.p2pkit.core.PeerFingerprint
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -81,12 +83,14 @@ private suspend fun runDiscoverAndGreetInternal(
         return "sent greeting to ${peer.name} (${peer.id.value.take(8)}…)"
     } finally {
         // The demo owns the temporary advertise/discover lifecycle. Always
-        // close a connected session and stop the kit, including timeout and
-        // send-failure paths (SAMPLE-21).
-        try {
-            session?.close()
-        } finally {
-            p2p.stop()
+        // close a connected session and stop the kit, including timeout,
+        // send-failure, and coroutine-cancellation paths (SAMPLE-21).
+        withContext(NonCancellable) {
+            try {
+                session?.close()
+            } finally {
+                p2p.stop()
+            }
         }
     }
 }

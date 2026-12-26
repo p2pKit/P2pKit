@@ -55,6 +55,7 @@ internal open class SocketRawConnection(
     private val logFrame: (direction: String, label: String, byteCount: Int) -> Unit,
     private val beforeSocketRead: (suspend () -> Unit)? = null,
     private val afterSocketClosed: (() -> Unit)? = null,
+    private val nanoTime: () -> Long = System::nanoTime,
 ) : OutboundRouteConnection {
 
     private val _state = MutableStateFlow(ConnectionState.Connected)
@@ -151,7 +152,7 @@ internal open class SocketRawConnection(
             // spawning or cancelling a coroutine on every fast frame write.
             synchronized(watchdogLock) {
                 writeGeneration += 1L
-                writeDeadlineNanos = System.nanoTime() + writeTimeoutMillis * 1_000_000L
+                writeDeadlineNanos = nanoTime() + writeTimeoutMillis * 1_000_000L
                 writeState.set(WRITE_INFLIGHT)
                 if (writeWatchdog == null) {
                     writeWatchdog = connScope.launch { monitorWriteDeadlines() }
@@ -221,7 +222,7 @@ internal open class SocketRawConnection(
                 val hasWork = synchronized(watchdogLock) {
                     deadline = writeDeadlineNanos
                     generation = writeGeneration
-                    if (deadline == 0L) {
+                    if (deadline == 0L || writeState.get() != WRITE_INFLIGHT) {
                         if (writeWatchdog === selfJob) writeWatchdog = null
                         false
                     } else {
@@ -229,19 +230,20 @@ internal open class SocketRawConnection(
                     }
                 }
                 if (!hasWork) return
-                val remainingMillis = ((deadline - System.nanoTime() + 999_999L) / 1_000_000L).coerceAtLeast(1L)
+                val remainingMillis = ((deadline - nanoTime() + 999_999L) / 1_000_000L).coerceAtLeast(1L)
                 delay(remainingMillis)
-                val shouldTimeout = synchronized(watchdogLock) {
-                    writeDeadlineNanos != 0L && writeGeneration == generation && System.nanoTime() - deadline >= 0L
+                val timedOut = synchronized(watchdogLock) {
+                    writeDeadlineNanos != 0L &&
+                        writeGeneration == generation &&
+                        nanoTime() - deadline >= 0L &&
+                        writeState.compareAndSet(WRITE_INFLIGHT, WRITE_TIMED_OUT)
                 }
-                if (shouldTimeout) {
-                    if (writeState.compareAndSet(WRITE_INFLIGHT, WRITE_TIMED_OUT)) {
-                        logConn(
-                            "$label WRITE TIMEOUT after ${writeTimeoutMillis}ms (peer not draining) — closing socket"
-                        )
-                        closeSocketOnce()
-                        _state.value = ConnectionState.Closed
-                    }
+                if (timedOut) {
+                    logConn(
+                        "$label WRITE TIMEOUT after ${writeTimeoutMillis}ms (peer not draining) — closing socket"
+                    )
+                    closeSocketOnce()
+                    _state.value = ConnectionState.Closed
                     return
                 }
             }

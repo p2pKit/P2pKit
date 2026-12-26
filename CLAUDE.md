@@ -2,9 +2,10 @@
 
 P2pKit is a Kotlin Multiplatform local-network P2P library for Android API 24+,
 JVM 17/Desktop, and iOS. Authenticated protocol v2 is the fail-closed default.
-The current source and latest verified publication are development release
-candidate `0.8.0-rc10`. Publication bookkeeping selects no next version.
-Published artifacts are immutable.
+The current source version is `0.9.0` (unreleased development line) and the
+latest verified Maven Central publication is `0.8.0-rc16` under
+`io.github.p2pkit` (historical releases `<= 0.8.0-rc15` remain immutable under
+`io.github.apdelrahman1911`). Published artifacts are immutable.
 
 ## Repository map
 
@@ -30,8 +31,12 @@ scripts/check-release-metadata.sh
 git diff --check
 ```
 
-The complete macOS gate is `scripts/run-release-gate.sh`. Focused tasks retain
-their original project names, for example `:p2p-core:jvmTest`,
+Hosted CI runs all fourteen modular components on `ubuntu-24.04` (using pinned
+DarwinKit `v1.2.5` for Apple/iOS/macOS qualification, Maven publication, and
+recovery, with zero `macos-*` runners) and `windows-2025`. On a local macOS
+workstation, `scripts/run-release-gate.sh` remains available as the local
+macOS release-gate entrypoint. Focused tasks retain their original project
+names, for example `:p2p-core:jvmTest`,
 `:p2p-transport-lan:iosSimulatorArm64Test`,
 `:p2p-network-provisioning-android:testAndroidHostTest`, and
 `:iosApp:runIosSimulator`.
@@ -61,10 +66,11 @@ is ignored and must not become a source of truth.
 
 - `docs/architecture/specification.md` — maintained API/protocol contract.
 - `docs/security/model.md` — threat model and limitations.
+- `docs/guides/migrating-to-0.9.md` — `0.8.x` to `0.9.0` migration and `secure-v2` wire-compatibility guide.
 - `docs/testing/local.md` — automated checks.
 - `docs/validation/` — physical, hostile-network, independent, and audit execution handbooks.
 - `docs/releasing/checklist.md` — release process.
-- `docs/releases/0.8.0-rc10.md` — latest immutable publication evidence.
+- `docs/releases/0.8.0-rc16.md` — latest immutable publication evidence.
 
 Use the [canonical external-validation status table](docs/validation/README.md#current-status)
 for all six campaign states; do not promote them from compilation or simulator results.

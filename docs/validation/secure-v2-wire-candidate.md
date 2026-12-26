@@ -43,6 +43,35 @@ Section 9 adds the current local retirement/terminal boundary. This continuation
 is source-contract preparation, not a new independent peer, runtime result,
 cryptographic review or campaign acceptance.
 
+### `0.9.0` wire-contract delta (pipelined handshake, periodic `Rekey()`, and independent reference peer)
+
+The `0.9.0` source line updates the `secure-v2` wire contract in two intentional
+Owner-approved ways documented in §3, §4, and the
+[0.8.x-to-0.9.0 migration guide](../guides/migrating-to-0.9.md):
+
+1. **Pipelined `-1 RTT` handshake flight coalescing** (§3): `0.9.0` initiators
+   coalesce `[initiatorPreface (16 B) || U16(32) || Msg 1 (32 B)]` into a single
+   50-byte write, and `0.9.0` responders coalesce
+   `[responderPreface (16 B) || U16(96) || Msg 2 (96 B)]` into a single
+   114-byte write when Msg 1 is already buffered (with a non-deadlocking
+   sequential responder fallback). The Noise XX prologue, transcript, and
+   handshake hash remain byte-identical.
+2. **Unconditional periodic Noise Rev. 34 §11.3 `Rekey()`** (§4): every
+   `65,536` encrypted transport records per direction
+   (`NOISE_TRANSPORT_REKEY_INTERVAL_RECORDS = 65_536`), both peers
+   unconditionally replace the active transport key via
+   `ENCRYPT(k, 2^64 - 1, ad = empty, plaintext = zeros_32)[:32]` without
+   resetting the monotonic record nonce. Both endpoints must run `0.9.0` for
+   `secure-v2` wire interoperability.
+
+`0.9.0` also expands automated cross-platform interoperability against the
+maintained zero-dependency pure-Python reference peer
+([`scripts/independent_secure_v2_peer.py`](../../scripts/independent_secure_v2_peer.py))
+across JVM, Android ART emulator, and Linux/DarwinKit iOS `x86sim` (§10). The
+historical `9f9e57c` and `4a409a8` source manifests above remain unchanged as
+historical bindings; external campaign status remains governed by
+[the validation authority](README.md#independent-interop).
+
 Relative documentation links remain navigation, not future-source certification.
 The original and current source commits precede their respective documentation
 updates. Review/rebind any later relevant source delta; do not silently transfer
@@ -119,10 +148,28 @@ Sources: `IdentityDerivation.kt`, `CanonicalIdentityText.kt`, `Identity.kt`,
 
 ## 3. Prefaces and Noise XX
 
-The TCP dialer is initiator I; the accepter is responder R. I writes its
-preface then reads R's. R **validates I's preface before replying**. A wrong
-magic/version/suite/role/flag/reserved byte aborts setup; there is no plaintext
-version reply to legacy traffic, negotiation to another suite, or fallback.
+The TCP dialer is initiator I; the accepter is responder R. R **validates I's
+preface before replying, creating Noise state, running X25519, or writing any
+bytes**. A wrong magic/version/suite/role/flag/reserved byte aborts setup with
+zero writes; there is no plaintext version reply to legacy traffic, negotiation
+to another suite, or fallback.
+
+- **Pre-`0.9.0` sequential exchange**: I wrote `initiatorPreface[16]`, waited
+  for `responderPreface[16]`, then sent Flight 1 (`U16(32) || Msg 1[32]`).
+- **`0.9.0` pipelined `-1 RTT` exchange**: I locally constructs the fixed
+  `expectedResponderPreface[16]` constant, computes `prologue` and Flight 1
+  (which exposes only I's ephemeral public key, never I's static key or
+  `AppId`), and coalesces `[initiatorPreface[16] || U16(32) || Msg 1[32]]` into
+  one **50-byte** initial write before reading `responderPreface[16]` (verifying
+  byte equality with the expected constant) and Flight 2. After validating
+  `initiatorPreface[16]`, R checks whether all 34 bytes of Flight 1 are already
+  buffered: if so, R processes Flight 1 and coalesces
+  `[responderPreface[16] || U16(96) || Msg 2[96]]` into one **114-byte** write;
+  otherwise R writes `responderPreface[16]` immediately and reads Flight 1
+  before writing Flight 2 so sequential or TCP-fragmented initiators never
+  deadlock. Flight 3 (`U16(64) || Msg 3[64]`, 66 bytes) is unchanged. The
+  resulting Noise prologue, token order, and handshake hash are byte-identical
+  between pipelined and sequential delivery.
 
 | Offset | Bytes | Required value |
 | ---: | ---: | --- |
@@ -146,8 +193,9 @@ Use exact Noise name `Noise_XX_25519_ChaChaPoly_SHA256` (32 ASCII bytes):
 X25519 (raw 32-byte RFC 7748 keys/u-coordinates), SHA-256, HMAC-SHA-256 and
 RFC 8439 ChaCha20-Poly1305 (32-byte key, 16-byte tag). X25519 scalars/public
 coordinates use that primitive's little-endian encoding, not U32/U64. Reject
-an all-zero DH result. Use fresh ephemeral keys for every connection; fixed
-keys are permitted only in clearly labeled public tests.
+all 14 RFC 7748 low-order Curve25519 points and any all-zero DH result. Use
+fresh ephemeral keys for every connection; fixed keys are permitted only in
+clearly labeled public tests.
 
 Each flight is `U16(bodyLength) || body`. The production driver requires the
 following **exact** body lengths before reading the body; it does not expose
@@ -214,8 +262,37 @@ An empty record consumes a nonce and yields zero plaintext bytes, not EOF.
 Concatenate successful plaintext records as a byte stream. An application
 frame may span records, and a record may contain multiple application frames.
 P2pKit splits an outbound write into at-most-16,384-byte records under a
-directional lock, with an empty write producing one empty record. Neither TCP
-read boundaries nor record boundaries replace application length framing.
+directional lock (coalescing up to five 16 KiB records into one downstream write
+without altering the 2-byte length-prefixed wire record format), with an empty
+write producing one empty record. Neither TCP read boundaries nor record
+boundaries replace application length framing.
+
+### `0.9.0` unconditional periodic Noise Rev. 34 §11.3 `Rekey()`
+
+Starting in `0.9.0`, both transport ciphers (`sendCipher` and `receiveCipher`)
+unconditionally enforce periodic Noise Rev. 34 §4.2 / §11.3 `Rekey()` every
+**`65,536` encrypted records** per direction
+(`NOISE_TRANSPORT_REKEY_INTERVAL_RECORDS = 65_536`, bounding each transport key
+to at most 1 GiB of plaintext at 16 KiB/record):
+
+```text
+after encrypting or decrypting a record with counter n:
+    n = n + 1
+    if n % 65_536 == 0:
+        maxnonce = 00 00 00 00 || U64-little-endian(2^64 - 1)
+        k = ChaCha20Poly1305(k, maxnonce, AD=empty, plaintext=0x00[32])[0..31]
+        // n is NOT reset; next record uses the new k with counter n
+```
+
+- Rekeying occurs independently per direction right after record `65,535`
+  (when `n` advances to `65,536`), `131,071` (`n = 131,072`), and every
+  subsequent multiple of `65,536`.
+- Leaving `n` unchanged guarantees `(k, n)` can never repeat; the superseded
+  32-byte key and cached AEAD state are immediately destroyed/wiped.
+- A rekey failure is terminal (`NoiseProtocolException`) and fails closed by
+  destroying the cipher state.
+- Pre-`0.9.0` implementations do not perform periodic `Rekey()`, so both
+  endpoints must run `0.9.0` for `secure-v2` wire interoperability.
 
 EOF before a new record header is a raw stream close; EOF inside a two-byte
 header or declared body is `NoiseTransportEofException`. Neither is a clean
@@ -587,7 +664,7 @@ Sources: `SessionManager.kt`, `Handshake.kt`, `P2pSessionImpl.kt`,
 `NoiseSecureRawConnection.kt`, `DefaultP2pProtocol.kt`, `Config.kt`,
 `FileTransferConfig.kt`, `FileTransferDispatcher.kt`.
 
-## 10. Existing vectors and what remains external
+## 10. Existing vectors, independent reference peer, and what remains external
 
 Use the [frozen wire fixtures](../../library/p2p-core/src/commonTest/resources/wire-goldens/)
 and the [wire-golden guide](../testing/wire-goldens.md). The guide contains the
@@ -612,18 +689,56 @@ Their presence/provenance is not a fresh execution in this task. The
 `cacophonyNoiseXx25519ChaChaPolySha256Vector` case in `NoiseXXHandshakeTest`
 pins independently sourced Noise primitive/handshake behavior, including
 generic nonempty handshake payloads; those payload sizes are **not** legal
-production-v2 flights. Neither that vector nor P2pKit-to-P2pKit goldens supply
-a separate P2pKit protocol/state-machine implementation.
+production-v2 flights.
 
-The original source review and candidate rebinding remain preserved; §1 records
-the focused current continuation separately. Resolve any labeled contract question
-before using the affected clause as a normative external negative oracle. An
-independently owned implementation can then use the reviewed specification and
-independent crypto dependencies, without copying/linking P2pKit codecs. New independently generated
-vectors/transcripts must have their own provenance; do not relabel the existing
-goldens. Full external acceptance still requires the roles, negative/durable
-cases, people/dependency provenance and physical platform matrix in the
-[interoperability guide](secure-v2-interoperability.md). Hosted Linux/macOS/Windows
-and simulators are useful but do not supply physical Android/Apple/AWDL evidence
-or professional cryptographic validation. No acceptance checkbox or
-repository-repair denominator changes with this document.
+### Maintained pure-Python independent peer and automated cross-platform interop (`0.9.0`)
+
+The repository maintains a zero-dependency pure-Python `secure-v2` reference
+peer in [`scripts/independent_secure_v2_peer.py`](../../scripts/independent_secure_v2_peer.py)
+(with self-tests in
+[`scripts/tests/independent-secure-v2-peer-test.py`](../../scripts/tests/independent-secure-v2-peer-test.py)).
+It implements RFC 7748 X25519, RFC 8439 ChaCha20-Poly1305, Noise XX,
+`secure-v2` prefaces/prologue, unconditional periodic `Rekey()` (default
+`65,536` records plus `--rekey-interval` for accelerated multi-rekey boundary
+testing), `PP2K` framing, `AppMessageEnvelope` (`P2ME`), durable file transfer
+(`P2FO`/`P2FA`/`P2FF`/`P2FC`/`P2FR`), negative fault scenarios (v1 downgrade,
+bad preface version/reserved bytes, wrong AppId, low-order RFC 7748 X25519
+points in Flight 1 and Flight 2, tampered Flight 2, tampered AEAD records),
+and a stdlib TCP JSON `broker` mode so Android emulators and iOS simulators
+can drive live initiator, responder, rekey, and negative sessions against it.
+
+Automated cross-platform suites exercise P2pKit against this pure-Python peer:
+
+- **JVM**: [`IndependentSecureV2PeerInteropTest`](../../library/p2p-transport-lan/src/jvmTest/kotlin/dev/p2pkit/transport/lan/IndependentSecureV2PeerInteropTest.kt)
+  (bidirectional handshake, messaging, durable file transfer, and negative
+  rejection controls) and
+  [`JvmIndependentSecureV2RekeyInteropTest`](../../library/p2p-core/src/jvmTest/kotlin/dev/p2pkit/core/security/JvmIndependentSecureV2RekeyInteropTest.kt)
+  (live multi-boundary `Rekey()` echo verification with both initiator and
+  responder roles).
+- **Android ART emulator**:
+  [`AndroidIndependentSecureV2Interop`](../../library/p2p-transport-lan/src/androidDeviceTest/kotlin/dev/p2pkit/transport/lan/AndroidIndependentSecureV2Interop.kt)
+  driven by [`scripts/run-android-readiness.py`](../../scripts/run-android-readiness.py)
+  against the Python broker over `10.0.2.2`, covering real Android ART AEAD
+  provider & `Rekey()` KAT checks, durable destinations, initiator/responder
+  roundtrips, durable file transfer, and negative controls.
+- **iOS Simulator on Linux/DarwinKit `x86sim`**:
+  [`IosIndependentSecureV2PeerInteropTest`](../../library/p2p-core/src/iosTest/kotlin/dev/p2pkit/core/security/IosIndependentSecureV2PeerInteropTest.kt)
+  driven by [`scripts/darwinkit-ios-linux.sh`](../../scripts/darwinkit-ios-linux.sh)
+  against the Python broker on `ubuntu-24.04` via DarwinKit `v1.2.5`, covering
+  CryptoKit AEAD, initiator/responder roundtrips, durable file transfer,
+  periodic `Rekey()`, and negative controls.
+
+### What remains external
+
+These repository-maintained automated interop suites (JVM, Android ART
+emulator, and Linux/DarwinKit `x86sim`) strengthen byte-level verification
+against an independent pure-Python implementation, **not** an external
+third-party implementation, physical-device campaign, or professional
+cryptographic audit. The original source review and historical manifests remain
+preserved. Full external acceptance still requires the roles, negative/durable
+cases, independent author/dependency provenance, and physical platform matrix
+in the [interoperability guide](secure-v2-interoperability.md), governed by
+[the validation authority](README.md#independent-interop). Hosted Linux/Windows
+and emulators/simulators are useful but do not supply physical
+Android/Apple/AWDL evidence or professional cryptographic validation. No
+acceptance checkbox or repository-repair denominator changes with this document.

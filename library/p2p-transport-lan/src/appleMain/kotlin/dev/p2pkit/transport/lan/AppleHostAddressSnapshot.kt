@@ -76,9 +76,10 @@ internal fun collectAppleInterfaceAddressSnapshot(): AppleInterfaceAddressSnapsh
 
 /**
  * Select a stable list of addresses that matches the Apple LAN transport's
- * interface policy: active multicast-capable LAN/AWDL carriers only, never
- * loopback, cellular/VPN-style point-to-point interfaces, wildcard,
- * multicast, or broadcast addresses.
+ * manual-endpoint interface policy: active multicast-capable non-excluded LAN
+ * carriers only, never loopback, cellular/VPN-style point-to-point interfaces,
+ * Apple-internal `awdl`/`llw` interfaces, wildcard, multicast, or broadcast
+ * addresses.
  *
  * IPv4 link-local addresses remain useful for direct segments. IPv6
  * link-local addresses are admitted only when the kernel scope agrees with

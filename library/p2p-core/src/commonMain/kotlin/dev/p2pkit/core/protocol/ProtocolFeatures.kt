@@ -18,8 +18,10 @@ internal class ProtocolSessionState(
 ) {
     val localFeatures: Set<String> = localFeatures.toSet()
 
+    @kotlin.concurrent.Volatile
     var remotePeerId: String? = null
         private set
+    @kotlin.concurrent.Volatile
     var negotiatedFeatures: Set<String> = emptySet()
         private set
 
@@ -37,8 +39,8 @@ internal class ProtocolSessionState(
             }
             return
         }
-        this.remotePeerId = remotePeerId
         negotiatedFeatures = negotiated
+        this.remotePeerId = remotePeerId
     }
 
     fun supports(feature: String): Boolean = feature in negotiatedFeatures

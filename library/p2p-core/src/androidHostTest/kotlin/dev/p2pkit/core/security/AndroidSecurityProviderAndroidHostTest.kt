@@ -1,10 +1,14 @@
 package dev.p2pkit.core.security
 
+import dev.p2pkit.core.internal.security.JceSha256Hasher
+import dev.p2pkit.core.internal.security.Sha256Hasher
 import dev.p2pkit.core.internal.security.noise.NoiseXXHandshakeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertIs
+import kotlin.test.assertSame
 
 /** Host execution of Android's explicit Bouncy Castle security provider. */
 class AndroidSecurityProviderAndroidHostTest {
@@ -93,6 +97,18 @@ class AndroidSecurityProviderAndroidHostTest {
         noiseTests.noiseCipherStatePeriodicRekeyMatchesRfc8439KnownAnswerVectorAndPreservesNonce()
         noiseTests.noiseCipherStatePeriodicRekeyWorksAcrossAllFourRecordPathsAndCoalescedBatches()
         PlatformSecureRandomTest().messageIdRandomProducesDistinctNonZeroValuesFromPlatformCsprng()
+    }
+
+    @Test
+    fun sha256HasherPinsAndroidKatVerifiedProvider() {
+        val jceCrypto = assertIs<JceAcceleratedSecurityCryptography>(cryptography)
+        val hasher = assertIs<JceSha256Hasher>(Sha256Hasher())
+        assertSame(jceCrypto.sha256Provider, hasher.provider)
+        hasher.update("abc".encodeToByteArray())
+        assertEquals(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            hasher.finish().toString()
+        )
     }
 }
 

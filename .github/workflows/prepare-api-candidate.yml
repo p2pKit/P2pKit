@@ -86,13 +86,13 @@ jobs:
             caches/*/kotlin-dsl
             caches/*/scripts
             caches/*/groovy-dsl
-      - name: Install the Linux platform tools and DarwinKit v1.2.3 multi-target iOS overlay
+      - name: Install the Linux platform tools and DarwinKit v1.2.5 multi-target iOS overlay
         run: bash scripts/setup-ci-component.sh consumers
-      - name: Check out pinned DarwinKit v1.2.3 scripts
+      - name: Check out pinned DarwinKit v1.2.5 scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ios-linux/darwinkit
-          ref: 8eff66f98f3f122127773d86699d004a95bf9f54
+          ref: d2a54a0b2b9c3f6f09b22bc6617dc8d45e6e9a79
           path: _darwinkit_src
           persist-credentials: false
       - name: Prepare DarwinKit multi-target iOS overlay
