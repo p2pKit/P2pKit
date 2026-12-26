@@ -52,7 +52,7 @@ internal sealed interface DialSocketOpenResult<out DialCandidateCtx> {
 internal interface SocketLanPlatformHooks<BindCtx, DialSession, DialCandidateCtx, RouteCtx : Any, AcceptCtx> {
     val routeErrorPrefix: String
     fun log(category: String, message: String)
-    fun formatStopListenerLog(closed: Boolean, localSocketAddress: SocketAddress): String
+    fun formatStopListenerLog(closed: Boolean, localSocketAddress: SocketAddress?): String
 
     // Start & listener bind
     fun validateBeforeStart(): Throwable?

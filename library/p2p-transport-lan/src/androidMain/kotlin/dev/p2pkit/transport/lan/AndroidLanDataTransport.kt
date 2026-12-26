@@ -98,7 +98,7 @@ internal class AndroidLanDataTransport(
             Log.d(TAG, message)
         }
 
-        override fun formatStopListenerLog(closed: Boolean, localSocketAddress: SocketAddress): String =
+        override fun formatStopListenerLog(closed: Boolean, localSocketAddress: SocketAddress?): String =
             "${if (closed) "close" else "stop"}: shutting down server socket $localSocketAddress"
 
         override fun validateBeforeStart(): Throwable? {

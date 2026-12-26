@@ -102,7 +102,7 @@ internal class JvmLanDataTransport(
             JvmLanDiag.log(category, message)
         }
 
-        override fun formatStopListenerLog(closed: Boolean, localSocketAddress: SocketAddress): String =
+        override fun formatStopListenerLog(closed: Boolean, localSocketAddress: SocketAddress?): String =
             "${if (closed) "closing" else "stopping"} server socket $localSocketAddress"
 
         override fun validateBeforeStart(): Throwable? {
