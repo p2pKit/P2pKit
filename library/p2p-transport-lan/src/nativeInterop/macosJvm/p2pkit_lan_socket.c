@@ -41,17 +41,19 @@ static uint32_t next_slot_hint = 0;
 
 uint32_t p2p_lan_socket_abi(void) { return P2P_LAN_SOCKET_ABI; }
 
-static int32_t own(int fd, uint64_t *handle) {
+static int32_t own_acquired(int fd, uint64_t *handle, owned_socket **out_slot) {
     int32_t result = EMFILE;
+    *out_slot = NULL;
     pthread_mutex_lock(&registry_lock);
     if (next_generation != 0 && next_generation <= P2P_LAN_MAX_GENERATION) {
         for (uint32_t offset = 0; offset < P2P_LAN_SOCKET_MAX_HANDLES; ++offset) {
             uint32_t i = (next_slot_hint + offset) & P2P_LAN_SLOT_MASK;
             if (registry[i].token == 0) {
                 uint64_t token = (next_generation++ << P2P_LAN_SLOT_BITS) | (uint64_t)i;
-                registry[i] = (owned_socket){ .token = token, .fd = fd };
+                registry[i] = (owned_socket){ .token = token, .fd = fd, .users = 1 };
                 next_slot_hint = (i + 1u) & P2P_LAN_SLOT_MASK;
                 *handle = token;
+                *out_slot = &registry[i];
                 result = 0;
                 break;
             }
@@ -59,6 +61,21 @@ static int32_t own(int fd, uint64_t *handle) {
     }
     pthread_mutex_unlock(&registry_lock);
     return result;
+}
+
+static void retire_empty_acquired(owned_socket *slot) {
+    pthread_mutex_lock(&registry_lock);
+    if (slot->closing) {
+        slot->users--;
+        if (slot->users == 0) pthread_cond_broadcast(&registry_changed);
+        pthread_mutex_unlock(&registry_lock);
+        return;
+    }
+    slot->closing = true;
+    slot->users--;
+    while (slot->users != 0) pthread_cond_wait(&registry_changed, &registry_lock);
+    memset(slot, 0, sizeof(*slot));
+    pthread_mutex_unlock(&registry_lock);
 }
 
 static owned_socket *acquire_locked(uint64_t token) {
@@ -125,16 +142,18 @@ int32_t p2p_lan_socket_open(uint32_t interface_index, uint64_t *handle) {
     if (interface_index == 0 || if_indextoname(interface_index, name) == NULL) return ENXIO;
     /* Reserve registry ownership before creating a descriptor. Exhaustion cannot strand an
      * unregistered descriptor, even when cleanup itself fails. An empty reservation is closeable. */
-    int32_t result = own(-1, handle);
+    owned_socket *slot = NULL;
+    int32_t result = own_acquired(-1, handle, &slot);
     if (result != 0) return result;
-    owned_socket *slot = acquire(*handle);
     int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (fd < 0) {
         result = errno;
         release(slot);
         return result;
     }
+    pthread_mutex_lock(&registry_lock);
     slot->fd = fd;
+    pthread_mutex_unlock(&registry_lock);
     result = configure(fd);
     if (result == 0 && setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &interface_index, sizeof(interface_index)) < 0) {
         result = errno;
@@ -183,19 +202,22 @@ int32_t p2p_lan_socket_accept(uint64_t listener, uint64_t *child) {
     if (slot == NULL) return EBADF;
     uint32_t expected = 0;
     int32_t result = bound_interface(slot->fd, &expected);
-    if (result == 0) result = own(-1, child);
+    owned_socket *accepted = NULL;
+    uint64_t reserved = 0;
+    if (result == 0) result = own_acquired(-1, &reserved, &accepted);
     if (result != 0) { release(slot); return result; }
     int fd = accept(slot->fd, NULL, NULL);
     if (fd < 0) {
         result = errno;
         /* Empty reservation: there is no OS descriptor to release and no cleanup guess. */
-        (void)p2p_lan_socket_close(*child);
-        *child = 0;
+        retire_empty_acquired(accepted);
         release(slot);
         return result;
     }
-    owned_socket *accepted = acquire(*child);
+    *child = reserved;
+    pthread_mutex_lock(&registry_lock);
     accepted->fd = fd;
+    pthread_mutex_unlock(&registry_lock);
     result = configure(fd);
     uint32_t actual = 0;
     if (result == 0) result = bound_interface(fd, &actual);
@@ -356,15 +378,20 @@ int32_t p2p_lan_socket_close(uint64_t handle) {
 int32_t p2p_lan_socket_wake_open(uint64_t handles[2]) {
     if (handles == NULL) return EINVAL;
     handles[0] = 0; handles[1] = 0;
-    int32_t result = own(-1, &handles[0]);
+    owned_socket *first = NULL, *second = NULL;
+    int32_t result = own_acquired(-1, &handles[0], &first);
     if (result != 0) return result;
-    result = own(-1, &handles[1]);
-    if (result != 0) return result;
-    owned_socket *first = acquire(handles[0]), *second = acquire(handles[1]);
+    result = own_acquired(-1, &handles[1], &second);
+    if (result != 0) {
+        release(first);
+        return result;
+    }
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) < 0) result = errno;
     else {
+        pthread_mutex_lock(&registry_lock);
         first->fd = pair[0]; second->fd = pair[1];
+        pthread_mutex_unlock(&registry_lock);
         result = configure(pair[0]);
         if (result == 0) result = configure(pair[1]);
     }

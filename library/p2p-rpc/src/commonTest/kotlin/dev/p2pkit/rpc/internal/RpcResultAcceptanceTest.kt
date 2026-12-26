@@ -486,6 +486,114 @@ class RpcResultAcceptanceTest {
     }
 
     @Test
+    fun outerDeadlineExpiringDuringBestEffortReceiptAfterAcceptanceReturnsAcceptedResult() = runTest {
+        for (businessError in listOf(false, true)) {
+            val f = fixture(registeredProcedure(procedure, { true }) { _, value ->
+                if (businessError) RpcReply.ApplicationError(value) else RpcReply.Success(value)
+            })
+            try {
+                val commit = CompletableDeferred<Unit>()
+                val observation = RpcCallObservation()
+                val call = async {
+                    f.client.callWithDetails(
+                        procedure, "accepted-before-deadline", 1.seconds, RpcRetry.RecoverOnly(), observation,
+                    ) {
+                        commit.await()
+                        f.clientLink.paused = true
+                    }
+                }
+                runCurrent()
+                advanceTimeBy(700)
+                commit.complete(Unit)
+                runCurrent()
+                assertFalse(call.isCompleted)
+                assertEquals(1, f.clientLink.queued.size)
+
+                // The remaining 300ms reaches the original 1s deadline while the Receipt is still queued.
+                // Because durable acceptance already completed, the accepted result must be returned cleanly.
+                advanceTimeBy(300)
+                runCurrent()
+                assertTrue(call.isCompleted)
+                val details = call.await()
+                if (businessError) {
+                    assertEquals(
+                        "accepted-before-deadline",
+                        assertIs<RpcReply.ApplicationError<String>>(details.reply).error,
+                    )
+                    assertEquals(RpcCallStage.BusinessError, observation.progress.value.stage)
+                    assertEquals(1L, f.client.requestTotals.value.businessErrors)
+                    assertEquals(0L, f.client.requestTotals.value.succeeded)
+                } else {
+                    assertEquals(
+                        "accepted-before-deadline",
+                        assertIs<RpcReply.Success<String>>(details.reply).value,
+                    )
+                    assertEquals(RpcCallStage.Succeeded, observation.progress.value.stage)
+                    assertEquals(1L, f.client.requestTotals.value.succeeded)
+                    assertEquals(0L, f.client.requestTotals.value.businessErrors)
+                }
+                assertEquals(0L, f.client.requestTotals.value.timedOut)
+                assertEquals(1L, f.client.diagnostics.value.completedCalls)
+                f.clientLink.deliver(f.clientLink.queued.single())
+                assertTrue(f.receipts.isEmpty())
+                val expectedKind = if (businessError) WireKind.ApplicationError else WireKind.Success
+                assertEquals(expectedKind, f.status(f.invokes.single()).kind)
+            } finally { f.close() }
+        }
+    }
+
+    @Test
+    fun outerDeadlineDuringSuspendedReceiptOfferOrIoErrorAfterAcceptanceReturnsAcceptedResult() = runTest {
+        // Case 1: receipt offer suspends past the remaining deadline after acceptance completes.
+        val f1 = fixture()
+        try {
+            val commit = CompletableDeferred<Unit>()
+            val receivingReceipt = CompletableDeferred<Unit>()
+            f1.clientLink.onSend = {
+                if (it.kind == WireKind.Receipt) {
+                    receivingReceipt.complete(Unit)
+                    awaitCancellation()
+                } else f1.host.onMessage(f1.hostLink, it)
+            }
+            val observation = RpcCallObservation()
+            val call = async {
+                f1.client.callWithDetails(procedure, "suspended-receipt", 1.seconds, RpcRetry.RecoverOnly(),
+                    observation) {
+                    commit.await()
+                }
+            }
+            runCurrent()
+            advanceTimeBy(800)
+            commit.complete(Unit)
+            runCurrent()
+            assertTrue(receivingReceipt.isCompleted)
+            assertFalse(call.isCompleted)
+            advanceTimeBy(200)
+            runCurrent()
+            assertEquals("suspended-receipt", assertIs<RpcReply.Success<String>>(call.await().reply).value)
+            assertEquals(RpcCallStage.Succeeded, observation.progress.value.stage)
+            assertEquals(0L, f1.client.requestTotals.value.timedOut)
+            assertEquals(1L, f1.client.requestTotals.value.succeeded)
+        } finally { f1.close() }
+
+        // Case 2: non-cancellation exception during receipt transmission after acceptance.
+        val f2 = fixture()
+        try {
+            f2.clientLink.onSend = {
+                if (it.kind == WireKind.Receipt) throw IllegalStateException("best-effort receipt write failed")
+                else f2.host.onMessage(f2.hostLink, it)
+            }
+            val observation = RpcCallObservation()
+            val details = f2.client.callWithDetails(procedure, "failed-receipt", 10.seconds, RpcRetry.RecoverOnly(),
+                observation) {}
+            assertEquals("failed-receipt", assertIs<RpcReply.Success<String>>(details.reply).value)
+            assertEquals(RpcCallStage.Succeeded, observation.progress.value.stage)
+            assertEquals(1L, f2.client.requestTotals.value.succeeded)
+            assertEquals(0L, f2.client.requestTotals.value.failed)
+        } finally { f2.close() }
+    }
+
+    @Test
     fun generationChangeAfterReceiptQueueingCannotTransmitOnTheReplacement() = runTest {
         val f = fixture()
         try {

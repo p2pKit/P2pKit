@@ -15,7 +15,10 @@ import java.net.InetSocketAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -189,6 +192,62 @@ class MacLanBindingTest {
         assertFailsWith<IllegalStateException> { binding.socket() }
         assertTrue(api.closed.isEmpty()); assertEquals(10L, api.next)
         binding.retire(); assertTrue(candidate.isClosed)
+    }
+
+    @Test
+    fun failedOrCancelledTransportStartSealsMacBindingAndAllowsHealthyRetry() = runBlocking<Unit> {
+        var currentSnapshot: JvmLanSocketSnapshot? = null
+        var bindError = 0
+        var bindEntered: CountDownLatch? = null
+        var releaseBind: CountDownLatch? = null
+        val api = object : FakeMacLanCalls() {
+            override fun bind(handle: Long, address: ByteArray, port: Int): Int {
+                bindEntered?.countDown()
+                releaseBind?.let { check(it.await(5, TimeUnit.SECONDS)) }
+                return bindError
+            }
+        }
+        val binding = MacLanBinding(policy, api, fakeMacErrnos(), { currentSnapshot })
+        val transport = JvmLanDataTransport(
+            registration = LanServiceRegistration(AppId("mac-start-seal"), PeerId("local"), "local",
+                Platform.JVM_DESKTOP),
+            policy = policy,
+            role = LanRole.Host,
+            macBinding = binding
+        )
+        try {
+            // 1. Unavailable selected target during validateBeforeStart seals macBinding.
+            assertTrue(transport.start().isFailure)
+            assertFailsWith<IllegalStateException> { binding.socket() }
+
+            // 2. Listener bind failure seals macBinding.
+            currentSnapshot = snapshot()
+            bindError = 48
+            assertTrue(transport.start().isFailure)
+            assertFailsWith<IllegalStateException> { binding.socket() }
+
+            // 3. Cancellation during listener bind seals macBinding.
+            bindError = 0
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            bindEntered = entered
+            releaseBind = release
+            val starter = launch(Dispatchers.Default) { transport.start().getOrThrow() }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            starter.cancel()
+            release.countDown()
+            withTimeout(5_000) { starter.join() }
+            assertTrue(starter.isCancelled)
+            assertFailsWith<IllegalStateException> { binding.socket() }
+
+            // 4. Subsequent healthy start succeeds normally.
+            bindEntered = null
+            releaseBind = null
+            assertTrue(transport.start().isSuccess)
+        } finally {
+            releaseBind?.countDown()
+            transport.close()
+        }
     }
 
 }

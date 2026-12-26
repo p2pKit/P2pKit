@@ -266,6 +266,9 @@ internal class IosLanBrowserController(
                     // expected and unexpected terminal transitions.
                     nw_browser_set_browse_results_changed_handler(lease.handle, null)
                     nw_browser_set_state_changed_handler(lease.handle, null)
+                    if (state == nw_browser_state_failed) {
+                        nw_browser_cancel(lease.handle)
+                    }
                     // Identity check: this handler belongs to `b`. refresh()
                     // cancels the old browser and installs a replacement; the
                     // old instance's async cancelled callback must not clobber

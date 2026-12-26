@@ -56,6 +56,7 @@ internal interface SocketLanPlatformHooks<BindCtx, DialSession, DialCandidateCtx
 
     // Start & listener bind
     fun validateBeforeStart(): Throwable?
+    fun onStartFailed() = Unit
     fun prepareListenerBind(): BindCtx
     fun createListenerSocket(bindContext: BindCtx): ServerSocket
     fun configureAndBindListenerSocket(socket: ServerSocket, port: Int, bindContext: BindCtx)
@@ -171,6 +172,20 @@ internal class SocketLanDataTransport<BindCtx, DialSession, DialCandidateCtx, Ro
             // socket (AUDIT-2026-06 fix).
             return Result.failure(IllegalStateException("LAN data transport is closed"))
         }
+        val alreadyStarted = hasStarted && (role == LanRole.DialOnly || serverSocket.get() != null)
+        var startSucceeded = false
+        try {
+            val result = startLocked()
+            startSucceeded = result.isSuccess
+            result
+        } finally {
+            if (!startSucceeded && !alreadyStarted) {
+                hooks.onStartFailed()
+            }
+        }
+    }
+
+    private suspend fun startLocked(): Result<Unit> {
         hooks.validateBeforeStart()?.let { return Result.failure(it) }
         if (role == LanRole.DialOnly) {
             hasStarted = true
@@ -314,9 +329,9 @@ internal class SocketLanDataTransport<BindCtx, DialSession, DialCandidateCtx, Ro
                     closeSocketRetainingFailure(socket)?.let(failure::addSuppressed)
                 }
             }
-            candidateContext = hooks.afterDialSocketAdmitted(dialSession, candidateContext)
             try {
                 ensureDialGeneration(dialGeneration)
+                candidateContext = hooks.afterDialSocketAdmitted(dialSession, candidateContext)
                 withContext(setupDispatcher) {
                     val destination = hooks.prepareDialConnection(socket, endpoint, dialSession, candidateContext)
                     socket.connect(destination, timeout)
@@ -522,7 +537,7 @@ internal class SocketLanDataTransport<BindCtx, DialSession, DialCandidateCtx, Ro
                                 "REJECTED ${socket.remoteSocketAddress} on excluded local " +
                                     socket.localAddress.hostAddress
                             )
-                            runCatching { socket.close() }
+                            closeSocketRetainingFailure(socket)
                             continue
                         }
                         // Configure while the accepter still owns the fd and before taking a source slot.
@@ -551,7 +566,7 @@ internal class SocketLanDataTransport<BindCtx, DialSession, DialCandidateCtx, Ro
                                 "REJECTED ${socket.remoteSocketAddress}: per-source pre-handshake " +
                                     "capacity ($MAX_PRE_HANDSHAKE_CONNECTIONS_PER_SOURCE)"
                             )
-                            runCatching { socket.close() }
+                            closeSocketRetainingFailure(socket)
                             continue
                         }
                         // Close the socket when the channel refuses it (buffer full

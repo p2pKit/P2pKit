@@ -313,6 +313,7 @@ internal class RpcClientEngine(
         var terminalPhase: RpcFailurePhase? = null
         var callerCancelled = false
         var acceptingResult = false
+        var acceptedReceiptGeneration: Long? = null
         try {
             val details = withTimeout(timeout.inWholeMilliseconds) {
                 val (owner, initial) = lock.withLock {
@@ -437,7 +438,7 @@ internal class RpcClientEngine(
                                     // Reject cancellation swallowed by the callback, including NonCancellable work.
                                     currentCoroutineContext().ensureActive()
                                     if (clock.now() >= deadline) throw failure(active, RpcFailureKind.DeadlineExceeded)
-                                    sendAcceptedReceipt(active, checkNotNull(digest), generation, deadline)
+                                    acceptedReceiptGeneration = generation
                                 }
                                 return@withTimeout RpcCallDetails(
                                     active.id, reply, (clock.now() - started).coerceAtLeast(0),
@@ -483,6 +484,9 @@ internal class RpcClientEngine(
                     active.evidence.value == RpcExecutionEvidence.NotSent -> RpcFailureKind.NotConnected
                     else -> RpcFailureKind.UnknownOutcome
                 })
+            }
+            acceptedReceiptGeneration?.let { generation ->
+                sendAcceptedReceipt(checkNotNull(call), checkNotNull(digest), generation, deadline)
             }
             // The receipt offer and withTimeout's return boundary can still cancel a decoded reply.
             // Count success only once that boundary has returned the result to this caller.
@@ -673,14 +677,17 @@ internal class RpcClientEngine(
                 ready?.admission == PeerAdmission.Trusted && ready.incarnation == call.incarnation &&
                 ready.generation == generation && current.generation.value.generation == generation
         }
-        if (!canStart()) return // Acceptance survives a disconnect; do not transfer Receipt to a replacement.
+        val remainingMillis = minOf(1_000L, (deadline - clock.now()).coerceAtLeast(0L))
+        if (remainingMillis <= 0L || !canStart()) {
+            return // Acceptance survives a disconnect or deadline expiry; never transfer Receipt to a replacement.
+        }
         val message = WireMessage(WireKind.Receipt, call.id.value, call.incarnation, call.name, call.version,
             body = digest.retain())
         var ticket: SendTicket? = null
         try {
             // Bound acknowledgement queueing independently, without extending the total call deadline.
-            withTimeoutOrNull(1_000) {
-                ticket = current.offer(message, clock.now() + 1_000, canStart = canStart)
+            withTimeoutOrNull(remainingMillis) {
+                ticket = current.offer(message, clock.now() + remainingMillis, canStart = canStart)
                 ticket?.completion?.await()
             }
         } catch (_: Exception) {
