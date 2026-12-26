@@ -320,9 +320,9 @@ class IosNetworkPathObserverTest {
     ) : P2pLogger {
         override fun debug(message: String) = Unit
         override fun info(message: String) = Unit
-        override fun warn(message: String, cause: Throwable?) {
+        override fun warn(message: String, throwable: Throwable?) {
             warnings += message
         }
-        override fun error(message: String, cause: Throwable?) = Unit
+        override fun error(message: String, throwable: Throwable?) = Unit
     }
 }

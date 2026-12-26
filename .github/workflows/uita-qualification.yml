@@ -451,7 +451,11 @@ jobs:
       X86SIM_OCR: '0'
       X86SIM_NO_AUTO_AOT: '1'
       X86SIM_APP_AOT: '0'
-      A64_BOOTWATCH: '0'
+      A64_BOOTWATCH: '1'
+      A64_STALL_NOFRAME: '240'
+      A64_STALL_HOME: '300'
+      A64_STALL_IDLE: '45'
+      A64_DROP: com.apple.PosterBoard
     steps:
       - name: Check out P2pKit source without credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
