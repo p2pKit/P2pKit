@@ -9,6 +9,7 @@ import dev.p2pkit.core.internal.security.noise.NOISE_AEAD_KEY_SIZE_BYTES
 import dev.p2pkit.core.internal.security.noise.NOISE_AEAD_TAG_SIZE_BYTES
 import dev.p2pkit.core.internal.security.noise.NoiseAeadCipher
 import dev.p2pkit.core.internal.security.noise.SECURE_RECORD_HEADER_SIZE_BYTES
+import dev.p2pkit.core.internal.security.noise.SecureRecordFrame
 import dev.p2pkit.core.internal.security.noise.wipe
 import dev.whyoleg.cryptography.CryptographyProvider
 import dev.whyoleg.cryptography.providers.cryptokit.CryptoKit
@@ -254,6 +255,13 @@ private class CryptoKitSliceChaCha20Poly1305Cipher(
         plaintextOffset: Int,
         plaintextLength: Int,
     ): ByteArray {
+        require(
+            plaintextOffset >= 0 &&
+                plaintextLength >= 0 &&
+                plaintextOffset <= plaintext.size - plaintextLength,
+        ) {
+            "Invalid ChaCha20-Poly1305 plaintext slice"
+        }
         val ciphertextLength = plaintextLength + NOISE_AEAD_TAG_SIZE_BYTES
         val output = ByteArray(ciphertextLength)
         encryptInto(
@@ -275,7 +283,10 @@ private class CryptoKitSliceChaCha20Poly1305Cipher(
         plaintextOffset: Int,
         plaintextLength: Int,
     ): ByteArray {
-        val ciphertextLength = plaintextLength + NOISE_AEAD_TAG_SIZE_BYTES
+        val ciphertextLength = validatedFrameCiphertextLength(plaintextLength)
+        require(plaintextOffset >= 0 && plaintextOffset <= plaintext.size - plaintextLength) {
+            "Invalid ChaCha20-Poly1305 plaintext slice"
+        }
         val output = ByteArray(SECURE_RECORD_HEADER_SIZE_BYTES + ciphertextLength)
         encryptIntoLengthPrefixedFrame(
             nonce = nonce,
@@ -298,7 +309,14 @@ private class CryptoKitSliceChaCha20Poly1305Cipher(
         output: ByteArray,
         outputOffset: Int,
     ): Int {
-        val ciphertextLength = plaintextLength + NOISE_AEAD_TAG_SIZE_BYTES
+        require(nonce.size == CHACHA20_POLY1305_NONCE_SIZE_BYTES) {
+            "ChaCha20-Poly1305 nonce must be $CHACHA20_POLY1305_NONCE_SIZE_BYTES bytes"
+        }
+        val ciphertextLength = validatedFrameCiphertextLength(plaintextLength)
+        require(plaintextOffset >= 0 && plaintextOffset <= plaintext.size - plaintextLength) {
+            "Invalid ChaCha20-Poly1305 plaintext slice"
+        }
+        checkNotNull(keyBytes) { "Noise AEAD cipher is destroyed" }
         val frameLength = SECURE_RECORD_HEADER_SIZE_BYTES + ciphertextLength
         require(outputOffset >= 0 && outputOffset <= output.size - frameLength) {
             "Insufficient output buffer capacity for secure record frame"
@@ -315,6 +333,17 @@ private class CryptoKitSliceChaCha20Poly1305Cipher(
             destOffset = outputOffset + SECURE_RECORD_HEADER_SIZE_BYTES,
         )
         return frameLength
+    }
+
+    private fun validatedFrameCiphertextLength(plaintextLength: Int): Int {
+        require(plaintextLength >= 0) { "ChaCha20-Poly1305 plaintextLength must be non-negative" }
+        val ciphertextLength = if (plaintextLength > Int.MAX_VALUE - NOISE_AEAD_TAG_SIZE_BYTES) {
+            Int.MAX_VALUE
+        } else {
+            plaintextLength + NOISE_AEAD_TAG_SIZE_BYTES
+        }
+        SecureRecordFrame.validateCiphertextLength(ciphertextLength)
+        return ciphertextLength
     }
 
     override fun decrypt(

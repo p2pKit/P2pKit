@@ -350,7 +350,9 @@ internal class FileTransferWatchdogs(
         }
         val removed = dispatcher.lock.withLock {
             val current = dispatcher.incoming[entry.session.transferId]
-            if (current !== entry || current.phase != IncomingPhase.ACCEPTED) return
+            val phaseAllowed = current?.phase == IncomingPhase.ACCEPTED ||
+                (requiredIdleGeneration == null && current?.phase == IncomingPhase.ACCEPTING)
+            if (current !== entry || !phaseAllowed) return
             if (requiredIdleGeneration != null && current.idleGeneration != requiredIdleGeneration) return
             dispatcher.removeIncomingLocked(current, response)
         }

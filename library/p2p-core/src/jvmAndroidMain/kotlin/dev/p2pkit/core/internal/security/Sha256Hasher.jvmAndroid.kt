@@ -1,13 +1,18 @@
 package dev.p2pkit.core.internal.security
 
+import dev.p2pkit.core.security.newPinnedSha256Digest
 import dev.p2pkit.core.transfer.Sha256Digest
 import java.security.MessageDigest
+import java.security.Provider
 
 internal actual fun Sha256Hasher(): Sha256Hasher = JceSha256Hasher()
 
-private class JceSha256Hasher : Sha256Hasher {
-    private val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
+internal class JceSha256Hasher : Sha256Hasher {
+    private val digest: MessageDigest = newPinnedSha256Digest()
     private var finished: Boolean = false
+
+    internal val provider: Provider
+        get() = digest.provider
 
     override fun update(bytes: ByteArray, offset: Int, byteCount: Int) {
         check(!finished) { "SHA-256 hasher is already finished" }

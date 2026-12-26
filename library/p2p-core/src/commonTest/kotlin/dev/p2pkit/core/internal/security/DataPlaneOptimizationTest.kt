@@ -3,7 +3,9 @@ package dev.p2pkit.core.internal.security
 import dev.p2pkit.core.internal.security.noise.NOISE_AEAD_TAG_SIZE_BYTES
 import dev.p2pkit.core.internal.security.noise.NoiseAuthenticationException
 import dev.p2pkit.core.internal.security.noise.NoiseCipherState
+import dev.p2pkit.core.internal.security.noise.NoiseProtocolException
 import dev.p2pkit.core.internal.security.noise.SECURE_RECORD_HEADER_SIZE_BYTES
+import dev.p2pkit.core.internal.security.noise.SECURE_RECORD_MAX_CIPHERTEXT_BYTES
 import dev.p2pkit.core.internal.security.noise.SECURE_RECORD_MAX_PLAINTEXT_BYTES
 import dev.p2pkit.core.internal.security.noise.SecureRecordFrame
 import dev.p2pkit.core.protocol.Frame
@@ -17,6 +19,7 @@ import dev.p2pkit.core.security.platformSecurityCryptography
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 
@@ -193,5 +196,55 @@ class DataPlaneOptimizationTest {
         assertEquals(2, splitDecoded.size)
         assertContentEquals(f1.payload, splitDecoded[0].payload)
         assertContentEquals(f2.payload, splitDecoded[1].payload)
+    }
+
+    @Test
+    fun encryptIntoLengthPrefixedFrameValidatesLengthsBeforeWritingHeader() {
+        val crypto = platformSecurityCryptography()
+        val key = ByteArray(32) { (0x21 + it).toByte() }
+        val nonce = ByteArray(12) { (0x05 + it).toByte() }
+        val cipher = assertNotNull(crypto.newChaCha20Poly1305Cipher(key))
+        try {
+            val sentinel = 0x5A.toByte()
+            val output = ByteArray(
+                10 + SECURE_RECORD_HEADER_SIZE_BYTES + SECURE_RECORD_MAX_CIPHERTEXT_BYTES + 10
+            ) { sentinel }
+            val oversized = ByteArray(SECURE_RECORD_MAX_PLAINTEXT_BYTES + 1) { 0x11 }
+
+            assertFailsWith<IllegalArgumentException> {
+                cipher.encryptIntoLengthPrefixedFrame(nonce, ByteArray(0), oversized, 0, -1, output, 4)
+            }
+            assertFailsWith<IllegalArgumentException> {
+                cipher.encryptIntoLengthPrefixedFrame(nonce, ByteArray(0), oversized, 0, -1)
+            }
+            assertFailsWith<NoiseProtocolException> {
+                cipher.encryptIntoLengthPrefixedFrame(nonce, ByteArray(0), oversized, 0, oversized.size, output, 4)
+            }
+            assertFailsWith<NoiseProtocolException> {
+                cipher.encryptIntoLengthPrefixedFrame(nonce, ByteArray(0), oversized, 0, oversized.size)
+            }
+            assertFails {
+                cipher.encryptIntoLengthPrefixedFrame(nonce, ByteArray(0), oversized, 0, Int.MAX_VALUE, output, 4)
+            }
+            assertFails {
+                cipher.encryptIntoLengthPrefixedFrame(nonce, ByteArray(0), oversized, 0, Int.MAX_VALUE)
+            }
+            assertFails {
+                cipher.encryptIntoLengthPrefixedFrame(nonce, ByteArray(0), oversized, oversized.size, 1, output, 4)
+            }
+            for (byte in output) {
+                assertEquals(sentinel, byte, "output header/body must remain untouched when validation fails")
+            }
+
+            cipher.destroy()
+            assertFailsWith<IllegalStateException> {
+                cipher.encryptIntoLengthPrefixedFrame(nonce, ByteArray(0), oversized, 0, 16, output, 4)
+            }
+            for (byte in output) {
+                assertEquals(sentinel, byte, "output header must remain untouched on destroyed cipher")
+            }
+        } finally {
+            cipher.destroy()
+        }
     }
 }

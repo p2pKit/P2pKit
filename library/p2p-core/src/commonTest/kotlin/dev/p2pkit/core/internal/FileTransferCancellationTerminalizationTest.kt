@@ -13,9 +13,11 @@ import dev.p2pkit.core.internal.security.sha256
 import dev.p2pkit.core.protocol.FileOfferPayload
 import dev.p2pkit.core.protocol.FileResultCode
 import dev.p2pkit.core.protocol.Frame
+import dev.p2pkit.core.protocol.FrameFlags
 import dev.p2pkit.core.protocol.HelloPayload
 import dev.p2pkit.core.protocol.MessageId
 import dev.p2pkit.core.protocol.P2pProtocol
+import dev.p2pkit.core.protocol.PacketType
 import dev.p2pkit.core.protocol.ProtocolEvent
 import dev.p2pkit.core.protocol.ProtocolFeatures
 import dev.p2pkit.core.protocol.ProtocolSessionState
@@ -29,6 +31,7 @@ import dev.p2pkit.core.transfer.FileTransferDestination
 import dev.p2pkit.core.transfer.FileTransferState
 import dev.p2pkit.core.transfer.PreparedFileSource
 import dev.p2pkit.core.transfer.Sha256Digest
+import dev.p2pkit.core.transfer.acceptedIdleTimeoutMillis
 import dev.p2pkit.core.transfer.isTerminal
 import dev.p2pkit.core.transfer.outgoingOfferWatchdogMillis
 import dev.p2pkit.core.transport.RawConnection
@@ -55,6 +58,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -722,12 +726,351 @@ class FileTransferCancellationTerminalizationTest {
         }
     }
 
+    @Test
+    fun legacyAcceptOfferCancellationDuringInstallReceiverRollsBackAndUnblocksFileDone() = runTest {
+        val dispatcherScope = CoroutineScope(coroutineContext + SupervisorJob())
+        val protocol = RecordingTestProtocol()
+        val dispatcher = testDispatcher(dispatcherScope, protocol)
+        val lockHeld = CompletableDeferred<Unit>()
+        val releaseLock = CompletableDeferred<Unit>()
+        var lockHolder: Job? = null
+        try {
+            val transferId = MessageId(ByteArray(16) { (it + 21).toByte() })
+            val payload = FileOfferPayload(name = "legacy-cancel.bin", sizeBytes = 16L, mimeType = null)
+            dispatcher.onFileOffer(transferId, payload)
+            val session = dispatcher.pendingFileOffers.value.single() as IncomingFileSession
+            val entry = dispatcher.incoming.getValue(transferId)
+
+            lockHolder = launch {
+                session.withOperationLockForTest {
+                    lockHeld.complete(Unit)
+                    releaseLock.await()
+                }
+            }
+            runCurrent()
+            assertTrue(lockHeld.isCompleted)
+
+            val acceptJob = launch { dispatcher.acceptOffer(session, Buffer()) }
+            runCurrent()
+            assertEquals(IncomingPhase.ACCEPTING, entry.phase)
+            assertFalse(acceptJob.isCompleted)
+            assertFalse(entry.acceptanceCommitted.isCompleted)
+
+            val fileDoneJob = launch { dispatcher.onFileDone(transferId) }
+            runCurrent()
+            assertFalse(fileDoneJob.isCompleted, "FILE_DONE must await acceptanceCommitted while ACCEPTING")
+
+            acceptJob.cancel()
+            runCurrent()
+
+            assertTrue(acceptJob.isCompleted)
+            assertTrue(acceptJob.isCancelled)
+            assertTrue(fileDoneJob.isCompleted, "FILE_DONE must unblock instead of deadlocking routeEvents")
+            assertFalse(fileDoneJob.isCancelled)
+            assertTrue(entry.acceptanceCommitted.isCompleted)
+            assertFalse(entry.acceptanceCommitted.await())
+            assertFalse(dispatcher.incoming.containsKey(transferId))
+            assertTrue(dispatcher.pendingFileOffers.value.isEmpty())
+            assertIs<FileTransferState.Cancelled>(session.state.value)
+            assertEquals(transferId, protocol.fileCancels.single().first)
+        } finally {
+            releaseLock.complete(Unit)
+            lockHolder?.join()
+            dispatcher.closeAll("test cleanup")
+            dispatcherScope.cancel()
+        }
+    }
+
+    @Test
+    fun chunkZeroTimeoutDuringAcceptingPhaseTerminalizesTransferAndCompletesAcceptanceCommitted() = runTest {
+        // 1. Legacy transfer: chunk-0 write times out before ACCEPTING flips to ACCEPTED.
+        val legacyScope = CoroutineScope(coroutineContext + SupervisorJob())
+        val legacyProtocol = RecordingTestProtocol()
+        val legacyChunkDispatcher = PausableTestDispatcher()
+        val legacyAcceptDispatcher = PausableTestDispatcher()
+        val legacyDeadlineDispatcher = StandardTestDispatcher(testScheduler)
+        val config = FileTransferConfig(offerTimeoutMillis = 1_000L, chunkSizeBytes = 64)
+        val legacyDispatcher = testDispatcher(
+            scope = legacyScope,
+            protocol = legacyProtocol,
+            config = config,
+            independentOperationDispatcher = legacyChunkDispatcher,
+            operationDeadlineDispatcher = legacyDeadlineDispatcher
+        )
+        try {
+            val transferId = MessageId(ByteArray(16) { (it + 31).toByte() })
+            val payload = FileOfferPayload(name = "chunk0-legacy.bin", sizeBytes = 16L, mimeType = null)
+            legacyDispatcher.onFileOffer(transferId, payload)
+            val session = legacyDispatcher.pendingFileOffers.value.single() as IncomingFileSession
+            val entry = legacyDispatcher.incoming.getValue(transferId)
+
+            val acceptJob = launch(legacyAcceptDispatcher) { legacyDispatcher.acceptOffer(session, Buffer()) }
+            legacyAcceptDispatcher.runQueued()
+            runCurrent()
+            assertEquals(IncomingPhase.ACCEPTING, entry.phase)
+            assertEquals(listOf(transferId), legacyProtocol.fileAccepts)
+            assertFalse(entry.acceptanceCommitted.isCompleted)
+            assertFalse(acceptJob.isCompleted)
+
+            val chunk0 = Frame(
+                type = PacketType.FILE_DATA,
+                flags = FrameFlags.LAST_CHUNK.toByte(),
+                messageId = transferId,
+                chunkIndex = 0,
+                totalChunks = 1,
+                payload = ByteArray(16) { 1 }
+            )
+            val dataJob = launch { legacyDispatcher.onFileData(chunk0) }
+            val fileDoneJob = launch { legacyDispatcher.onFileDone(transferId) }
+            runCurrent()
+            assertFalse(dataJob.isCompleted)
+            assertFalse(fileDoneJob.isCompleted)
+
+            advanceTimeBy(config.acceptedIdleTimeoutMillis)
+            runCurrent()
+
+            assertTrue(dataJob.isCompleted)
+            assertTrue(fileDoneJob.isCompleted, "FILE_DONE must unblock once chunk-0 timeout removes ACCEPTING")
+            assertFalse(fileDoneJob.isCancelled)
+            assertTrue(entry.acceptanceCommitted.isCompleted)
+            assertFalse(entry.acceptanceCommitted.await())
+            assertFalse(legacyDispatcher.incoming.containsKey(transferId))
+            assertTrue(legacyDispatcher.pendingFileOffers.value.isEmpty())
+            val failed = assertIs<FileTransferState.Failed>(session.state.value)
+            val err = assertIs<P2pError.FileTransferFailed>(failed.error)
+            assertEquals(FileTransferFailureKind.TIMEOUT, err.kind)
+            assertEquals(FileTransferPhase.RECEIVE, err.phase)
+            assertEquals(transferId, legacyProtocol.fileCancels.single().first)
+
+            legacyAcceptDispatcher.runQueued()
+            runCurrent()
+            acceptJob.join()
+            assertFalse(acceptJob.isCancelled)
+            assertEquals(null, entry.idleTimer)
+            assertEquals(null, entry.overallTimer)
+        } finally {
+            legacyChunkDispatcher.runQueued()
+            legacyAcceptDispatcher.runQueued()
+            legacyDispatcher.closeAll("test cleanup")
+            legacyScope.cancel()
+        }
+
+        // 2. Secure transfer: chunk-0 write times out during ACCEPTING and records terminal FILE_RESULT.
+        val secureScope = CoroutineScope(coroutineContext + SupervisorJob())
+        val secureProtocol = RecordingTestProtocol()
+        val secureWorkerDispatcher = PausableTestDispatcher()
+        val secureAcceptDispatcher = PausableTestDispatcher()
+        val secureDeadlineDispatcher = StandardTestDispatcher(testScheduler)
+        val secureDispatcher = testDispatcher(
+            scope = secureScope,
+            protocol = secureProtocol,
+            config = config,
+            protocolState = secureProtocolState(),
+            independentOperationDispatcher = secureWorkerDispatcher,
+            operationDeadlineDispatcher = secureDeadlineDispatcher
+        )
+        try {
+            val transferId = MessageId(ByteArray(16) { (it + 41).toByte() })
+            val payload = FileOfferPayload(name = "chunk0-secure.bin", sizeBytes = 16L, mimeType = null)
+            val secureOffer = SecureFileOffer.create(
+                transferId = transferId,
+                name = payload.name,
+                sizeBytes = payload.sizeBytes,
+                mimeType = payload.mimeType,
+                digest = sha256(ByteArray(16) { 2 })
+            )
+            secureDispatcher.onFileOffer(transferId, payload, secureOffer)
+            val session = secureDispatcher.pendingFileOffers.value.single() as IncomingFileSession
+            val entry = secureDispatcher.incoming.getValue(transferId)
+            val destination = CountingAbortDestination { Buffer() }
+
+            val acceptJob = launch(secureAcceptDispatcher) { secureDispatcher.acceptOffer(session, destination) }
+            // Step 1: openSink runs on secureWorkerDispatcher; pump it, then resume acceptJob into FILE_ACCEPT.
+            secureAcceptDispatcher.runQueued()
+            secureWorkerDispatcher.runQueued()
+            runCurrent()
+            secureAcceptDispatcher.runQueued()
+            runCurrent()
+            assertEquals(IncomingPhase.ACCEPTING, entry.phase)
+            assertEquals(listOf(transferId), secureProtocol.secureFileAccepts)
+            assertFalse(entry.acceptanceCommitted.isCompleted)
+            assertFalse(acceptJob.isCompleted)
+
+            val chunk0 = Frame(
+                type = PacketType.FILE_DATA,
+                flags = FrameFlags.LAST_CHUNK.toByte(),
+                messageId = transferId,
+                chunkIndex = 0,
+                totalChunks = 1,
+                payload = ByteArray(16) { 2 }
+            )
+            val dataJob = launch { secureDispatcher.onFileData(chunk0) }
+            runCurrent()
+            assertFalse(dataJob.isCompleted)
+
+            advanceTimeBy(config.acceptedIdleTimeoutMillis)
+            runCurrent()
+
+            assertTrue(dataJob.isCompleted)
+            assertTrue(entry.acceptanceCommitted.isCompleted)
+            assertFalse(entry.acceptanceCommitted.await())
+            assertFalse(secureDispatcher.incoming.containsKey(transferId))
+            assertTrue(secureDispatcher.terminalIncoming.containsKey(transferId))
+            assertEquals(1, destination.abortCount)
+            val failed = assertIs<FileTransferState.Failed>(session.state.value)
+            val err = assertIs<P2pError.FileTransferFailed>(failed.error)
+            assertEquals(FileTransferFailureKind.TIMEOUT, err.kind)
+            assertEquals(FileTransferPhase.RECEIVE, err.phase)
+            val wireResult = secureProtocol.fileResults.single()
+            assertEquals(transferId, wireResult.transferId)
+            assertEquals(FileResultCode.TIMEOUT, wireResult.code)
+            assertEquals(FileTransferPhase.RECEIVE, wireResult.phase)
+
+            secureAcceptDispatcher.runQueued()
+            runCurrent()
+            acceptJob.join()
+            assertFalse(acceptJob.isCancelled)
+        } finally {
+            secureWorkerDispatcher.runQueued()
+            secureAcceptDispatcher.runQueued()
+            secureDispatcher.closeAll("test cleanup")
+            secureScope.cancel()
+        }
+    }
+
+    @Test
+    fun cancelAndRejectEmitBestEffortWireFramesNonCancellablyAndPropagateCancellation() = runTest {
+        // 1. cancelOutgoing cancelled while waiting on lifecycleLock still emits FILE_CANCEL and rethrows.
+        val outScope = CoroutineScope(coroutineContext + SupervisorJob())
+        val outProtocol = RecordingTestProtocol()
+        val outDispatcher = testDispatcher(outScope, outProtocol)
+        val outLockHeld = CompletableDeferred<Unit>()
+        val releaseOutLock = CompletableDeferred<Unit>()
+        var outLockHolder: Job? = null
+        try {
+            val source = CountingCloseSource(Buffer().apply { write(ByteArray(16) { 12 }) })
+            val transfer = outDispatcher.sendFile("cancel-wire.bin", 16L, null, source) as OutgoingFileTransferImpl
+            val transferId = outProtocol.fileOffers.single()
+
+            outLockHolder = launch {
+                transfer.withLifecycleLockForTest {
+                    outLockHeld.complete(Unit)
+                    releaseOutLock.await()
+                }
+            }
+            runCurrent()
+            assertTrue(outLockHeld.isCompleted)
+
+            val cancelJob = launch { outDispatcher.cancelOutgoing(transfer, "user cancelled") }
+            runCurrent()
+            assertFalse(outDispatcher.outgoing.containsKey(transferId))
+            assertFalse(cancelJob.isCompleted)
+
+            cancelJob.cancel()
+            runCurrent()
+            assertFalse(cancelJob.isCompleted, "post-removal cancelOutgoing must finish non-cancellably")
+
+            releaseOutLock.complete(Unit)
+            outLockHolder.join()
+            cancelJob.join()
+            runCurrent()
+
+            assertTrue(cancelJob.isCancelled)
+            assertEquals(FileTransferState.Cancelled("user cancelled"), transfer.state.value)
+            assertEquals(1, source.closeCount)
+            assertEquals(transferId to "user cancelled", outProtocol.fileCancels.single())
+        } finally {
+            releaseOutLock.complete(Unit)
+            outLockHolder?.join()
+            outDispatcher.closeAll("test cleanup")
+            outScope.cancel()
+        }
+
+        // 2. rejectOffer cancelled while FILE_REJECT write is in flight still completes emission and rethrows.
+        val rejectScope = CoroutineScope(coroutineContext + SupervisorJob())
+        val rejectEntered = CompletableDeferred<Unit>()
+        val releaseReject = CompletableDeferred<Unit>()
+        val rejectProtocol = RecordingTestProtocol(
+            onSendFileReject = { _, _ ->
+                rejectEntered.complete(Unit)
+                releaseReject.await()
+            }
+        )
+        val rejectDispatcher = testDispatcher(rejectScope, rejectProtocol)
+        try {
+            val transferId = MessageId(ByteArray(16) { (it + 51).toByte() })
+            rejectDispatcher.onFileOffer(transferId, FileOfferPayload("reject-wire.bin", 16L, null))
+            val session = rejectDispatcher.pendingFileOffers.value.single() as IncomingFileSession
+
+            val rejectJob = launch { rejectDispatcher.rejectOffer(session, "declined") }
+            runCurrent()
+            assertTrue(rejectEntered.isCompleted)
+            assertFalse(rejectJob.isCompleted)
+
+            rejectJob.cancel()
+            runCurrent()
+            assertFalse(rejectJob.isCompleted, "FILE_REJECT emission must complete non-cancellably")
+
+            releaseReject.complete(Unit)
+            rejectJob.join()
+            runCurrent()
+
+            assertTrue(rejectJob.isCancelled)
+            assertEquals(FileTransferState.Rejected("declined"), session.state.value)
+            assertEquals(transferId to "declined", rejectProtocol.fileRejects.single())
+        } finally {
+            releaseReject.complete(Unit)
+            rejectDispatcher.closeAll("test cleanup")
+            rejectScope.cancel()
+        }
+
+        // 3. cancelIncoming cancelled while FILE_CANCEL write is in flight still completes emission and rethrows.
+        val cancelInScope = CoroutineScope(coroutineContext + SupervisorJob())
+        val cancelInEntered = CompletableDeferred<Unit>()
+        val releaseCancelIn = CompletableDeferred<Unit>()
+        val cancelInProtocol = RecordingTestProtocol(
+            onSendFileCancel = { _, _ ->
+                cancelInEntered.complete(Unit)
+                releaseCancelIn.await()
+            }
+        )
+        val cancelInDispatcher = testDispatcher(cancelInScope, cancelInProtocol)
+        try {
+            val transferId = MessageId(ByteArray(16) { (it + 61).toByte() })
+            cancelInDispatcher.onFileOffer(transferId, FileOfferPayload("cancel-in-wire.bin", 16L, null))
+            val session = cancelInDispatcher.pendingFileOffers.value.single() as IncomingFileSession
+            cancelInDispatcher.acceptOffer(session, Buffer())
+
+            val cancelJob = launch { cancelInDispatcher.cancelIncoming(session, "stop now") }
+            runCurrent()
+            assertTrue(cancelInEntered.isCompleted)
+            assertFalse(cancelJob.isCompleted)
+
+            cancelJob.cancel()
+            runCurrent()
+            assertFalse(cancelJob.isCompleted, "FILE_CANCEL emission must complete non-cancellably")
+
+            releaseCancelIn.complete(Unit)
+            cancelJob.join()
+            runCurrent()
+
+            assertTrue(cancelJob.isCancelled)
+            assertEquals(FileTransferState.Cancelled("stop now"), session.state.value)
+            assertEquals(transferId to "stop now", cancelInProtocol.fileCancels.single())
+        } finally {
+            releaseCancelIn.complete(Unit)
+            cancelInDispatcher.closeAll("test cleanup")
+            cancelInScope.cancel()
+        }
+    }
+
     private fun TestScope.testDispatcher(
         scope: CoroutineScope,
         protocol: P2pProtocol,
         config: FileTransferConfig = FileTransferConfig(offerTimeoutMillis = 60_000L, chunkSizeBytes = 64),
         protocolState: ProtocolSessionState = ProtocolSessionState.legacy(),
-        independentOperationDispatcher: CoroutineDispatcher = Dispatchers.Unconfined
+        independentOperationDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+        operationDeadlineDispatcher: CoroutineDispatcher = Dispatchers.Unconfined
     ): FileTransferDispatcher {
         val pair = FakeConnectionPair()
         return FileTransferDispatcher(
@@ -750,7 +1093,7 @@ class FileTransferCancellationTerminalizationTest {
             independentCleanupDispatcher = Dispatchers.Unconfined,
             outgoingReadDispatcher = null,
             protocolOperationDispatcher = Dispatchers.Unconfined,
-            operationDeadlineDispatcher = Dispatchers.Unconfined,
+            operationDeadlineDispatcher = operationDeadlineDispatcher,
             monotonicClock = { testScheduler.currentTime }
         )
     }
@@ -820,11 +1163,17 @@ private class CountingAbortDestination(
 
 private class RecordingTestProtocol(
     private val onSendFileOffer: (suspend (MessageId) -> Unit)? = null,
-    private val onSendSecureFileOffer: (suspend (SecureFileOffer) -> Unit)? = null
+    private val onSendSecureFileOffer: (suspend (SecureFileOffer) -> Unit)? = null,
+    private val onSendFileReject: (suspend (MessageId, String?) -> Unit)? = null,
+    private val onSendFileCancel: (suspend (MessageId, String?) -> Unit)? = null
 ) : P2pProtocol {
     val fileOffers = mutableListOf<MessageId>()
     val secureOffers = mutableListOf<SecureFileOffer>()
+    val fileAccepts = mutableListOf<MessageId>()
+    val secureFileAccepts = mutableListOf<MessageId>()
+    val fileRejects = mutableListOf<Pair<MessageId, String?>>()
     val fileFinishes = mutableListOf<SecureFileFinish>()
+    val fileResults = mutableListOf<SecureFileResult>()
     val fileCancels = mutableListOf<Pair<MessageId, String?>>()
 
     override suspend fun sendMessage(
@@ -853,9 +1202,19 @@ private class RecordingTestProtocol(
         onSendSecureFileOffer?.invoke(offer)
     }
 
-    override suspend fun sendFileAccept(connection: RawConnection, transferId: MessageId) = Unit
-    override suspend fun sendSecureFileAccept(connection: RawConnection, transferId: MessageId) = Unit
-    override suspend fun sendFileReject(connection: RawConnection, transferId: MessageId, reason: String?) = Unit
+    override suspend fun sendFileAccept(connection: RawConnection, transferId: MessageId) {
+        fileAccepts += transferId
+    }
+
+    override suspend fun sendSecureFileAccept(connection: RawConnection, transferId: MessageId) {
+        secureFileAccepts += transferId
+    }
+
+    override suspend fun sendFileReject(connection: RawConnection, transferId: MessageId, reason: String?) {
+        fileRejects += transferId to reason
+        onSendFileReject?.invoke(transferId, reason)
+    }
+
     override suspend fun sendFileDataFrame(connection: RawConnection, frame: Frame) = Unit
     override suspend fun sendFileDone(connection: RawConnection, transferId: MessageId) = Unit
 
@@ -864,10 +1223,14 @@ private class RecordingTestProtocol(
     }
 
     override suspend fun sendFileCommit(connection: RawConnection, commit: SecureFileCommit) = Unit
-    override suspend fun sendFileResult(connection: RawConnection, result: SecureFileResult) = Unit
+
+    override suspend fun sendFileResult(connection: RawConnection, result: SecureFileResult) {
+        fileResults += result
+    }
 
     override suspend fun sendFileCancel(connection: RawConnection, transferId: MessageId, reason: String?) {
         fileCancels += transferId to reason
+        onSendFileCancel?.invoke(transferId, reason)
     }
 
     override fun events(

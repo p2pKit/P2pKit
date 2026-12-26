@@ -13,11 +13,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -28,7 +30,13 @@ internal class NoiseSecureRawConnection(
     private val pump: SingleCollectorRawPump,
     private val sendCipher: NoiseCipherState,
     private val receiveCipher: NoiseCipherState,
+    private val cipherCleanupTimeoutMillis: Long = SECURE_V2_CLEANUP_TIMEOUT_MILLIS,
 ) : RawConnection, SecureTerminalFailureSource, ReconnectTransportRetirement {
+    init {
+        require(cipherCleanupTimeoutMillis > 0L) {
+            "cipherCleanupTimeoutMillis must be positive"
+        }
+    }
     // Do not expose the underlying raw stream's terminal state directly. The
     // pump can reach EOF after queuing a final encrypted record, before this
     // layer has authenticated that record. Publishing raw Closed at that
@@ -67,51 +75,55 @@ internal class NoiseSecureRawConnection(
         }
         try {
             writeMutex.withLock {
-                ensureWritable()
-                if (length == 0) {
-                    writeRecord(bytes, offset, 0)
-                } else {
-                    var cursor = offset
-                    val endOffset = offset + length
-                    while (cursor < endOffset) {
-                        val remaining = endOffset - cursor
-                        if (remaining <= SECURE_RECORD_MAX_PLAINTEXT_BYTES) {
-                            val recordLease = pump.payloadBudget?.reserveOrThrow(4L * remaining + 128)
-                            try {
-                                writeRecord(bytes, cursor, remaining)
-                            } finally {
-                                recordLease?.release()
-                            }
-                            cursor = endOffset
-                        } else {
-                            // Coalesce up to MAX_WRITE_BATCH_RECORDS records (e.g. an entire 64 KiB
-                            // FILE_DATA frame = 5 records) into one wire ByteArray and one syscall.
-                            val desiredPlaintext = minOf(remaining, MAX_WRITE_BATCH_PLAINTEXT_BYTES)
-                            val budget = pump.payloadBudget
-                            val (batchPlaintext, batchLease) = if (budget == null) {
-                                desiredPlaintext to null
-                            } else {
-                                val batchCost = maxOf(
-                                    2L * desiredPlaintext + 256,
-                                    4L * SECURE_RECORD_MAX_PLAINTEXT_BYTES + 128,
-                                )
-                                val batchReservation = budget.tryReserve(batchCost)
-                                if (batchReservation != null) {
-                                    desiredPlaintext to batchReservation
-                                } else {
-                                    // Tight PayloadBudget fallback: preserve single-record granularity.
-                                    val singleLen = SECURE_RECORD_MAX_PLAINTEXT_BYTES
-                                    singleLen to budget.reserveOrThrow(4L * singleLen + 128)
+                try {
+                    ensureWritable()
+                    if (length == 0) {
+                        writeRecord(bytes, offset, 0)
+                    } else {
+                        var cursor = offset
+                        val endOffset = offset + length
+                        while (cursor < endOffset) {
+                            val remaining = endOffset - cursor
+                            if (remaining <= SECURE_RECORD_MAX_PLAINTEXT_BYTES) {
+                                val recordLease = pump.payloadBudget?.reserveOrThrow(4L * remaining + 128)
+                                try {
+                                    writeRecord(bytes, cursor, remaining)
+                                } finally {
+                                    recordLease?.release()
                                 }
+                                cursor = endOffset
+                            } else {
+                                // Coalesce up to MAX_WRITE_BATCH_RECORDS records (e.g. an entire 64 KiB
+                                // FILE_DATA frame = 5 records) into one wire ByteArray and one syscall.
+                                val desiredPlaintext = minOf(remaining, MAX_WRITE_BATCH_PLAINTEXT_BYTES)
+                                val budget = pump.payloadBudget
+                                val (batchPlaintext, batchLease) = if (budget == null) {
+                                    desiredPlaintext to null
+                                } else {
+                                    val batchCost = maxOf(
+                                        2L * desiredPlaintext + 256,
+                                        4L * SECURE_RECORD_MAX_PLAINTEXT_BYTES + 128,
+                                    )
+                                    val batchReservation = budget.tryReserve(batchCost)
+                                    if (batchReservation != null) {
+                                        desiredPlaintext to batchReservation
+                                    } else {
+                                        // Tight PayloadBudget fallback: preserve single-record granularity.
+                                        val singleLen = SECURE_RECORD_MAX_PLAINTEXT_BYTES
+                                        singleLen to budget.reserveOrThrow(4L * singleLen + 128)
+                                    }
+                                }
+                                try {
+                                    writeCoalescedRecords(bytes, cursor, batchPlaintext)
+                                } finally {
+                                    batchLease?.release()
+                                }
+                                cursor += batchPlaintext
                             }
-                            try {
-                                writeCoalescedRecords(bytes, cursor, batchPlaintext)
-                            } finally {
-                                batchLease?.release()
-                            }
-                            cursor += batchPlaintext
                         }
                     }
+                } finally {
+                    if (closed) sendCipher.destroy()
                 }
             }
         } catch (cause: Throwable) {
@@ -145,13 +157,17 @@ internal class NoiseSecureRawConnection(
                     if (ciphertextLength < 0) break
                     plaintext = try {
                         receiveMutex.withLock {
-                            ensureOpenFast()
-                            receiveCipher.decryptWithAd(
-                                EMPTY_ASSOCIATED_DATA,
-                                ciphertextBuffer,
-                                0,
-                                ciphertextLength,
-                            )
+                            try {
+                                ensureOpenFast()
+                                receiveCipher.decryptWithAd(
+                                    EMPTY_ASSOCIATED_DATA,
+                                    ciphertextBuffer,
+                                    0,
+                                    ciphertextLength,
+                                )
+                            } finally {
+                                if (closed) receiveCipher.destroy()
+                            }
                         }
                     } catch (cause: NoiseAuthenticationException) {
                         publishAuthenticationFailure(cause)
@@ -320,21 +336,30 @@ internal class NoiseSecureRawConnection(
                             "Timed out closing the secure raw pump",
                         )
                     }
-                    try {
-                        withContext(Dispatchers.Default) {
-                            withTimeout(SECURE_V2_CLEANUP_TIMEOUT_MILLIS) {
-                                writeMutex.withLock { sendCipher.destroy() }
-                                receiveMutex.withLock { receiveCipher.destroy() }
+                    val (sendFailure, receiveFailure) = withContext(Dispatchers.Default) {
+                        supervisorScope {
+                            val sendCleanup = async {
+                                destroyCipherWithinDeadline(
+                                    mutex = writeMutex,
+                                    cipher = sendCipher,
+                                    timeoutMessage = "Timed out clearing secure send cipher state",
+                                )
                             }
+                            val receiveCleanup = async {
+                                destroyCipherWithinDeadline(
+                                    mutex = receiveMutex,
+                                    cipher = receiveCipher,
+                                    timeoutMessage = "Timed out clearing secure receive cipher state",
+                                )
+                            }
+                            sendCleanup.await() to receiveCleanup.await()
                         }
-                    } catch (cause: Throwable) {
-                        val normalized = normalizeCleanupFailure(
-                            cause,
-                            "Timed out clearing secure cipher state",
-                        )
-                        cleanupFailure = cleanupFailure?.also {
-                            it.addSuppressed(normalized)
-                        } ?: normalized
+                    }
+                    sendFailure?.let { failure ->
+                        cleanupFailure = cleanupFailure?.also { it.addSuppressed(failure) } ?: failure
+                    }
+                    receiveFailure?.let { failure ->
+                        cleanupFailure = cleanupFailure?.also { it.addSuppressed(failure) } ?: failure
                     }
                 } finally {
                     closeCompletion.complete(cleanupFailure)
@@ -342,7 +367,7 @@ internal class NoiseSecureRawConnection(
             } else if (waitForOwner) {
                 cleanupFailure = try {
                     withContext(Dispatchers.Default) {
-                        withTimeout(3 * SECURE_V2_CLEANUP_TIMEOUT_MILLIS + 500L) {
+                        withTimeout(2 * SECURE_V2_CLEANUP_TIMEOUT_MILLIS + cipherCleanupTimeoutMillis + 500L) {
                             closeCompletion.await()
                         }
                     }
@@ -360,6 +385,19 @@ internal class NoiseSecureRawConnection(
             return
         }
         cleanupFailure?.let { throw it }
+    }
+
+    private suspend fun destroyCipherWithinDeadline(
+        mutex: Mutex,
+        cipher: NoiseCipherState,
+        timeoutMessage: String,
+    ): Throwable? = try {
+        withTimeout(cipherCleanupTimeoutMillis) {
+            mutex.withLock { cipher.destroy() }
+        }
+        null
+    } catch (cause: Throwable) {
+        normalizeCleanupFailure(cause, timeoutMessage)
     }
 
     private fun normalizeCleanupFailure(cause: Throwable, timeoutMessage: String): Throwable =

@@ -3,6 +3,7 @@ package dev.p2pkit.core.security
 import dev.p2pkit.core.internal.security.noise.NOISE_AEAD_TAG_SIZE_BYTES
 import dev.p2pkit.core.internal.security.noise.NoiseAeadCipher
 import dev.p2pkit.core.internal.security.noise.SECURE_RECORD_HEADER_SIZE_BYTES
+import dev.p2pkit.core.internal.security.noise.SecureRecordFrame
 import java.security.MessageDigest
 import java.security.Provider
 import java.security.Security
@@ -135,19 +136,38 @@ internal fun probeChaCha20Poly1305(provider: Provider): Boolean {
     }
 }
 
+internal fun newPinnedSha256Digest(): MessageDigest {
+    val crypto = platformSecurityCryptography()
+    if (crypto is JceAcceleratedSecurityCryptography) {
+        return crypto.newSha256Digest()
+    }
+    val explicit = selectExplicitSha256Provider("AndroidOpenSSL", "SUN", "SunJCE")
+    if (explicit != null) {
+        return MessageDigest.getInstance("SHA-256", explicit)
+    }
+    val fallback = MessageDigest.getInstance("SHA-256")
+    check(fallback.digest("abc".encodeToByteArray()).contentEquals(SHA256_ABC_EXPECTED)) {
+        "Default JCE SHA-256 provider failed known-answer verification"
+    }
+    fallback.reset()
+    return fallback
+}
+
 internal class JceAcceleratedSecurityCryptography(
     private val delegate: PlatformSecurityCryptography,
     private val aeadProvider: Provider,
-    private val sha256Provider: Provider,
+    internal val sha256Provider: Provider,
 ) : PlatformSecurityCryptography by delegate {
 
     // ThreadLocal.withInitial requires Android API 26; library minSdk is 24.
     private val sha256ThreadLocal: ThreadLocal<MessageDigest> = object : ThreadLocal<MessageDigest>() {
-        override fun initialValue(): MessageDigest = MessageDigest.getInstance("SHA-256", sha256Provider)
+        override fun initialValue(): MessageDigest = newSha256Digest()
     }
 
+    internal fun newSha256Digest(): MessageDigest = MessageDigest.getInstance("SHA-256", sha256Provider)
+
     override fun sha256(bytes: ByteArray): ByteArray {
-        val digest = sha256ThreadLocal.get() ?: MessageDigest.getInstance("SHA-256", sha256Provider)
+        val digest = sha256ThreadLocal.get() ?: newSha256Digest()
         digest.reset()
         return digest.digest(bytes)
     }
@@ -202,6 +222,13 @@ private class JceChaCha20Poly1305Cipher(
         plaintextLength: Int,
     ): ByteArray {
         require(nonce.size == 12) { "ChaCha20-Poly1305 nonce must be 12 bytes" }
+        require(
+            plaintextOffset >= 0 &&
+                plaintextLength >= 0 &&
+                plaintextOffset <= plaintext.size - plaintextLength
+        ) {
+            "Invalid ChaCha20-Poly1305 plaintext slice"
+        }
         val activeCipher = checkNotNull(cipher) { "Noise AEAD cipher is destroyed" }
         val activeKey = checkNotNull(secretKey) { "Noise AEAD cipher is destroyed" }
         activeCipher.init(Cipher.ENCRYPT_MODE, activeKey, IvParameterSpec(nonce))
@@ -220,7 +247,10 @@ private class JceChaCha20Poly1305Cipher(
         plaintextOffset: Int,
         plaintextLength: Int,
     ): ByteArray {
-        val ciphertextLength = plaintextLength + NOISE_AEAD_TAG_SIZE_BYTES
+        val ciphertextLength = validatedFrameCiphertextLength(plaintextLength)
+        require(plaintextOffset >= 0 && plaintextOffset <= plaintext.size - plaintextLength) {
+            "Invalid ChaCha20-Poly1305 plaintext slice"
+        }
         val output = ByteArray(SECURE_RECORD_HEADER_SIZE_BYTES + ciphertextLength)
         encryptIntoLengthPrefixedFrame(
             nonce = nonce,
@@ -244,9 +274,12 @@ private class JceChaCha20Poly1305Cipher(
         outputOffset: Int,
     ): Int {
         require(nonce.size == 12) { "ChaCha20-Poly1305 nonce must be 12 bytes" }
+        val ciphertextLength = validatedFrameCiphertextLength(plaintextLength)
+        require(plaintextOffset >= 0 && plaintextOffset <= plaintext.size - plaintextLength) {
+            "Invalid ChaCha20-Poly1305 plaintext slice"
+        }
         val activeCipher = checkNotNull(cipher) { "Noise AEAD cipher is destroyed" }
         val activeKey = checkNotNull(secretKey) { "Noise AEAD cipher is destroyed" }
-        val ciphertextLength = plaintextLength + NOISE_AEAD_TAG_SIZE_BYTES
         val frameLength = SECURE_RECORD_HEADER_SIZE_BYTES + ciphertextLength
         require(outputOffset >= 0 && outputOffset <= output.size - frameLength) {
             "Insufficient output buffer capacity for secure record frame"
@@ -270,6 +303,17 @@ private class JceChaCha20Poly1305Cipher(
             "ChaCha20-Poly1305 wrote $written bytes, expected $ciphertextLength"
         }
         return frameLength
+    }
+
+    private fun validatedFrameCiphertextLength(plaintextLength: Int): Int {
+        require(plaintextLength >= 0) { "ChaCha20-Poly1305 plaintextLength must be non-negative" }
+        val ciphertextLength = if (plaintextLength > Int.MAX_VALUE - NOISE_AEAD_TAG_SIZE_BYTES) {
+            Int.MAX_VALUE
+        } else {
+            plaintextLength + NOISE_AEAD_TAG_SIZE_BYTES
+        }
+        SecureRecordFrame.validateCiphertextLength(ciphertextLength)
+        return ciphertextLength
     }
 
     override fun decrypt(

@@ -12,21 +12,32 @@ import dev.p2pkit.core.testfixtures.FakeRawConnection
 import dev.p2pkit.core.testfixtures.WireDelivery
 import dev.p2pkit.core.testfixtures.runWireTest
 import dev.p2pkit.core.transport.RawConnection
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 class SecureV2TransportTest {
     private val cryptography: PlatformSecurityCryptography = platformSecurityCryptography()
@@ -571,6 +582,63 @@ class SecureV2TransportTest {
         }
     }
 
+    @Test
+    @OptIn(ExperimentalAtomicApi::class)
+    fun closeDestroysReceiveCipherEvenWhenWriterWedgesOnWriteMutex() = runTest {
+        val raw = WedgedWriteRawConnection()
+        val pump = SingleCollectorRawPump(raw, this)
+        testScheduler.runCurrent()
+        val sendCrypto = DestroyCountingNoiseCryptography(cryptography)
+        val receiveCrypto = DestroyCountingNoiseCryptography(cryptography)
+        val sendCipher = NoiseCipherState(sendCrypto, key = ByteArray(NOISE_AEAD_KEY_SIZE_BYTES) { (it + 1).toByte() })
+        val receiveCipher = NoiseCipherState(
+            receiveCrypto,
+            key = ByteArray(NOISE_AEAD_KEY_SIZE_BYTES) { (it + 65).toByte() },
+        )
+        val secure = NoiseSecureRawConnection(
+            pump = pump,
+            sendCipher = sendCipher,
+            receiveCipher = receiveCipher,
+            cipherCleanupTimeoutMillis = 150L,
+        )
+        val wedgedWrite = launch(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { secure.write("stuck-write".encodeToByteArray()) }
+        }
+        try {
+            assertTrue(raw.writeEntered.isCompleted, "wedged writer must hold writeMutex before close()")
+            assertFalse(wedgedWrite.isCompleted)
+            assertTrue(sendCipher.hasKey())
+            assertTrue(receiveCipher.hasKey())
+
+            val failure = assertFailsWith<NoiseProtocolException> { secure.close() }
+            assertTrue(
+                failure.message?.contains("send cipher") == true,
+                "expected send cipher timeout, got ${failure.message}",
+            )
+            assertEquals(ConnectionState.Closed, raw.state.value)
+            assertEquals(ConnectionState.Closed, secure.state.value)
+            assertFalse(
+                receiveCipher.hasKey(),
+                "receiveCipher must be wiped even when writeMutex is held by a wedged writer",
+            )
+            assertEquals(1, receiveCrypto.destroyCount.load())
+            assertFailsWith<NoiseProtocolException> {
+                receiveCipher.decryptWithAd(ByteArray(0), ByteArray(NOISE_AEAD_TAG_SIZE_BYTES))
+            }
+
+            raw.releaseWrite.complete(Unit)
+            wedgedWrite.join()
+            assertFalse(sendCipher.hasKey(), "sendCipher must also wipe once the wedged writer unwinds")
+            assertEquals(1, sendCrypto.destroyCount.load())
+        } finally {
+            raw.releaseWrite.complete(Unit)
+            wedgedWrite.join()
+            sendCipher.destroy()
+            receiveCipher.destroy()
+            pump.close()
+        }
+    }
+
     private fun generatedKeyPair(): NoiseKeyPair {
         val encoded = cryptography.generateX25519KeyPair()
         val privateKey = encoded.privateKeyBytes()
@@ -604,5 +672,44 @@ private class CopyingRawConnection(
 
     override suspend fun close() {
         delegate.close()
+    }
+}
+
+private class WedgedWriteRawConnection : RawConnection {
+    private val mutableState = MutableStateFlow(ConnectionState.Connected)
+    private val incoming = Channel<ByteArray>(Channel.BUFFERED)
+    val writeEntered = CompletableDeferred<Unit>()
+    val releaseWrite = CompletableDeferred<Unit>()
+
+    override val state: StateFlow<ConnectionState> = mutableState.asStateFlow()
+
+    override suspend fun write(bytes: ByteArray) {
+        writeEntered.complete(Unit)
+        withContext(NonCancellable) { releaseWrite.await() }
+        throw IllegalStateException("wedged writer released after close")
+    }
+
+    override fun read(): Flow<ByteArray> = incoming.receiveAsFlow()
+
+    override suspend fun close() {
+        mutableState.value = ConnectionState.Closed
+        incoming.close()
+    }
+}
+
+@OptIn(ExperimentalAtomicApi::class)
+private class DestroyCountingNoiseCryptography(
+    private val delegate: PlatformSecurityCryptography,
+) : NoiseCryptography by delegate {
+    val destroyCount = AtomicInt(0)
+
+    override fun newChaCha20Poly1305Cipher(key: ByteArray): NoiseAeadCipher? {
+        val inner = delegate.newChaCha20Poly1305Cipher(key) ?: return null
+        return object : NoiseAeadCipher by inner {
+            override fun destroy() {
+                destroyCount.addAndFetch(1)
+                inner.destroy()
+            }
+        }
     }
 }

@@ -97,9 +97,11 @@ internal class SessionEpochManager(
     private var localCloseOwner: SessionCloseOwner? = null
     private var terminalCleanupOwner: SessionCloseOwner? = null
 
+    @kotlin.concurrent.Volatile
     private var connection: RawConnection = initialConnection
     private var events: ReceiveChannel<ProtocolEvent> = initialEvents
     private var readerJob: Job? = initialReaderJob
+    @kotlin.concurrent.Volatile
     private var protocolState: ProtocolSessionState = initialProtocolState
     private var epochToken: ConnectionEpochToken = ConnectionEpochToken()
 
@@ -546,14 +548,17 @@ internal class SessionEpochManager(
                 ) {
                     false
                 } else {
+                    // closeAll latches the dispatcher closed. Reopen only in
+                    // the same commit that installs a live replacement, and
+                    // complete this suspension BEFORE mutating epoch fields so
+                    // cancellation or failure leaves the captured epoch intact
+                    // and avoids double-closing newConnection.
+                    getFileTransferDispatcherIfInitialized()?.reopen()
                     connection = newConnection
                     events = newEvents
                     readerJob = newReaderJob
                     protocolState = newProtocolState
                     epochToken = ConnectionEpochToken()
-                    // closeAll latches the dispatcher closed. Reopen only in
-                    // the same commit that installs a live replacement.
-                    getFileTransferDispatcherIfInitialized()?.reopen()
                     // V0.5.1-RECONNECT-RACE (issue #15): flip to Connected BEFORE
                     // launching the new epoch. `keepAliveLoop` gates its outer
                     // `while` on `_state.value == Connected`; on a multi-thread
