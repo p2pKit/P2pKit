@@ -1,5 +1,6 @@
 package dev.p2pkit.core.transfer
 
+import android.annotation.SuppressLint
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -447,6 +448,7 @@ private fun splitAndroidRawComponents(rawPath: String): List<AndroidPathComponen
         .map { file -> AndroidPathComponent(path = file.path, name = file.name) }
 }
 
+@SuppressLint("SdCardPath") // Recognizes Android's OS-owned /data/data -> /data/user/0 symlink prefix safely.
 private fun rewriteAndroidLegacyDataPrefix(
     components: List<AndroidPathComponent>,
     uid: Int,
@@ -504,6 +506,7 @@ private fun rewriteAndroidLegacyDataPrefix(
     return rewritten
 }
 
+@SuppressLint("SdCardPath") // Allows SELinux EACCES only on OS-owned multi-user ancestor directories.
 internal fun isAllowedAndroidSystemAncestorPath(path: String): Boolean = when {
     path == "/" || path == "/data" || path == "/data/user" || path == "/data/user_de" -> true
     path.startsWith("/data/user/") -> isAsciiDigits(path.substring("/data/user/".length))

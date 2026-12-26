@@ -1,5 +1,6 @@
 package dev.p2pkit.sample.android
 
+import android.annotation.SuppressLint
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -82,6 +83,7 @@ private fun androidStagingLstat(file: File): AndroidStagingLstatResult = try {
     AndroidStagingLstatResult.Failed
 }
 
+@SuppressLint("SdCardPath") // Matches SELinux-restricted OS ancestor prefixes, never constructs app storage paths.
 private fun isRestrictedAndroidSystemParent(path: String): Boolean =
     path == "/" ||
         path == "/data" ||
