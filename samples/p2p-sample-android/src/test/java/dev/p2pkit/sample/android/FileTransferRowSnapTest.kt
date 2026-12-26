@@ -107,6 +107,7 @@ private class SyntheticTransfer(
     initialBytes: Long,
     initialState: FileTransferState
 ) : P2pFileTransfer {
+    override val mimeType: String? = null
     override val peer: Peer = Peer(
         id = PeerId("peer-uita-1"),
         name = "UitaLivePeer",

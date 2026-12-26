@@ -211,7 +211,7 @@ class AdmissionTests(unittest.TestCase):
 
     def test_actual_xctest_inventory_is_closed_and_nonempty(self):
         cases = q.swift_inventory(ROOT)
-        self.assertEqual({k: len(v) for k, v in cases.items()}, {'p2pkit-sample-tests': 99, 'p2pkit-sample-uitests': 25})
+        self.assertEqual({k: len(v) for k, v in cases.items()}, {'p2pkit-sample-tests': 103, 'p2pkit-sample-uitests': 25})
         self.assertLessEqual({
             'SampleFilePreparationTests/testFullBoundaryPresetRunsOffMainAndKeepsIntegrity()',
             'SampleFilePreparationTests/testGenerationAndReadbackCheckCancellationBetweenChunks()',
