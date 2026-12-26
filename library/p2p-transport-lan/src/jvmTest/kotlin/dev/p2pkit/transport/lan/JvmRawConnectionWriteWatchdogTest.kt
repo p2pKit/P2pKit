@@ -20,9 +20,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -161,7 +159,7 @@ class JvmRawConnectionWriteWatchdogTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun staleWatchdogWakeupCannotAbortSubsequentWrite() = runTest {
+    fun staleWatchdogWakeupCannotAbortSubsequentWrite() = runBlocking {
         val write1Entered = CountDownLatch(1)
         val write1Release = CountDownLatch(1)
         val write2Entered = CountDownLatch(1)
@@ -210,7 +208,10 @@ class JvmRawConnectionWriteWatchdogTest {
                 }
             }
         }
-        val watchdogScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        // Drive the watchdog on a dedicated TestCoroutineScheduler under runBlocking so awaiting
+        // real Dispatchers.Default/IO writes never lets runTest auto-advance virtual time early.
+        val watchdogScheduler = TestCoroutineScheduler()
+        val watchdogScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(watchdogScheduler))
         val connection = SocketRawConnection(
             socket = socket,
             writeTimeoutMillis = 50L,
@@ -223,34 +224,34 @@ class JvmRawConnectionWriteWatchdogTest {
             watchPath = null,
             logConn = {},
             logFrame = { _, _, _ -> },
-            nanoTime = { testScheduler.currentTime * 1_000_000L },
+            nanoTime = { watchdogScheduler.currentTime * 1_000_000L },
         )
         try {
             // Write #1 arms the watchdog for generation 1 (deadline = 50ms).
             val write1 = async(Dispatchers.Default) { connection.write(byteArrayOf(1)) }
             assertTrue(write1Entered.await(TEST_BOUND_MS, TimeUnit.MILLISECONDS))
-            runCurrent()
+            watchdogScheduler.runCurrent()
 
             // Write #1 finishes at t = 40ms, then Write #2 starts (generation 2, deadline = 90ms)
             // while Write #1's watchdog delay is still pending for t = 50ms.
-            advanceTimeBy(40L)
-            runCurrent()
+            watchdogScheduler.advanceTimeBy(40L)
+            watchdogScheduler.runCurrent()
             write1Release.countDown()
-            write1.await()
+            withTimeout(TEST_BOUND_MS) { write1.await() }
 
             val write2 = async(Dispatchers.Default) { connection.write(byteArrayOf(2)) }
             assertTrue(write2Entered.await(TEST_BOUND_MS, TimeUnit.MILLISECONDS))
 
             // Write #1's stale watchdog fires at t = 50ms while Write #2 is WRITE_INFLIGHT.
             // Checking generation + writeState atomically under watchdogLock must not abort Write #2.
-            advanceTimeBy(10L)
-            runCurrent()
+            watchdogScheduler.advanceTimeBy(10L)
+            watchdogScheduler.runCurrent()
             assertFalse(socket.isClosed, "stale watchdog from Write #1 must not close Write #2's socket")
             assertEquals(ConnectionState.Connected, connection.state.value)
             assertFalse(write2.isCompleted)
 
             write2Release.countDown()
-            write2.await()
+            withTimeout(TEST_BOUND_MS) { write2.await() }
             assertFalse(socket.isClosed)
             assertEquals(ConnectionState.Connected, connection.state.value)
 
@@ -259,14 +260,14 @@ class JvmRawConnectionWriteWatchdogTest {
             val write3 = async(Dispatchers.Default) { runCatching { connection.write(byteArrayOf(3)) } }
             assertTrue(write3Entered.await(TEST_BOUND_MS, TimeUnit.MILLISECONDS))
 
-            advanceTimeBy(40L)
-            runCurrent()
+            watchdogScheduler.advanceTimeBy(40L)
+            watchdogScheduler.runCurrent()
             assertFalse(socket.isClosed, "stale watchdog from Write #2 must not close Write #3's socket")
             assertEquals(ConnectionState.Connected, connection.state.value)
 
-            advanceTimeBy(10L)
-            runCurrent()
-            val error = assertIs<IOException>(write3.await().exceptionOrNull())
+            watchdogScheduler.advanceTimeBy(10L)
+            watchdogScheduler.runCurrent()
+            val error = assertIs<IOException>(withTimeout(TEST_BOUND_MS) { write3.await() }.exceptionOrNull())
             assertTrue(error.message.orEmpty().contains("timed out"))
             assertTrue(socket.isClosed)
             assertEquals(ConnectionState.Closed, connection.state.value)

@@ -141,6 +141,7 @@ struct ContentView: View {
     @State private var permissionCheckTask: Task<Void, Never>?
     @State private var foregroundRestoreTask: Task<Void, Never>?
     @State private var needsForegroundRestore: Bool = false
+    @State private var foregroundRestoreWaitingForBackgroundStop: Bool = false
     @State private var foregroundRestoreEpoch: Int = 0
 
     // Flow collectors belong to the exact Run, including removed-session
@@ -427,12 +428,13 @@ struct ContentView: View {
                 ))
                 kit?.notifyAppForegrounded()
                 if runLifecycle.phase == .running, let activeKit = kit {
-                    let waitForBackgroundStop = needsForegroundRestore
+                    let waitForBackgroundStop = needsForegroundRestore || foregroundRestoreWaitingForBackgroundStop
                     let shouldRestore = waitForBackgroundStop ||
                         Self.isSettledFeatureStateName(IosSwiftHelpersKt.advertisingStateName(activeKit)) ||
                         Self.isSettledFeatureStateName(IosSwiftHelpersKt.discoveryStateName(activeKit))
                     if shouldRestore {
                         needsForegroundRestore = false
+                        foregroundRestoreWaitingForBackgroundStop = waitForBackgroundStop
                         let epoch = foregroundRestoreEpoch
                         foregroundRestoreTask?.cancel()
                         foregroundRestoreTask = runLifecycle.launchAction { run in
@@ -449,6 +451,7 @@ struct ContentView: View {
                 foregroundRestoreEpoch += 1
                 foregroundRestoreTask?.cancel()
                 foregroundRestoreTask = nil
+                foregroundRestoreWaitingForBackgroundStop = false
                 if kit != nil, let run = runLifecycle.current, runLifecycle.acceptsWork(run) {
                     needsForegroundRestore = true
                 }
@@ -1078,6 +1081,7 @@ struct ContentView: View {
         defer {
             if foregroundRestoreEpoch == epoch {
                 foregroundRestoreTask = nil
+                foregroundRestoreWaitingForBackgroundStop = false
             }
         }
         let outcome = await Self.restoreForegroundFeatures(
@@ -1188,6 +1192,7 @@ struct ContentView: View {
         sendingFileSessionIds = []
         inFlightOfferDecisions = []
         needsForegroundRestore = false
+        foregroundRestoreWaitingForBackgroundStop = false
         foregroundRestoreTask?.cancel()
         foregroundRestoreTask = nil
         browserEverReady = false
@@ -2721,6 +2726,7 @@ struct ContentView: View {
         sendingFileSessionIds = []
         inFlightOfferDecisions = []
         needsForegroundRestore = false
+        foregroundRestoreWaitingForBackgroundStop = false
         foregroundRestoreTask?.cancel()
         foregroundRestoreTask = nil
         isManualDialing = false
@@ -2738,6 +2744,7 @@ struct ContentView: View {
         foregroundRestoreTask?.cancel()
         foregroundRestoreTask = nil
         needsForegroundRestore = false
+        foregroundRestoreWaitingForBackgroundStop = false
         // SampleRunLifecycle closes/cancels native observers after this
         // synchronous snapshot; their handles remain in the Run until drained.
         fileOfferIdsBySession = [:]

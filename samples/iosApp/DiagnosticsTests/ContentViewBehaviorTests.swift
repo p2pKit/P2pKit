@@ -187,6 +187,7 @@ final class ContentViewBehaviorTests: XCTestCase {
         ))
     }
 
+    @MainActor
     func testRestoreForegroundFeaturesSkipsAlreadyActiveFeatureWithoutBackgroundStop() async {
         var events: [String] = []
         var sleepCalls = 0

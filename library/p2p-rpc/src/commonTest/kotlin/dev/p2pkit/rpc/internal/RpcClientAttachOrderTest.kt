@@ -202,7 +202,7 @@ class RpcClientAttachOrderTest {
             replayIncoming = 1,
         )
         // Pre-populate an inbound frame so SessionRpcLink.start()'s UNDISPATCHED collector delivers it immediately.
-        val unexpected = WireMessage(WireKind.Invoke, TEST_REQUEST, TEST_INCARNATION, "unexpected", 1)
+        val unexpected = WireMessage(WireKind.Hello, TEST_REQUEST)
         assertTrue(earlySession.incoming.tryEmit(P2pMessage.Binary(RpcWire.encode(unexpected))))
 
         val trustStore = LocalTestTrustStore().apply { pins = setOf(hostPin) }

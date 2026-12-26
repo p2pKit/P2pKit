@@ -549,16 +549,19 @@ def run(component=COMPONENT, *, released=None, environment=None):
         failed, code = None, 125
         try:
             account = pwd.getpwuid(os.getuid())
-            run_env = {**env, 'USER': account.pw_name, 'LOGNAME': account.pw_name,
+            run_env = {**env, 'HOME': account.pw_dir, 'USER': account.pw_name, 'LOGNAME': account.pw_name,
                        'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUNBUFFERED': '1'}
             remaining = dependency_deadline(env) - time.monotonic() - 450
             require(remaining > 0, 'DEPENDENCY_DEADLINE')
             remaining = min(10800, remaining)
+            reports = ROOT / 'build/reports/dependency-generation'
+            reports.parent.mkdir(parents=True, exist_ok=True)
             require(not cancelled.is_set(), 'CANCELLED')
             outcome = evidence.run_command(command(env, 'dependency-generate'), cwd=ROOT, environment=run_env,
-                private=ROOT / 'build/reports/dependency-generation', timeout=remaining, cancelled=cancelled.is_set)
+                private=reports, timeout=remaining, cancelled=cancelled.is_set)
+            private.write_json(reports / 'result.json', outcome)
             code = 0 if outcome['code'] == 'PASS' else 1
-            require(outcome['cleanupKnown'] and outcome['capturesClosed'], 'DEPENDENCY_CLEANUP')
+            require(outcome['cleanupKnown'] and outcome['capturesClosed'], 'GENERATION_CLEANUP')
         except BaseException as error:
             failed = error
         finally:
@@ -572,6 +575,7 @@ def run(component=COMPONENT, *, released=None, environment=None):
                 signal.signal(sig, handler)
         if failed is not None:
             raise failed
+        print('CI_TERMINAL FINALIZED ' + ('PASS' if code == 0 else 'COMPONENT_FAILED'))
         return code
     script = command_bytes(directory)
     command_path = directory / 'native.command'
@@ -642,36 +646,6 @@ def run(component=COMPONENT, *, released=None, environment=None):
         outcome = release_outcome(Path(released['directory']))
         require((0 if outcome['code'] == 'PASS' else 1) == code, 'RESULT_IDENTITY')
         return outcome
-    if generating and platform.system() == 'Linux' and env.get('RUNNER_OS') == 'Linux':
-        cancelled = threading.Event()
-        previous = {sig: signal.signal(sig, lambda _s, _f: cancelled.set()) for sig in (signal.SIGINT, signal.SIGTERM)}
-        failed, code = None, 125
-        try:
-            account = pwd.getpwuid(os.getuid())
-            run_env = {**env, 'USER': account.pw_name, 'LOGNAME': account.pw_name,
-                       'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUNBUFFERED': '1'}
-            remaining = dependency_deadline(env) - time.monotonic() - 450
-            require(remaining > 0, 'DEPENDENCY_DEADLINE')
-            remaining = min(10800, remaining)
-            require(not cancelled.is_set(), 'CANCELLED')
-            outcome = evidence.run_command(command(env, 'dependency-generate'), cwd=ROOT, environment=run_env,
-                private=ROOT / 'build/reports/dependency-generation', timeout=remaining, cancelled=cancelled.is_set)
-            code = 0 if outcome['code'] == 'PASS' else 1
-            require(outcome['cleanupKnown'] and outcome['capturesClosed'], 'DEPENDENCY_CLEANUP')
-        except BaseException as error:
-            failed = error
-        finally:
-            try:
-                finish_source(component, source, before)
-                require(time.monotonic() < outer_end - 30, 'WRAPPER_DEADLINE')
-                require(not cancelled.is_set(), 'CANCELLED')
-            except BaseException as error:
-                failed = failed or error
-            for sig, handler in previous.items():
-                signal.signal(sig, handler)
-        if failed is not None:
-            raise failed
-        return code
     print('CI_TERMINAL FINALIZED ' + ('PASS' if code == 0 else 'COMPONENT_FAILED'))
     return code
 

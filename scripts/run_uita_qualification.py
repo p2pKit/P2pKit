@@ -1395,13 +1395,13 @@ def run_ios_x86sim_flow(drv: UiDriver, peer_cli: PeerClient, peer_info: Dict[str
     # 8. Clean Stop — scroll back to headerSection so Status: Stopped, Start, and cleared debug are visible
     drv.tap_ios_button_reliably("Stop", wait_disappear=True)
     drv.wait_for_text("Start", timeout=20.0)
-    drv.wait_for_text("Status: Stopped", timeout=15.0)
     for _ in range(8):
         node = drv.find_node(contains="DEVELOPMENT MODE")
         center = node_center(node) if node is not None else None
         if center is not None and center[1] >= 100:
             break
         drv.scroll_up()
+    drv.wait_for_text("Status: Stopped", timeout=15.0)
     time.sleep(2.5)
     drv.snap("10-stopped")
     drv.record("clean-stop-teardown", True, "iOS sample stopped cleanly")
