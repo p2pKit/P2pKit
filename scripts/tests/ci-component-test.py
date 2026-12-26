@@ -1550,6 +1550,42 @@ class TerminalDependencyTests(unittest.TestCase):
         self.assertNotIn('GITHUB_TOKEN', native)
         self.assertEqual(self.T.PROFILES['dependency-generate'], ('modular-dependency-generate', 10800))
 
+    def test_linux_dependency_generate_admits_darwinkit_and_bypasses_appkit(self):
+        T = self.T
+        source = dict(commit='c' * 40, tree='d' * 40)
+        with tempfile.TemporaryDirectory(prefix='terminal-generator-linux-') as tmp, ExitStack() as stack:
+            root = Path(tmp).resolve(); candidate = root / 'candidate'; candidate.mkdir()
+            env = {
+                **self.environment(root),
+                'RUNNER_OS': 'Linux',
+                'RUNNER_ARCH': 'X64',
+                'DARWINKIT_IOS_ALL_ACTIVE': '1',
+                'XTOOL_KONAN_TARGET': 'all_ios',
+                'GH_TOKEN': 'PRIVATE_TOKEN',
+            }
+            stack.enter_context(patch.object(T, 'ROOT', candidate))
+            stack.enter_context(patch.dict(T.os.environ, env, clear=True))
+            stack.enter_context(patch.object(T.time, 'monotonic', return_value=100))
+            stack.enter_context(patch.object(T.platform, 'system', return_value='Linux'))
+            stack.enter_context(patch.object(T.platform, 'machine', return_value='x86_64'))
+            stack.enter_context(patch.object(T, 'validate_config'))
+            stack.enter_context(patch.object(T, 'begin_source', return_value=(source, {})))
+            stack.enter_context(patch.object(T, 'finish_source'))
+            popen = stack.enter_context(patch.object(T.subprocess, 'Popen'))
+            self.assertIn('DARWINKIT_IOS_ALL_ACTIVE', T.allowed_environment('dependency-generate'))
+            self.assertIn('XTOOL_KONAN_TARGET', T.allowed_environment('dependency-generate'))
+            def execute(argv, **kwargs):
+                self.assertEqual(argv, T.command(env, 'dependency-generate'))
+                self.assertEqual(kwargs['cwd'], candidate)
+                self.assertEqual(kwargs['environment']['DARWINKIT_IOS_ALL_ACTIVE'], '1')
+                self.assertEqual(kwargs['environment']['XTOOL_KONAN_TARGET'], 'all_ios')
+                self.assertNotIn('GH_TOKEN', kwargs['environment'])
+                return dict(code='PASS', cleanupKnown=True, capturesClosed=True, exitCode=0)
+            executed = stack.enter_context(patch.object(T.evidence, 'run_command', side_effect=execute))
+            self.assertEqual(T.run('dependency-generate'), 0)
+            self.assertEqual(executed.call_count, 1)
+            popen.assert_not_called()
+
 
 class TerminalReleaseTests(unittest.TestCase):
     @classmethod

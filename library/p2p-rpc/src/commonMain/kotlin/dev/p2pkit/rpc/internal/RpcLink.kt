@@ -141,6 +141,22 @@ internal class SessionRpcLink(
 
     fun start(onMessage: suspend (WireMessage) -> Unit, onClosed: suspend () -> Unit) {
         check(started.compareAndSet(false, true))
+        // Start the terminal state watcher FIRST (UNDISPATCHED) so its finally { onClosed() }
+        // is already registered if an immediate replayed incoming frame cancels scope during start().
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                session.state.collect { state ->
+                    if (state == ConnectionState.Closed || state == ConnectionState.Failed) closeFromWorker()
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    closeFromWorker()
+                    try { onClosed() } catch (_: Exception) {
+                        failureState.compareAndSet(null, RpcFailureKind.NotConnected)
+                    }
+                }
+            }
+        }
         // UNDISPATCHED makes subscription part of construction, before HELLO/readiness/publication.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
@@ -229,20 +245,6 @@ internal class SessionRpcLink(
                 }
             } finally {
                 withContext(NonCancellable) { closeFromWorker() }
-            }
-        }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                session.state.collect { state ->
-                    if (state == ConnectionState.Closed || state == ConnectionState.Failed) closeFromWorker()
-                }
-            } finally {
-                withContext(NonCancellable) {
-                    closeFromWorker()
-                    try { onClosed() } catch (_: Exception) {
-                        failureState.compareAndSet(null, RpcFailureKind.NotConnected)
-                    }
-                }
             }
         }
         owner.invokeOnCompletion { wake.cancel() }

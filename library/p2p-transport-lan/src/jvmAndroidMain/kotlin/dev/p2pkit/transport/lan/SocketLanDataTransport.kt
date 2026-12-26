@@ -275,7 +275,7 @@ internal class SocketLanDataTransport<BindCtx, DialSession, DialCandidateCtx, Ro
             "data",
             "server bound: ${sock.localSocketAddress} (policy-filtered wildcard, port=${sock.localPort})"
         )
-        Result.success(Unit)
+        return Result.success(Unit)
     }
 
     override fun canConnect(peer: InternalPeer): Boolean =

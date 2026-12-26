@@ -186,4 +186,25 @@ final class ContentViewBehaviorTests: XCTestCase {
             activeTransferKeys: []
         ))
     }
+
+    func testRestoreForegroundFeaturesSkipsAlreadyActiveFeatureWithoutBackgroundStop() async {
+        var events: [String] = []
+        var sleepCalls = 0
+        let outcome = await ContentView.restoreForegroundFeatures(
+            isCurrent: { true },
+            advertisingStateName: { "Active" },
+            discoveryStateName: { "Failed" },
+            startAdvertising: { events.append("startAdvertising") },
+            startDiscovery: { events.append("startDiscovery") },
+            waitForBackgroundStop: false,
+            sleep: { sleepCalls += 1 },
+            maxSettlePolls: 5
+        )
+        XCTAssertEqual(sleepCalls, 0)
+        XCTAssertEqual(events, ["startDiscovery"])
+        XCTAssertFalse(outcome.advertisingRestored)
+        XCTAssertNil(outcome.advertisingError)
+        XCTAssertTrue(outcome.discoveryRestored)
+        XCTAssertNil(outcome.discoveryError)
+    }
 }

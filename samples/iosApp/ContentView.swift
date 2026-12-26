@@ -427,7 +427,8 @@ struct ContentView: View {
                 ))
                 kit?.notifyAppForegrounded()
                 if runLifecycle.phase == .running, let activeKit = kit {
-                    let shouldRestore = needsForegroundRestore ||
+                    let waitForBackgroundStop = needsForegroundRestore
+                    let shouldRestore = waitForBackgroundStop ||
                         Self.isSettledFeatureStateName(IosSwiftHelpersKt.advertisingStateName(activeKit)) ||
                         Self.isSettledFeatureStateName(IosSwiftHelpersKt.discoveryStateName(activeKit))
                     if shouldRestore {
@@ -435,7 +436,12 @@ struct ContentView: View {
                         let epoch = foregroundRestoreEpoch
                         foregroundRestoreTask?.cancel()
                         foregroundRestoreTask = runLifecycle.launchAction { run in
-                            await restoreAfterForeground(kit: activeKit, run: run, epoch: epoch)
+                            await restoreAfterForeground(
+                                kit: activeKit,
+                                run: run,
+                                epoch: epoch,
+                                waitForBackgroundStop: waitForBackgroundStop
+                            )
                         }
                     }
                 }
@@ -932,103 +938,126 @@ struct ContentView: View {
         discoveryStateName: () -> String,
         startAdvertising: () async throws -> Void,
         startDiscovery: () async throws -> Void,
+        waitForBackgroundStop: Bool = true,
         sleep: () async throws -> Void = {
             try await Task.sleep(nanoseconds: 50_000_000)
         },
         maxSettlePolls: Int = 100
     ) async -> ForegroundRestoreOutcome {
-        var advertisingPolls = 0
-        while !isSettledFeatureStateName(advertisingStateName()) && advertisingPolls < maxSettlePolls {
-            guard isCurrent(), !Task.isCancelled else {
-                return ForegroundRestoreOutcome(
-                    advertisingRestored: false,
-                    advertisingError: nil,
-                    discoveryRestored: false,
-                    discoveryError: nil
-                )
-            }
-            do {
-                try await sleep()
-            } catch {
-                return ForegroundRestoreOutcome(
-                    advertisingRestored: false,
-                    advertisingError: nil,
-                    discoveryRestored: false,
-                    discoveryError: nil
-                )
-            }
-            advertisingPolls += 1
-        }
-        guard isCurrent(), !Task.isCancelled else {
-            return ForegroundRestoreOutcome(
-                advertisingRestored: false,
-                advertisingError: nil,
-                discoveryRestored: false,
-                discoveryError: nil
-            )
-        }
-
         var advertisingRestored = false
         var advertisingError: Error?
-        do {
-            try await startAdvertising()
-            advertisingRestored = true
-        } catch is CancellationError {
-            return ForegroundRestoreOutcome(
-                advertisingRestored: false,
-                advertisingError: nil,
-                discoveryRestored: false,
-                discoveryError: nil
-            )
-        } catch {
-            advertisingError = error
+        var shouldStartAdvertising = true
+        if !waitForBackgroundStop {
+            let initialAdvertising = advertisingStateName()
+            if initialAdvertising == "Active" || initialAdvertising == "Starting" {
+                shouldStartAdvertising = false
+            }
         }
-
-        var discoveryPolls = 0
-        while !isSettledFeatureStateName(discoveryStateName()) && discoveryPolls < maxSettlePolls {
+        if shouldStartAdvertising {
+            var advertisingPolls = 0
+            while (waitForBackgroundStop ? !isSettledFeatureStateName(advertisingStateName()) : advertisingStateName() == "Stopping") &&
+                advertisingPolls < maxSettlePolls {
+                guard isCurrent(), !Task.isCancelled else {
+                    return ForegroundRestoreOutcome(
+                        advertisingRestored: false,
+                        advertisingError: nil,
+                        discoveryRestored: false,
+                        discoveryError: nil
+                    )
+                }
+                do {
+                    try await sleep()
+                } catch {
+                    return ForegroundRestoreOutcome(
+                        advertisingRestored: false,
+                        advertisingError: nil,
+                        discoveryRestored: false,
+                        discoveryError: nil
+                    )
+                }
+                advertisingPolls += 1
+            }
             guard isCurrent(), !Task.isCancelled else {
                 return ForegroundRestoreOutcome(
-                    advertisingRestored: advertisingRestored,
-                    advertisingError: advertisingError,
+                    advertisingRestored: false,
+                    advertisingError: nil,
                     discoveryRestored: false,
                     discoveryError: nil
                 )
             }
-            do {
-                try await sleep()
-            } catch {
-                return ForegroundRestoreOutcome(
-                    advertisingRestored: advertisingRestored,
-                    advertisingError: advertisingError,
-                    discoveryRestored: false,
-                    discoveryError: nil
-                )
+            if waitForBackgroundStop || isSettledFeatureStateName(advertisingStateName()) {
+                do {
+                    try await startAdvertising()
+                    advertisingRestored = true
+                } catch is CancellationError {
+                    return ForegroundRestoreOutcome(
+                        advertisingRestored: false,
+                        advertisingError: nil,
+                        discoveryRestored: false,
+                        discoveryError: nil
+                    )
+                } catch {
+                    advertisingError = error
+                }
             }
-            discoveryPolls += 1
-        }
-        guard isCurrent(), !Task.isCancelled else {
-            return ForegroundRestoreOutcome(
-                advertisingRestored: advertisingRestored,
-                advertisingError: advertisingError,
-                discoveryRestored: false,
-                discoveryError: nil
-            )
         }
 
         var discoveryRestored = false
         var discoveryError: Error?
-        do {
-            try await startDiscovery()
-            discoveryRestored = true
-        } catch is CancellationError {
-            return ForegroundRestoreOutcome(
-                advertisingRestored: advertisingRestored,
-                advertisingError: advertisingError,
-                discoveryRestored: false,
-                discoveryError: nil
-            )
-        } catch {
-            discoveryError = error
+        var shouldStartDiscovery = true
+        if !waitForBackgroundStop {
+            let initialDiscovery = discoveryStateName()
+            if initialDiscovery == "Active" || initialDiscovery == "Starting" {
+                shouldStartDiscovery = false
+            }
+        }
+        if shouldStartDiscovery {
+            var discoveryPolls = 0
+            while (waitForBackgroundStop ? !isSettledFeatureStateName(discoveryStateName()) : discoveryStateName() == "Stopping") &&
+                discoveryPolls < maxSettlePolls {
+                guard isCurrent(), !Task.isCancelled else {
+                    return ForegroundRestoreOutcome(
+                        advertisingRestored: advertisingRestored,
+                        advertisingError: advertisingError,
+                        discoveryRestored: false,
+                        discoveryError: nil
+                    )
+                }
+                do {
+                    try await sleep()
+                } catch {
+                    return ForegroundRestoreOutcome(
+                        advertisingRestored: advertisingRestored,
+                        advertisingError: advertisingError,
+                        discoveryRestored: false,
+                        discoveryError: nil
+                    )
+                }
+                discoveryPolls += 1
+            }
+            guard isCurrent(), !Task.isCancelled else {
+                return ForegroundRestoreOutcome(
+                    advertisingRestored: advertisingRestored,
+                    advertisingError: advertisingError,
+                    discoveryRestored: false,
+                    discoveryError: nil
+                )
+            }
+            if waitForBackgroundStop || isSettledFeatureStateName(discoveryStateName()) {
+                do {
+                    try await startDiscovery()
+                    discoveryRestored = true
+                } catch is CancellationError {
+                    return ForegroundRestoreOutcome(
+                        advertisingRestored: advertisingRestored,
+                        advertisingError: advertisingError,
+                        discoveryRestored: false,
+                        discoveryError: nil
+                    )
+                } catch {
+                    discoveryError = error
+                }
+            }
         }
 
         return ForegroundRestoreOutcome(
@@ -1040,7 +1069,12 @@ struct ContentView: View {
     }
 
     @MainActor
-    private func restoreAfterForeground(kit activeKit: P2pKit, run: SampleRunLifecycle.Run, epoch: Int) async {
+    private func restoreAfterForeground(
+        kit activeKit: P2pKit,
+        run: SampleRunLifecycle.Run,
+        epoch: Int,
+        waitForBackgroundStop: Bool
+    ) async {
         defer {
             if foregroundRestoreEpoch == epoch {
                 foregroundRestoreTask = nil
@@ -1055,7 +1089,8 @@ struct ContentView: View {
             advertisingStateName: { IosSwiftHelpersKt.advertisingStateName(activeKit) },
             discoveryStateName: { IosSwiftHelpersKt.discoveryStateName(activeKit) },
             startAdvertising: { try await activeKit.startAdvertising() },
-            startDiscovery: { try await activeKit.startDiscovery() }
+            startDiscovery: { try await activeKit.startDiscovery() },
+            waitForBackgroundStop: waitForBackgroundStop
         )
         guard runLifecycle.acceptsWork(run),
               runLifecycle.phase == .running,

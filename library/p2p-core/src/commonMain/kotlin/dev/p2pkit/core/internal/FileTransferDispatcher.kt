@@ -1799,31 +1799,35 @@ internal class FileTransferDispatcher(
             reason,
             cause
         )
-        val changed = terminalizeOutgoing(
-            removed,
-            FileTransferState.Failed(error),
-            "changed prepared source ${handle.transferId}"
-        )
-        try {
-            if (changed) {
-                wire.sendBestEffort(
-                    "SOURCE_CHANGED FILE_RESULT for ${handle.transferId}",
-                    entry.writeEpoch
-                ) { connection ->
-                    protocol.sendFileResult(
-                        connection,
-                        SecureFileResult(
-                            handle.transferId,
-                            FileResultCode.SOURCE_CHANGED,
-                            FileTransferPhase.SOURCE_READ,
-                            "prepared source changed"
+        withContext(NonCancellable) {
+            try {
+                removed.cancelTimers()
+                val changed = terminalizeOutgoing(
+                    removed,
+                    FileTransferState.Failed(error),
+                    "changed prepared source ${handle.transferId}"
+                )
+                if (changed) {
+                    wire.sendCleanupBestEffort(
+                        "SOURCE_CHANGED FILE_RESULT for ${handle.transferId}",
+                        entry.writeEpoch
+                    ) { connection ->
+                        protocol.sendFileResult(
+                            connection,
+                            SecureFileResult(
+                                handle.transferId,
+                                FileResultCode.SOURCE_CHANGED,
+                                FileTransferPhase.SOURCE_READ,
+                                "prepared source changed"
+                            )
                         )
-                    )
+                    }
                 }
+            } finally {
+                removed.cancelJobs()
             }
-        } finally {
-            removed.cancelJobs()
         }
+        currentCoroutineContext().ensureActive()
     }
 
     private suspend fun beginIncomingFinalization(

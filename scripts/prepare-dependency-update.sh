@@ -32,7 +32,14 @@ else
         --init-script gradle/dependency-submission-verification.init.gradle
 fi
 run_phase INTEGRITY scripts/check-dependency-verification.sh
-run_phase STRICT ./gradlew verifyBuildPluginSecurityFloors help --dependency-verification=strict --no-daemon --console=plain
+if [[ "${DARWINKIT_IOS_ALL_ACTIVE:-}" == 1 ]]; then
+    (
+        unset DARWINKIT_IOS_ALL_ACTIVE XTOOL_WORK XTOOL_KONAN_TARGET XTOOL_KONAN_TARGETS
+        run_phase STRICT ./gradlew verifyBuildPluginSecurityFloors help --dependency-verification=strict --no-daemon --console=plain
+    )
+else
+    run_phase STRICT ./gradlew verifyBuildPluginSecurityFloors help --dependency-verification=strict --no-daemon --console=plain
+fi
 # A complete lock-only refresh can reuse identical accepted metadata/policy.
 # Scope this default to the curator only, after every required writer/strict
 # phase succeeds. Standalone curation still rejects an empty artifact delta;

@@ -184,7 +184,14 @@ let offers: [P2pFileOffer] = IosSwiftHelpersKt.pendingFileOffersSnapshot(session
   - `durableFileDestination(targetPath: String, stagingDirectoryPath: String, minimumFreeSpaceBytes: Long)`
     adds app-owned same-filesystem staging directory parity with JVM and
     Android, including verified handling of Darwin root-owned system prefix
-    aliases (`/var`, `/tmp`, `/etc`).
+    aliases (`/var`, `/tmp`, `/etc`). All three `durableFileDestination` iOS
+    factories carry `@Throws(Exception::class)` for Swift `try` bridging.
+- **Organization-LAN RPC (`p2p-rpc`) Swift interop**:
+  - `RpcEndpoint(address, port)` and `RpcInvitation.parse(qr)` now carry
+    `@Throws(IllegalArgumentException::class)` so direct Swift callers receive
+    catchable `throws` errors via `try` instead of aborting on invalid inputs
+    (Kotlin and JVM call sites remain unchanged because
+    `IllegalArgumentException` is unchecked).
 
 ### Diagnostic `toString()` and value equality (`p2p-core`)
 
