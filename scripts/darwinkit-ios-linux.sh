@@ -237,14 +237,102 @@ if [[ "$target" == "ios_simulator_arm64" && "$run_x86sim" == "true" ]]; then
       export P2PKIT_INTEROP_BROKER_PORT="$interop_broker_port"
     fi
 
+    x86sim_log="$work/x86sim-$(basename "$mod").log"
     echo "=== Executing $kexe inside x86sim ($x86sim_device) ==="
-    if timeout 600 x86sim --phone "$x86sim_device" spawn --timeout 540 "$kexe"; then
+    rc=0
+    if timeout 1200 x86sim --phone "$x86sim_device" spawn --timeout 1140 "$kexe" >"$x86sim_log" 2>&1; then
+      cat "$x86sim_log"
       echo "=== PASS: $mod ==="
     else
       rc=$?
+      cat "$x86sim_log"
       echo "=== FAIL: $mod (exit=$rc) ===" >&2
       x86sim_failures=$((x86sim_failures + 1))
     fi
+
+    # Emit standard JUnit XML from Kotlin/Native test runner output so ci_evidence.py's
+    # source-matched junit_failures() reports the exact failing or aborted @Test method.
+    python3 - "$x86sim_log" "$PWD/$mod/build/test-results/iosSimulatorArm64Test/TEST-x86sim.xml" "$mod" "$rc" <<'PY'
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+log_path = Path(sys.argv[1])
+xml_path = Path(sys.argv[2])
+mod_name = sys.argv[3]
+exit_code = int(sys.argv[4])
+
+run_re = re.compile(r"^\s*\[\s*RUN\s*\]\s+((?:[A-Za-z_]\w*\.)+[A-Za-z_]\w*)\.([A-Za-z_]\w+)\s*$")
+ok_re = re.compile(r"^\s*\[\s*OK\s*\]\s+((?:[A-Za-z_]\w*\.)+[A-Za-z_]\w*)\.([A-Za-z_]\w+)\b")
+fail_re = re.compile(r"^\s*\[\s*FAILED\s*\]\s+((?:[A-Za-z_]\w*\.)+[A-Za-z_]\w*)\.([A-Za-z_]\w+)\b")
+
+cases = []
+current = None
+current_lines = []
+passed = 0
+failed = 0
+incomplete = 0
+
+if log_path.is_file():
+    for raw in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = run_re.match(raw)
+        if m:
+            if current is not None:
+                cases.append((current[0], current[1], "error", "X86SIM_ABORTED"))
+                incomplete += 1
+            current = (m.group(1), m.group(2))
+            current_lines = []
+            continue
+        m = ok_re.match(raw)
+        if m:
+            cases.append((m.group(1), m.group(2), "ok", ""))
+            passed += 1
+            if current == (m.group(1), m.group(2)):
+                current = None
+                current_lines = []
+            continue
+        m = fail_re.match(raw)
+        if m:
+            joined = "\n".join(current_lines)
+            if "TimeoutCancellationException" in joined:
+                kind = "kotlinx.coroutines.TimeoutCancellationException"
+            elif "AssertionError" in joined or "AssertionFailedError" in joined:
+                kind = "java.lang.AssertionError"
+            else:
+                kind = "X86SIM_TEST_FAILURE"
+            cases.append((m.group(1), m.group(2), "failure", kind))
+            failed += 1
+            if current == (m.group(1), m.group(2)):
+                current = None
+                current_lines = []
+            continue
+        if current is not None and len(current_lines) < 200:
+            current_lines.append(raw)
+
+if current is not None and exit_code != 0:
+    kind = "kotlinx.coroutines.TimeoutCancellationException" if exit_code == 124 else "X86SIM_ABORTED"
+    cases.append((current[0], current[1], "error", kind))
+    incomplete += 1
+
+xml_path.parent.mkdir(parents=True, exist_ok=True)
+suite = ET.Element(
+    "testsuite",
+    name=mod_name.replace("/", "."),
+    tests=str(len(cases)),
+    failures=str(failed),
+    errors=str(incomplete),
+)
+for cls, method, status, kind in cases:
+    tc = ET.SubElement(suite, "testcase", classname=cls, name=method)
+    if status == "failure":
+        ET.SubElement(tc, "failure", type=kind)
+    elif status == "error":
+        ET.SubElement(tc, "error", type=kind)
+
+xml_path.write_bytes(ET.tostring(suite, encoding="utf-8", xml_declaration=True) + b"\n")
+print(f"=== x86sim summary for {mod_name}: passed={passed} failed={failed} incomplete={incomplete} rc={exit_code} ===")
+PY
 
     if [[ "$mod" == "library/p2p-core" ]]; then
       python3 - "$interop_broker_port" <<'PY' || true

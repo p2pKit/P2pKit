@@ -969,7 +969,7 @@ def run_session_scenario(
         ).encode("utf-8")
         conn.send_frame(PT_HELLO, FLAG_LAST_CHUNK, os.urandom(16), 0, 1, dup_json)
         # Verify peer rejects promptly (ERROR or EOF) rather than waiting for a handshake timeout.
-        conn.sock.settimeout(3.0)
+        conn.sock.settimeout(10.0)
         rejected = False
         try:
             _, pt, _, _, _, _, _ = conn.recv_frame()

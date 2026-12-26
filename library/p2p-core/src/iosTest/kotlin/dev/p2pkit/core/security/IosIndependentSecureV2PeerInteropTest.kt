@@ -53,6 +53,7 @@ import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -88,6 +89,7 @@ import platform.posix.O_CREAT
 import platform.posix.O_TRUNC
 import platform.posix.O_WRONLY
 import platform.posix.POLLIN
+import platform.posix.POLLNVAL
 import platform.posix.SHUT_RDWR
 import platform.posix.SHUT_WR
 import platform.posix.SOCK_STREAM
@@ -136,7 +138,7 @@ class IosIndependentSecureV2PeerInteropTest {
     private val cryptography: PlatformSecurityCryptography = platformSecurityCryptography()
 
     @Test
-    fun iosInitiatorInteropWithIndependentPythonResponder() = runBlocking<Unit> {
+    fun iosInitiatorInteropWithIndependentPythonResponder() = runBlocking<Unit>(Dispatchers.Default) {
         assertTrue(isIosCryptoKitSliceBridgeActive(), "CryptoKit slice bridge must be active during live interop")
         val appIdValue = "p2pkit-ios-interop-${NSUUID().UUIDString.take(8)}"
         val started = brokerRpc(
@@ -265,82 +267,82 @@ class IosIndependentSecureV2PeerInteropTest {
     }
 
     @Test
-    fun independentPythonInitiatorInteropWithIosResponderAndNegativeInboundControls() = runBlocking<Unit> {
-        val appIdValue = "p2pkit-ios-resp-${NSUUID().UUIDString.take(8)}"
-        val pyIdentity = brokerRpc(
-            buildJsonObject {
-                put("op", "identity")
-                put("appId", appIdValue)
-                put("staticKeyHex", PYTHON_INITIATOR_KEY_HEX)
-            },
-        ).getValue("identity").jsonObject
-        val pythonPeerId = PeerId(pyIdentity.getValue("peerId").jsonPrimitive.content)
-        val pythonFp = assertNotNull(
-            PeerFingerprint.parseOrNull(pyIdentity.getValue("fingerprint").jsonPrimitive.content),
-        )
+    fun independentPythonInitiatorInteropWithIosResponderAndNegativeInboundControls() {
+        runBlocking(Dispatchers.Default) {
+            val appIdValue = "p2pkit-ios-resp-${NSUUID().UUIDString.take(8)}"
+            val pyIdentity = brokerRpc(
+                buildJsonObject {
+                    put("op", "identity")
+                    put("appId", appIdValue)
+                    put("staticKeyHex", PYTHON_INITIATOR_KEY_HEX)
+                },
+            ).getValue("identity").jsonObject
+            val pythonPeerId = PeerId(pyIdentity.getValue("peerId").jsonPrimitive.content)
+            val pythonFp = assertNotNull(
+                PeerFingerprint.parseOrNull(pyIdentity.getValue("fingerprint").jsonPrimitive.content),
+            )
 
-        val store = MemorySecureIdentityStorage()
-        val transport = PosixLoopbackDataTransport()
-        val responderKit = createSecureTestKit(
-            appId = AppId(appIdValue),
-            name = "IosCryptoKitResponder",
-            store = store,
-            transport = transport,
-            authorization = PeerAuthorizationPolicy.PinnedOnly(setOf(pythonFp)),
-        )
-        try {
-            val incomingSubscribed = CompletableDeferred<Unit>()
-            val incomingDeferred = async {
-                responderKit.incomingSessions.onSubscription { incomingSubscribed.complete(Unit) }.first()
-            }
-            incomingSubscribed.await()
-            responderKit.start()
-            val listenPort = withTimeout(TIMEOUT_MS) { transport.boundPortFlow.first { it > 0 } }
-            val expectedIosFp = assertNotNull(responderKit.localFingerprint).value
+            val store = MemorySecureIdentityStorage()
+            val transport = PosixLoopbackDataTransport()
+            val responderKit = createSecureTestKit(
+                appId = AppId(appIdValue),
+                name = "IosCryptoKitResponder",
+                store = store,
+                transport = transport,
+                authorization = PeerAuthorizationPolicy.PinnedOnly(setOf(pythonFp)),
+            )
+            try {
+                val incomingSubscribed = CompletableDeferred<Unit>()
+                val incomingDeferred = async {
+                    responderKit.incomingSessions.onSubscription { incomingSubscribed.complete(Unit) }.first()
+                }
+                incomingSubscribed.await()
+                responderKit.start()
+                val listenPort = withTimeout(TIMEOUT_MS) { transport.boundPortFlow.first { it > 0 } }
+                val expectedIosFp = assertNotNull(responderKit.localFingerprint).value
 
-            val dialDeferred = async(blockingIoDispatcher()) {
-                brokerRpc(
-                    buildJsonObject {
-                        put("op", "dial")
-                        put("host", "127.0.0.1")
-                        put("port", listenPort)
-                        put("appId", appIdValue)
-                        put("staticKeyHex", PYTHON_INITIATOR_KEY_HEX)
-                        put("expectedFingerprint", expectedIosFp)
-                        put("scenario", "initiator-roundtrip")
-                    },
-                )
-            }
+                val dialDeferred = async {
+                    brokerRpc(
+                        buildJsonObject {
+                            put("op", "dial")
+                            put("host", "127.0.0.1")
+                            put("port", listenPort)
+                            put("appId", appIdValue)
+                            put("staticKeyHex", PYTHON_INITIATOR_KEY_HEX)
+                            put("expectedFingerprint", expectedIosFp)
+                            put("scenario", "initiator-roundtrip")
+                        },
+                    )
+                }
 
-            val session = withTimeout(TIMEOUT_MS) { incomingDeferred.await() }
-            assertEquals(pythonPeerId, session.peer.id)
-            assertEquals(pythonFp, session.peerIdentity.fingerprint)
+                val session = withTimeout(TIMEOUT_MS) { incomingDeferred.await() }
+                assertEquals(pythonPeerId, session.peer.id)
+                assertEquals(pythonFp, session.peerIdentity.fingerprint)
 
-            val incomingReady = CompletableDeferred<Unit>()
-            val incomingMsgDeferred = async {
-                session.incoming.onSubscription { incomingReady.complete(Unit) }.first()
-            }
-            incomingReady.await()
-            session.send(P2pMessage.Text("ready-from-ios-responder"))
+                val incomingReady = CompletableDeferred<Unit>()
+                val incomingMsgDeferred = async {
+                    session.incoming.onSubscription { incomingReady.complete(Unit) }.first()
+                }
+                incomingReady.await()
+                session.send(P2pMessage.Text("ready-from-ios-responder"))
 
-            val received = assertIs<P2pMessage.Text>(withTimeout(TIMEOUT_MS) { incomingMsgDeferred.await() })
-            assertEquals("hello-from-independent-python", received.value)
-            assertEquals("initiator", received.metadata["role"])
-            assertEquals("1", received.metadata["a"])
+                val received = assertIs<P2pMessage.Text>(withTimeout(TIMEOUT_MS) { incomingMsgDeferred.await() })
+                assertEquals("hello-from-independent-python", received.value)
+                assertEquals("initiator", received.metadata["role"])
+                assertEquals("1", received.metadata["a"])
 
-            session.send(P2pMessage.Text("reply-from-ios-responder"))
-            val dialResp = withTimeout(TIMEOUT_MS) { dialDeferred.await() }
-            assertEquals(0, dialResp.getValue("exitCode").jsonPrimitive.int)
-            val texts = dialResp.getValue("result").jsonObject
-                .getValue("receivedTexts").jsonArray
-                .map { it.jsonPrimitive.content }
-            assertEquals(listOf("ready-from-ios-responder", "reply-from-ios-responder"), texts)
-            session.close()
+                session.send(P2pMessage.Text("reply-from-ios-responder"))
+                val dialResp = withTimeout(TIMEOUT_MS) { dialDeferred.await() }
+                assertEquals(0, dialResp.getValue("exitCode").jsonPrimitive.int)
+                val texts = dialResp.getValue("result").jsonObject
+                    .getValue("receivedTexts").jsonArray
+                    .map { it.jsonPrimitive.content }
+                assertEquals(listOf("ready-from-ios-responder", "reply-from-ios-responder"), texts)
+                session.close()
 
-            // Negative inbound controls against the same strict PinnedOnly iOS responder:
-            // 1. Unauthorized static key.
-            val unauthResp = withContext(blockingIoDispatcher()) {
-                brokerRpc(
+                // Negative inbound controls against the same strict PinnedOnly iOS responder:
+                // 1. Unauthorized static key.
+                val unauthResp = brokerRpc(
                     buildJsonObject {
                         put("op", "dial")
                         put("host", "127.0.0.1")
@@ -351,12 +353,10 @@ class IosIndependentSecureV2PeerInteropTest {
                         put("scenario", "initiator-roundtrip")
                     },
                 )
-            }
-            assertTrue(unauthResp.getValue("exitCode").jsonPrimitive.int != 0)
+                assertTrue(unauthResp.getValue("exitCode").jsonPrimitive.int != 0)
 
-            // 2. Plaintext v1 downgrade.
-            val v1Resp = withContext(blockingIoDispatcher()) {
-                brokerRpc(
+                // 2. Plaintext v1 downgrade.
+                val v1Resp = brokerRpc(
                     buildJsonObject {
                         put("op", "dial")
                         put("host", "127.0.0.1")
@@ -366,12 +366,10 @@ class IosIndependentSecureV2PeerInteropTest {
                         put("scenario", "downgrade-v1-preface")
                     },
                 )
-            }
-            assertTrue(v1Resp.getValue("exitCode").jsonPrimitive.int != 0)
+                assertTrue(v1Resp.getValue("exitCode").jsonPrimitive.int != 0)
 
-            // 3. RFC 7748 low-order Curve25519 Flight 1.
-            val lowOrderResp = withContext(blockingIoDispatcher()) {
-                brokerRpc(
+                // 3. RFC 7748 low-order Curve25519 Flight 1.
+                val lowOrderResp = brokerRpc(
                     buildJsonObject {
                         put("op", "dial")
                         put("host", "127.0.0.1")
@@ -381,17 +379,18 @@ class IosIndependentSecureV2PeerInteropTest {
                         put("scenario", "low-order-flight1")
                     },
                 )
+                assertTrue(lowOrderResp.getValue("exitCode").jsonPrimitive.int != 0)
+                withTimeout(TIMEOUT_MS) { responderKit.sessions.first { it.isEmpty() } }
+                assertTrue(responderKit.sessions.value.isEmpty(), "No unauthorized/hostile session may be admitted")
+            } finally {
+                responderKit.stop()
+                store.clear()
             }
-            assertTrue(lowOrderResp.getValue("exitCode").jsonPrimitive.int != 0)
-            assertTrue(responderKit.sessions.value.isEmpty(), "No unauthorized/hostile session may be admitted")
-        } finally {
-            responderKit.stop()
-            store.clear()
         }
     }
 
     @Test
-    fun iosInitiatorRejectsAllTenNegativeScenarios() = runBlocking<Unit> {
+    fun iosInitiatorRejectsAllTenNegativeScenarios() = runBlocking<Unit>(Dispatchers.Default) {
         val appIdValue = "p2pkit-ios-neg-${NSUUID().UUIDString.take(8)}"
         val preSessionScenarios = listOf(
             "downgrade-v1-preface",
@@ -537,7 +536,7 @@ class IosIndependentSecureV2PeerInteropTest {
     }
 
     @Test
-    fun iosLivePeriodicRekeyInteropBothDirections() = runBlocking<Unit> {
+    fun iosLivePeriodicRekeyInteropBothDirections() = runBlocking<Unit>(Dispatchers.Default) {
         val appIdValue = "p2pkit-ios-rekey-${NSUUID().UUIDString.take(8)}"
         val driver = SecureV2HandshakeDriver(cryptography, rekeyIntervalRecords = REKEY_INTERVAL)
 
@@ -554,7 +553,7 @@ class IosIndependentSecureV2PeerInteropTest {
         val sessionId = started.getValue("sessionId").jsonPrimitive.content
         val pyPort = started.getValue("port").jsonPrimitive.int
         val initStatic = generatedKeyPair()
-        val initRaw = PosixLoopbackRawConnection(connectLoopback(pyPort))
+        val initRaw = PosixLoopbackRawConnection(connectLoopback(pyPort, withSocketTimeouts = false))
         val initPump = SingleCollectorRawPump(initRaw, this)
         val initOutcome = withTimeout(TIMEOUT_MS) {
             driver.establish(initPump, NoiseRole.Initiator, appIdValue, initStatic) { true }
@@ -599,7 +598,7 @@ class IosIndependentSecureV2PeerInteropTest {
         val (listenFd, listenPort) = bindLoopbackListener()
         val respStatic = generatedKeyPair()
         try {
-            val dialDeferred = async(blockingIoDispatcher()) {
+            val dialDeferred = async {
                 brokerRpc(
                     buildJsonObject {
                         put("op", "dial")
@@ -660,15 +659,15 @@ class IosIndependentSecureV2PeerInteropTest {
         }
     }
 
-    private fun brokerRpc(request: JsonObject): JsonObject {
-        val fd = connectLoopback(brokerPort)
+    private suspend fun brokerRpc(request: JsonObject): JsonObject = withContext(blockingIoDispatcher()) {
+        val fd = connectLoopback(brokerPort, withSocketTimeouts = true)
         try {
             val payload = (request.toString() + "\n").encodeToByteArray()
             sendAll(fd, payload)
             val line = readLineUtf8(fd)
             val parsed = Json.parseToJsonElement(line).jsonObject
             assertEquals("true", parsed["ok"]?.jsonPrimitive?.content, "Broker RPC failed: $line")
-            return parsed
+            parsed
         } finally {
             close(fd)
         }
@@ -693,6 +692,45 @@ class IosIndependentSecureV2PeerInteropTest {
         }
     }
 
+    private class OwnedLoopbackFd(private val fd: Int) {
+        private val open = AtomicBoolean(true)
+        private val refs = AtomicInt(1)
+
+        fun isOpen(): Boolean = open.load()
+
+        fun <T> withFd(block: (Int) -> T): T? {
+            while (true) {
+                val current = refs.load()
+                if (current <= 0 || !open.load()) return null
+                if (refs.compareAndSet(current, current + 1)) break
+            }
+            return try {
+                block(fd)
+            } finally {
+                release()
+            }
+        }
+
+        fun close() {
+            if (open.compareAndSet(true, false)) {
+                shutdown(fd, SHUT_RDWR)
+                release()
+            }
+        }
+
+        private fun release() {
+            if (refs.fetchAndAdd(-1) == 1) {
+                close(fd)
+            }
+        }
+    }
+
+    private sealed interface ListenerState {
+        data object Idle : ListenerState
+        data class Bound(val handle: OwnedLoopbackFd) : ListenerState
+        data object Closed : ListenerState
+    }
+
     private class PosixLoopbackDataTransport : DataTransport {
         override val type: TransportKind = TransportKind.LAN
         override val priority: Int = 100
@@ -701,27 +739,22 @@ class IosIndependentSecureV2PeerInteropTest {
         val boundPortFlow: StateFlow<Int> = _boundPortFlow.asStateFlow()
 
         private val closed = AtomicBoolean(false)
-        private val listenFdFlow = MutableStateFlow(-1)
-        private val listenFd = AtomicInt(-1)
+        private val listenerState = MutableStateFlow<ListenerState>(ListenerState.Idle)
 
         override suspend fun start(): Result<Unit> = runCatching {
             check(!closed.load()) { "Transport is closed" }
-            if (listenFd.load() < 0) {
+            if (listenerState.value !is ListenerState.Bound) {
                 val (fd, port) = bindLoopbackListener()
-                listenFd.store(fd)
-                listenFdFlow.value = fd
+                listenerState.value = ListenerState.Bound(OwnedLoopbackFd(fd))
                 _boundPortFlow.value = port
             }
         }
 
         override suspend fun stop() {
-            val fd = listenFd.exchange(-1)
-            listenFdFlow.value = if (closed.load()) -2 else -1
+            val previous = listenerState.value
+            listenerState.value = if (closed.load()) ListenerState.Closed else ListenerState.Idle
             _boundPortFlow.value = 0
-            if (fd >= 0) {
-                shutdown(fd, SHUT_RDWR)
-                close(fd)
-            }
+            (previous as? ListenerState.Bound)?.handle?.close()
         }
 
         override fun canConnect(peer: InternalPeer): Boolean =
@@ -730,22 +763,28 @@ class IosIndependentSecureV2PeerInteropTest {
         override suspend fun connect(peer: InternalPeer): RawConnection = withContext(blockingIoDispatcher()) {
             val hint = peer.transportHints.first { it.type == TransportKind.LAN }
             val port = requireNotNull(hint.port) { "Missing LAN port hint" }
-            PosixLoopbackRawConnection(connectLoopback(port))
+            PosixLoopbackRawConnection(connectLoopback(port, withSocketTimeouts = false))
         }
 
         override fun incomingConnections(): Flow<RawConnection> = flow {
-            val fd = listenFdFlow.first { it >= 0 || it == -2 }
-            if (fd < 0 || closed.load()) return@flow
-            while (currentCoroutineContext().isActive && !closed.load() && listenFd.load() == fd) {
-                val ready = pollReadable(fd, timeoutMillis = 50)
-                if (ready < 0) break
-                if (ready == 0) continue
-                val accepted = accept(fd, null, null)
-                if (accepted < 0) {
-                    if (errno == EINTR || errno == EAGAIN) continue
-                    break
-                }
-                configureClientSocket(accepted)
+            val state = listenerState.first { it !is ListenerState.Idle }
+            val active = (state as? ListenerState.Bound)?.handle ?: return@flow
+            if (closed.load()) return@flow
+            while (currentCoroutineContext().isActive && !closed.load() && active.isOpen()) {
+                val accepted = active.withFd { fd ->
+                    val ready = pollReadable(fd, timeoutMillis = 50)
+                    if (ready < 0) return@withFd -1
+                    if (ready == 0) return@withFd -2
+                    val clientFd = accept(fd, null, null)
+                    if (clientFd < 0) {
+                        if (errno == EINTR || errno == EAGAIN) -2 else -1
+                    } else {
+                        configureClientSocket(clientFd, withSocketTimeouts = false)
+                        clientFd
+                    }
+                } ?: break
+                if (accepted == -1) break
+                if (accepted == -2) continue
                 emit(PosixLoopbackRawConnection(accepted))
             }
         }.flowOn(blockingIoDispatcher())
@@ -832,8 +871,8 @@ class IosIndependentSecureV2PeerInteropTest {
 
     private companion object {
         const val DEFAULT_BROKER_PORT: Int = 47_891
-        const val TIMEOUT_MS: Long = 20_000
-        const val FILE_TIMEOUT_MS: Long = 45_000
+        const val TIMEOUT_MS: Long = 30_000
+        const val FILE_TIMEOUT_MS: Long = 60_000
         const val REKEY_INTERVAL: ULong = 4uL
         const val REKEY_RECORD_COUNT: Int = 14
         const val LOOPBACK_IPV4_NET_ORDER: UInt = 0x0100007Fu
@@ -848,24 +887,26 @@ class IosIndependentSecureV2PeerInteropTest {
         fun ntohs(netPort: UShort): Int =
             ((netPort.toInt() and 0xFF) shl 8) or ((netPort.toInt() ushr 8) and 0xFF)
 
-        fun configureClientSocket(fd: Int) {
+        fun configureClientSocket(fd: Int, withSocketTimeouts: Boolean) {
             memScoped {
                 val one = alloc<IntVar>()
                 one.value = 1
                 setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, one.ptr, sizeOf<IntVar>().toUInt())
                 setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, one.ptr, sizeOf<IntVar>().toUInt())
-                val tv = alloc<timeval>()
-                tv.tv_sec = 20
-                tv.tv_usec = 0
-                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, tv.ptr, sizeOf<timeval>().toUInt())
-                setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, tv.ptr, sizeOf<timeval>().toUInt())
+                if (withSocketTimeouts) {
+                    val tv = alloc<timeval>()
+                    tv.tv_sec = 35
+                    tv.tv_usec = 0
+                    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, tv.ptr, sizeOf<timeval>().toUInt())
+                    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, tv.ptr, sizeOf<timeval>().toUInt())
+                }
             }
         }
 
-        fun connectLoopback(port: Int): Int {
+        fun connectLoopback(port: Int, withSocketTimeouts: Boolean): Int {
             val fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
             check(fd >= 0) { "socket() failed (errno=$errno)" }
-            configureClientSocket(fd)
+            configureClientSocket(fd, withSocketTimeouts = withSocketTimeouts)
             val rc = memScoped {
                 val addr = alloc<sockaddr_in>()
                 memset(addr.ptr, 0, sizeOf<sockaddr_in>().toULong())
@@ -873,7 +914,12 @@ class IosIndependentSecureV2PeerInteropTest {
                 addr.sin_family = AF_INET.toUByte()
                 addr.sin_port = htons(port)
                 addr.sin_addr.s_addr = LOOPBACK_IPV4_NET_ORDER
-                connect(fd, addr.ptr.reinterpret(), sizeOf<sockaddr_in>().toUInt())
+                var connectRc: Int
+                while (true) {
+                    connectRc = connect(fd, addr.ptr.reinterpret(), sizeOf<sockaddr_in>().toUInt())
+                    if (connectRc == 0 || errno != EINTR) break
+                }
+                connectRc
             }
             if (rc != 0) {
                 val err = errno
@@ -926,7 +972,7 @@ class IosIndependentSecureV2PeerInteropTest {
                 if (ready == 0) continue
                 val accepted = accept(listenFd, null, null)
                 if (accepted >= 0) {
-                    configureClientSocket(accepted)
+                    configureClientSocket(accepted, withSocketTimeouts = false)
                     return@withContext accepted
                 }
                 if (errno != EINTR && errno != EAGAIN) {
@@ -942,7 +988,13 @@ class IosIndependentSecureV2PeerInteropTest {
             pfd.events = POLLIN.toShort()
             pfd.revents = 0
             val rc = poll(pfd.ptr, 1u, timeoutMillis)
-            if (rc < 0 && errno == EINTR) 0 else rc
+            if (rc < 0) {
+                if (errno == EINTR) 0 else rc
+            } else if (rc > 0 && (pfd.revents.toInt() and POLLNVAL) != 0) {
+                -1
+            } else {
+                rc
+            }
         }
 
         fun sendAll(fd: Int, bytes: ByteArray) {

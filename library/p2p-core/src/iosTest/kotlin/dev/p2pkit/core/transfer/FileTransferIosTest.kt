@@ -31,8 +31,10 @@ import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.io.Buffer
@@ -257,8 +259,13 @@ class FileTransferIosTest {
                         authorization = PeerAuthorizationPolicy.AcceptAnyAuthenticatedSameApp
                     ) { logger = recorder }
                 }) { bob ->
+                    val incomingSubscribed = CompletableDeferred<Unit>()
+                    val incomingDeferred = async {
+                        bob.incomingSessions.onSubscription { incomingSubscribed.complete(Unit) }.first()
+                    }
+                    incomingSubscribed.await()
                     val outgoingDeferred = async { alice.connect(peerForSecureKit(bob)) }
-                    val incomingSession = withTimeout(5_000) { bob.incomingSessions.first() }
+                    val incomingSession = withTimeout(5_000) { incomingDeferred.await() }
                     val outgoingSession = withTimeout(5_000) { outgoingDeferred.await() }
 
                     val typedTransfer = outgoingSession.sendFile(sourcePath, "application/pdf")
@@ -340,8 +347,13 @@ class FileTransferIosTest {
                         platform = Platform.IOS,
                         supportedTransports = setOf(TransportKind.LAN)
                     )
+                    val incomingSubscribed = CompletableDeferred<Unit>()
+                    val incomingDeferred = async {
+                        bob.incomingSessions.onSubscription { incomingSubscribed.complete(Unit) }.first()
+                    }
+                    incomingSubscribed.await()
                     val outgoingDeferred = async { alice.connect(bobPeer) }
-                    val incomingSession = withTimeout(5_000) { bob.incomingSessions.first() }
+                    val incomingSession = withTimeout(5_000) { incomingDeferred.await() }
                     val outgoingSession = withTimeout(5_000) { outgoingDeferred.await() }
 
                     val transfer = outgoingSession.sendFile(sourcePath, "application/pdf")
