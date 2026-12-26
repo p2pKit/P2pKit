@@ -1,26 +1,44 @@
 package dev.p2pkit.core.transfer
 
+import android.system.ErrnoException
+import android.system.OsConstants
+import android.system.StructStat
+import android.system.StructTimespec
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
-import kotlinx.coroutines.runBlocking
-import kotlinx.io.Buffer
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
-import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import kotlinx.io.Buffer
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowLinux
 
 /** Real staging streams and publication, with Android syscalls replaced at their host boundary. */
+@RunWith(RobolectricTestRunner::class)
+@Config(
+    sdk = [35],
+    manifest = Config.NONE,
+    shadows = [AndroidDurableFileDestinationAndroidHostTest.NofollowLinux::class]
+)
 class AndroidDurableFileDestinationAndroidHostTest {
     @Test
     fun directoryFsyncFailureRemainsPrimaryAndCommitRetriesOnlyDirectoryPhase() = runBlocking {
@@ -104,6 +122,10 @@ class AndroidDurableFileDestinationAndroidHostTest {
         val prefix = tempPrefix(emojiAtBoundary)
         assertEquals(".p2pkit-${"a".repeat(47)}.", prefix)
         assertFalse(prefix.any { it.isHighSurrogate() || it.isLowSurrogate() })
+        assertEquals(
+            ".p2pkit-a_b_c_d_e_f_g_h_i_j_k_l_.",
+            tempPrefix("a/b\\c:d*e?f\"g<h>i|j\u0000k\nl\u007F")
+        )
 
         withTempDirectory("p2pkit-android-atomic-open-") { directory ->
             var attempts = 0
@@ -445,12 +467,51 @@ class AndroidDurableFileDestinationAndroidHostTest {
         }
     }
 
+    @Test
+    fun durableFileDestinationRejectsPreexistingSymlinkBrokenSymlinkAndDirectoryTarget() = runBlocking {
+        withTempDirectory("p2pkit-android-unsafe-target-") { directory ->
+            val realFile = File(directory, "real.bin").also { it.writeText("keep") }
+            val symlinkTarget = File(directory, "target-link")
+            Files.createSymbolicLink(symlinkTarget.toPath(), realFile.toPath())
+            assertFailsWith<IllegalArgumentException> { durableFileDestination(symlinkTarget) }
+
+            val brokenLink = File(directory, "broken-link")
+            Files.createSymbolicLink(brokenLink.toPath(), File(directory, "missing.bin").toPath())
+            assertFailsWith<IllegalArgumentException> { durableFileDestination(brokenLink) }
+
+            val dirTarget = File(directory, "subdir").also { check(it.mkdir()) }
+            assertFailsWith<IllegalArgumentException> { durableFileDestination(dirTarget) }
+            assertEquals("keep", realFile.readText())
+        }
+    }
+
     private inline fun withTempDirectory(prefix: String, block: (File) -> Unit) {
         val directory = Files.createTempDirectory(prefix).toFile()
         try {
             block(directory)
         } finally {
             directory.deleteRecursively()
+        }
+    }
+
+    /** Real NOFOLLOW_LINKS lstat shadow so public durableFileDestination(target) checks real entries. */
+    @Implements(className = "libcore.io.Linux", isInAndroidSdk = false)
+    class NofollowLinux : ShadowLinux() {
+        @Implementation
+        protected override fun lstat(path: String): StructStat {
+            val attrs = try {
+                Files.readAttributes(File(path).toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            } catch (_: IOException) {
+                throw ErrnoException("lstat", OsConstants.ENOENT)
+            }
+            val mode = when {
+                attrs.isSymbolicLink -> OsConstants.S_IFLNK
+                attrs.isDirectory -> OsConstants.S_IFDIR
+                attrs.isRegularFile -> OsConstants.S_IFREG
+                else -> OsConstants.S_IFIFO
+            }
+            val time = StructTimespec(0, 0)
+            return StructStat(0, 0, mode, 1, 0, 0, 0, attrs.size(), time, time, time, 0, 0)
         }
     }
 }

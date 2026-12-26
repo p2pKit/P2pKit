@@ -129,6 +129,197 @@ class AndroidIncomingDestinationTest {
         }
     }
 
+    @Test
+    fun androidStagingPathToleratesSelinuxEaccesOnRestrictedSystemParentsAboveOwnedAppDir() {
+        val appUid = 10234
+        val dirOwned = AndroidStagingLstatResult.Entry(
+            isDirectory = true, isRegularFile = false, isSymlink = false, uid = appUid
+        )
+        val fileOwned = AndroidStagingLstatResult.Entry(
+            isDirectory = false, isRegularFile = true, isSymlink = false, uid = appUid
+        )
+        val systemDir = AndroidStagingLstatResult.Entry(
+            isDirectory = true, isRegularFile = false, isSymlink = false, uid = 1000
+        )
+
+        val userZeroEntries = mapOf(
+            "/data/user/0/dev.p2pkit.sample.android/files/incoming/ownership" to fileOwned,
+            "/data/user/0/dev.p2pkit.sample.android/files/incoming" to dirOwned,
+            "/data/user/0/dev.p2pkit.sample.android/files" to dirOwned,
+            "/data/user/0/dev.p2pkit.sample.android" to dirOwned,
+            "/data/user/0" to AndroidStagingLstatResult.PermissionDenied,
+            "/data/user" to AndroidStagingLstatResult.PermissionDenied,
+            "/data" to AndroidStagingLstatResult.PermissionDenied,
+            "/" to AndroidStagingLstatResult.PermissionDenied,
+        )
+        assertTrue(
+            isPlainAndroidStagingPathWithProbe(
+                File("/data/user/0/dev.p2pkit.sample.android/files/incoming/ownership"),
+                currentUid = { appUid },
+                lstat = { userZeroEntries[it.path] ?: AndroidStagingLstatResult.Failed },
+            )
+        )
+        assertTrue(
+            isPlainAndroidStagingPathWithProbe(
+                File("/data/user/0/dev.p2pkit.sample.android"),
+                currentUid = { appUid },
+                lstat = { userZeroEntries[it.path] ?: AndroidStagingLstatResult.Failed },
+            )
+        )
+
+        val multiUserDeEntries = mapOf(
+            "/data/user_de/10/dev.p2pkit.sample.android/files/part" to fileOwned,
+            "/data/user_de/10/dev.p2pkit.sample.android/files" to dirOwned,
+            "/data/user_de/10/dev.p2pkit.sample.android" to dirOwned,
+            "/data/user_de/10" to systemDir,
+            "/data/user_de" to AndroidStagingLstatResult.PermissionDenied,
+            "/data" to AndroidStagingLstatResult.PermissionDenied,
+            "/" to systemDir,
+        )
+        assertTrue(
+            isPlainAndroidStagingPathWithProbe(
+                File("/data/user_de/10/dev.p2pkit.sample.android/files/part"),
+                currentUid = { appUid },
+                lstat = { multiUserDeEntries[it.path] ?: AndroidStagingLstatResult.Failed },
+            )
+        )
+    }
+
+    @Test
+    fun androidStagingPathRejectsEaccesWithoutOwnedAppDirOrOnUnrecognizedParentsOrSymlinks() {
+        val appUid = 10234
+        val otherUid = 10999
+        val dirOwned = AndroidStagingLstatResult.Entry(
+            isDirectory = true, isRegularFile = false, isSymlink = false, uid = appUid
+        )
+        val dirOther = AndroidStagingLstatResult.Entry(
+            isDirectory = true, isRegularFile = false, isSymlink = false, uid = otherUid
+        )
+        val fileOwned = AndroidStagingLstatResult.Entry(
+            isDirectory = false, isRegularFile = true, isSymlink = false, uid = appUid
+        )
+        val symlinkOwned = AndroidStagingLstatResult.Entry(
+            isDirectory = false, isRegularFile = false, isSymlink = true, uid = appUid
+        )
+
+        // 1. Other app's directory (uid != currentUid) must not authorize tolerating EACCES.
+        val unownedEntries = mapOf(
+            "/data/user/0/other.app/files/part" to fileOwned,
+            "/data/user/0/other.app/files" to dirOther,
+            "/data/user/0/other.app" to dirOther,
+            "/data/user/0" to AndroidStagingLstatResult.PermissionDenied,
+            "/data/user" to AndroidStagingLstatResult.PermissionDenied,
+            "/data" to AndroidStagingLstatResult.PermissionDenied,
+            "/" to AndroidStagingLstatResult.PermissionDenied,
+        )
+        assertFalse(
+            isPlainAndroidStagingPathWithProbe(
+                File("/data/user/0/other.app/files/part"),
+                currentUid = { appUid },
+                lstat = { unownedEntries[it.path] ?: AndroidStagingLstatResult.Failed },
+            )
+        )
+
+        // 2. Regular file directly under /data/user/0 (no verified owned app dir) is rejected.
+        assertFalse(
+            isPlainAndroidStagingPathWithProbe(
+                File("/data/user/0/part"),
+                currentUid = { appUid },
+                lstat = {
+                    if (it.path == "/data/user/0/part") fileOwned else AndroidStagingLstatResult.PermissionDenied
+                },
+            )
+        )
+
+        // 3. EACCES on the leaf itself is never tolerated.
+        assertFalse(
+            isPlainAndroidStagingPathWithProbe(
+                File("/data/user/0"),
+                currentUid = { appUid },
+                lstat = { AndroidStagingLstatResult.PermissionDenied },
+            )
+        )
+
+        // 4. Unrecognized parents (/data/data, /data/user/abc, /tmp, app dir itself) reject EACCES.
+        for (deniedParent in listOf(
+            "/data/data/dev.p2pkit.sample.android/files/part",
+            "/data/user/abc/dev.p2pkit.sample.android/files/part",
+            "/tmp/dev.p2pkit.sample.android/files/part",
+        )) {
+            assertFalse(
+                isPlainAndroidStagingPathWithProbe(
+                    File(deniedParent),
+                    currentUid = { appUid },
+                    lstat = { path ->
+                        when {
+                            path.path == deniedParent -> fileOwned
+                            path.path.endsWith("/files") || path.path.endsWith("/dev.p2pkit.sample.android") -> dirOwned
+                            else -> AndroidStagingLstatResult.PermissionDenied
+                        }
+                    },
+                ),
+                "Expected rejection for unrecognized EACCES parent in $deniedParent",
+            )
+        }
+
+        // 5. EACCES on the app dir itself (not a system parent) is rejected.
+        assertFalse(
+            isPlainAndroidStagingPathWithProbe(
+                File("/data/user/0/dev.p2pkit.sample.android/files/part"),
+                currentUid = { appUid },
+                lstat = { path ->
+                    when (path.path) {
+                        "/data/user/0/dev.p2pkit.sample.android/files/part" -> fileOwned
+                        "/data/user/0/dev.p2pkit.sample.android/files" -> dirOwned
+                        else -> AndroidStagingLstatResult.PermissionDenied
+                    }
+                },
+            )
+        )
+
+        // 6. Non-EACCES failure on /data/user/0 fails closed.
+        assertFalse(
+            isPlainAndroidStagingPathWithProbe(
+                File("/data/user/0/dev.p2pkit.sample.android/files/part"),
+                currentUid = { appUid },
+                lstat = { path ->
+                    when (path.path) {
+                        "/data/user/0/dev.p2pkit.sample.android/files/part" -> fileOwned
+                        "/data/user/0/dev.p2pkit.sample.android/files",
+                        "/data/user/0/dev.p2pkit.sample.android" -> dirOwned
+                        "/data/user/0" -> AndroidStagingLstatResult.Failed
+                        else -> AndroidStagingLstatResult.PermissionDenied
+                    }
+                },
+            )
+        )
+
+        // 7. Symlink beneath /data/user/0 is rejected even above owned dir and restricted parents.
+        assertFalse(
+            isPlainAndroidStagingPathWithProbe(
+                File("/data/user/0/dev.p2pkit.sample.android/link/part"),
+                currentUid = { appUid },
+                lstat = { path ->
+                    when (path.path) {
+                        "/data/user/0/dev.p2pkit.sample.android/link/part" -> fileOwned
+                        "/data/user/0/dev.p2pkit.sample.android/link" -> symlinkOwned
+                        "/data/user/0/dev.p2pkit.sample.android" -> dirOwned
+                        else -> AndroidStagingLstatResult.PermissionDenied
+                    }
+                },
+            )
+        )
+
+        // 8. Raw `..` traversal is rejected before tolerating any restricted parent.
+        assertFalse(
+            isPlainAndroidStagingPathWithProbe(
+                File("/data/user/0/dev.p2pkit.sample.android/files/../files"),
+                currentUid = { appUid },
+                lstat = { dirOwned },
+            )
+        )
+    }
+
     private fun assertAndroidDelegate(prepared: PreparedIncomingDestination) {
         // The wrapper is real: no injected destination or stand-in platform factory.
         val field = prepared.destination.javaClass.getDeclaredField("delegate")

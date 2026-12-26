@@ -234,6 +234,63 @@ class ReceiptTest(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 android.result(self.android_encode({**value, "measurements": json.dumps(changed)}))
 
+    def android_interop_fixture(self, api=35):
+        sha = "a" * 64
+        summary = dict(
+            apiLevel=api,
+            aeadProvider="AndroidOpenSSL" if api >= 28 else "BouncyCastleFallback",
+            rekeyKatVerified=True,
+            durableDestinationVerified=True,
+            initiatorEchoed=2,
+            initiatorFileSha256=sha,
+            initiatorFileSize=128 * 1024,
+            responderTexts="ready-from-android-art-responder,reply-from-android-art-responder",
+            inboundRejectionsPassed=3,
+            negativeScenariosPassed=10,
+        )
+        raw = self.android_encode({
+            "scope": android.INTEROP_SCOPE,
+            "outcome": "PASS",
+            "summary": json.dumps(summary),
+        })
+        events = [
+            dict(op="serve", scenario="roundtrip", exitCode=0,
+                 result=dict(echoed=2, committedFiles=[dict(sha256=sha, sizeBytes=128 * 1024)])),
+            *[dict(op="serve", scenario=name, exitCode=0, result=dict(scenario=name))
+              for name in sorted(android.REQUIRED_INTEROP_NEGATIVE_SERVER_SCENARIOS)],
+            dict(op="dial", scenario="initiator-roundtrip", exitCode=0, result=dict()),
+            dict(op="dial", scenario="initiator-roundtrip", exitCode=1, result=dict()),
+            dict(op="dial", scenario="downgrade-v1-preface", exitCode=1, result=dict()),
+            dict(op="dial", scenario="low-order-flight1", exitCode=1, result=dict()),
+        ]
+        return raw, dict(schema=1, events=events, eventCount=len(events))
+
+    def test_android_interop_result_validates_art_summary_and_broker_receipt(self):
+        for api in (24, 35):
+            raw, receipt = self.android_interop_fixture(api=api)
+            parsed = android.interop_result(raw, receipt, expected_api=api)
+            self.assertEqual(parsed["scope"], android.INTEROP_SCOPE)
+            self.assertEqual(parsed["brokerEventCount"], 15)
+
+    def test_android_interop_result_rejects_conscrypt_skip_or_missing_broker_scenarios(self):
+        raw, receipt = self.android_interop_fixture(api=35)
+        # Missing Conscrypt provider on API 35 fails closed.
+        bad_provider = raw.replace(b"AndroidOpenSSL", b"BouncyCastleFallback")
+        with self.assertRaises(ValueError):
+            android.interop_result(bad_provider, receipt, expected_api=35)
+
+        # Missing negative scenario in broker receipt fails closed.
+        missing_neg = copy.deepcopy(receipt)
+        missing_neg["events"] = [e for e in missing_neg["events"] if e.get("scenario") != "low-order-flight2"]
+        with self.assertRaises(ValueError):
+            android.interop_result(raw, missing_neg, expected_api=35)
+
+        # File SHA mismatch between Android summary and broker receipt fails closed.
+        bad_sha = copy.deepcopy(receipt)
+        bad_sha["events"][0]["result"]["committedFiles"][0]["sha256"] = "b" * 64
+        with self.assertRaises(ValueError):
+            android.interop_result(raw, bad_sha, expected_api=35)
+
 
 if __name__ == "__main__":
     unittest.main()

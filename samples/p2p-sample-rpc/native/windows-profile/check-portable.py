@@ -5,17 +5,70 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
+
+LARGE_STACK_TOKENS = ("PWP_PATH_LIMIT", "PWP_DIRECTORY_BUFFER_LIMIT", "PWP_TOKEN_BUFFER_LIMIT")
+
+
+def strip_c_comments_and_strings(source):
+    """Strip C comments and string/char literals while preserving line structure."""
+    pattern = re.compile(
+        r'/\*.*?\*/|//[^\n]*|L?"(?:\\.|[^"\\])*"|L?\'(?:\\.|[^\'\\])*\'',
+        re.DOTALL,
+    )
+    return pattern.sub(lambda match: "\n" * match.group(0).count("\n"), source)
+
+
+def check_win32_stack_bounds(win32_path):
+    """Verify profile_win32.c keeps all large path/directory/token buffers off the C stack."""
+    raw = Path(win32_path).read_text(encoding="utf-8")
+    code = strip_c_comments_and_strings(raw)
+    if "pwp_scratch scratch;" not in code:
+        raise ValueError("profile_win32.c must embed pwp_scratch inside static pwp_context")
+    if "same_joined_path(" not in code:
+        raise ValueError("profile_win32.c must use zero-buffer same_joined_path in held_lease_verify")
+    # Locate the two static-context struct definitions that legitimately own large arrays:
+    # pwp_entry (inside static pwp_context.entries) and pwp_scratch (inside static pwp_context.scratch).
+    allowed_spans = []
+    for typedef_name in ("pwp_entry", "pwp_scratch"):
+        pattern = re.compile(r"typedef\s+struct\s*\{[^{}]*\}\s*" + typedef_name + r"\s*;", re.DOTALL)
+        matches = list(pattern.finditer(code))
+        if len(matches) != 1:
+            raise ValueError(f"Expected exactly one typedef struct {typedef_name} in profile_win32.c")
+        allowed_spans.append((matches[0].start(), matches[0].end()))
+    array_decl = re.compile(
+        r"\[\s*(?:PWP_PATH_LIMIT|PWP_DIRECTORY_BUFFER_LIMIT|PWP_TOKEN_BUFFER_LIMIT|4096u?)\s*\]"
+    )
+    violations = []
+    for match in array_decl.finditer(code):
+        pos = match.start()
+        if any(start <= pos < end for start, end in allowed_spans):
+            continue
+        line_no = code.count("\n", 0, pos) + 1
+        line_text = raw.splitlines()[line_no - 1].strip()
+        violations.append(f"line {line_no}: disallowed stack/non-context buffer: {line_text}")
+    if violations:
+        raise ValueError("profile_win32.c large stack buffer violation(s):\n" + "\n".join(violations))
+    return True
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", required=True, type=Path, help="New private directory outside this checkout")
-    parser.add_argument("--clang", required=True, type=Path, help="Existing trusted absolute Apple Clang path")
-    parser.add_argument("--jdk", required=True, type=Path, help="Existing trusted JDK17 home; no download")
+    parser.add_argument("--stack-guard-only", action="store_true",
+                        help="Run only the portable profile_win32.c stack-frame source guard")
+    parser.add_argument("--output", type=Path, help="New private directory outside this checkout")
+    parser.add_argument("--clang", type=Path, help="Existing trusted absolute Apple Clang path")
+    parser.add_argument("--jdk", type=Path, help="Existing trusted JDK17 home; no download")
     args = parser.parse_args()
     source = Path(__file__).resolve().parent
+    check_win32_stack_bounds(source / "profile_win32.c")
+    if args.stack_guard_only:
+        print(json.dumps({"passed": True, "scope": "WIN32_STACK_SOURCE_GUARD"}))
+        return 0
+    if not args.output or not args.clang or not args.jdk:
+        parser.error("--output, --clang, and --jdk are required unless --stack-guard-only is set")
     repository = source.parents[3]
     if sys.platform != "darwin":
         parser.error("This maintained command is the Mac portable check, not Windows qualification")

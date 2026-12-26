@@ -3,9 +3,9 @@ package dev.p2pkit.core.internal.security
 import dev.p2pkit.core.transfer.Sha256Digest
 import java.security.MessageDigest
 
-internal actual fun Sha256Hasher(): Sha256Hasher = AndroidSha256Hasher()
+internal actual fun Sha256Hasher(): Sha256Hasher = JceSha256Hasher()
 
-private class AndroidSha256Hasher : Sha256Hasher {
+private class JceSha256Hasher : Sha256Hasher {
     private val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
     private var finished: Boolean = false
 

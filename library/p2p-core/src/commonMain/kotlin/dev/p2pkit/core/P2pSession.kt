@@ -3,10 +3,18 @@ package dev.p2pkit.core
 import dev.p2pkit.core.transfer.P2pFileOffer
 import dev.p2pkit.core.transfer.P2pFileTransfer
 import dev.p2pkit.core.transfer.PreparedFileSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.io.RawSource
 
 /**
@@ -84,32 +92,15 @@ public interface P2pSession {
      * its producer, not your collector job. A collector left in a longer-lived
      * scope stays suspended and retains its captured objects until cancelled.
      *
-     * Own the collection job and observe [state] independently to cancel it
-     * on either terminal state, including when the session is already terminal:
+     * Prefer [collectIncomingWhileOpen], which watches [state] concurrently and
+     * returns cleanly on either terminal state (including when the session is
+     * already terminal). If you manage collection manually, own the collection
+     * job and observe [state] independently to cancel it on either terminal
+     * state:
      *
      * ```kotlin
-     * import dev.p2pkit.core.ConnectionState
-     * import dev.p2pkit.core.P2pMessage
-     * import dev.p2pkit.core.P2pSession
-     * import kotlinx.coroutines.coroutineScope
-     * import kotlinx.coroutines.flow.first
-     * import kotlinx.coroutines.flow.launchIn
-     * import kotlinx.coroutines.flow.onEach
-     *
-     * suspend fun collectForSession(
-     *     session: P2pSession,
-     *     onMessage: suspend (P2pMessage) -> Unit
-     * ) {
-     *     coroutineScope {
-     *         val collector = session.incoming.onEach(onMessage).launchIn(this)
-     *         try {
-     *             session.state.first {
-     *                 it == ConnectionState.Closed || it == ConnectionState.Failed
-     *             }
-     *         } finally {
-     *             collector.cancel()
-     *         }
-     *     }
+     * session.collectIncomingWhileOpen { message ->
+     *     handle(message)
      * }
      * ```
      *
@@ -309,6 +300,58 @@ public interface P2pSession {
     @Throws(Exception::class)
     public suspend fun close()
 }
+
+/**
+ * Collect messages from [P2pSession.incoming] until [P2pSession.state] reaches
+ * [ConnectionState.Closed] or [ConnectionState.Failed], then return normally.
+ *
+ * Unlike calling `incoming.collect { ... }` directly, this helper watches
+ * [P2pSession.state] concurrently so collection ends cleanly when the session
+ * reaches a terminal state rather than suspending indefinitely.
+ *
+ * - If [P2pSession.state] is already [ConnectionState.Closed] or
+ *   [ConnectionState.Failed], returns immediately without subscribing to
+ *   [P2pSession.incoming] (unless the calling coroutine is already cancelled).
+ * - Non-terminal state transitions (such as [ConnectionState.Reconnecting] or
+ *   [ConnectionState.Closing]) keep collection active.
+ * - Any exception thrown by [onMessage] — including [CancellationException] —
+ *   cancels the state watcher and propagates unchanged.
+ * - Cancelling the calling coroutine cancels both collection and the state
+ *   watcher and propagates [CancellationException].
+ */
+@Throws(Exception::class)
+public suspend fun P2pSession.collectIncomingWhileOpen(
+    onMessage: suspend (P2pMessage) -> Unit
+) {
+    currentCoroutineContext().ensureActive()
+    if (state.value.isTerminal()) return
+    val token = Any()
+    try {
+        coroutineScope {
+            val collectorJob = coroutineContext.job
+            val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                state.first { it.isTerminal() }
+                collectorJob.cancel(SessionTerminalCancellation(token))
+            }
+            try {
+                currentCoroutineContext().ensureActive()
+                incoming.collect { message -> onMessage(message) }
+            } finally {
+                watcher.cancel()
+            }
+        }
+    } catch (cancelled: SessionTerminalCancellation) {
+        if (cancelled.token !== token) throw cancelled
+        currentCoroutineContext().ensureActive()
+    }
+}
+
+private fun ConnectionState.isTerminal(): Boolean =
+    this == ConnectionState.Closed || this == ConnectionState.Failed
+
+private class SessionTerminalCancellation(
+    val token: Any
+) : CancellationException("Session reached terminal state")
 
 private val EMPTY_PENDING_FILE_OFFERS: StateFlow<List<P2pFileOffer>> =
     MutableStateFlow<List<P2pFileOffer>>(emptyList()).asStateFlow()

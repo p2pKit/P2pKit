@@ -2,6 +2,7 @@ package dev.p2pkit.core.protocol
 
 import dev.p2pkit.core.P2pError
 import dev.p2pkit.core.P2pMessage
+import dev.p2pkit.core.security.PlatformSecureRandom
 import kotlin.random.Random
 
 /**
@@ -18,7 +19,7 @@ import kotlin.random.Random
 internal class Chunker(
     internal val chunkSize: Int = ProtocolConstants.DEFAULT_CHUNK_SIZE,
     private val maxPayloadBytes: Long = ProtocolConstants.MAX_PAYLOAD_BYTES,
-    private val random: Random = Random.Default
+    private val random: Random = PlatformSecureRandom
 ) {
     init {
         require(chunkSize > 0) { "chunkSize must be positive, got $chunkSize" }

@@ -21,6 +21,7 @@ import dev.p2pkit.core.SessionFailureKind
 import dev.p2pkit.core.protocol.P2pProtocol
 import dev.p2pkit.core.protocol.ProtocolEvent
 import dev.p2pkit.core.protocol.ProtocolSessionState
+import dev.p2pkit.core.security.PlatformSecureRandom
 import dev.p2pkit.core.transfer.FileTransferConfig
 import dev.p2pkit.core.transfer.P2pFileOffer
 import dev.p2pkit.core.transfer.P2pFileTransfer
@@ -120,7 +121,7 @@ internal class P2pSessionImpl(
     private val monotonicClock: () -> Long = clock,
     private val logger: P2pLogger,
     private val fileTransferConfig: FileTransferConfig = FileTransferConfig(),
-    private val random: Random = Random.Default,
+    private val random: Random = PlatformSecureRandom,
     /**
      * Optional best-effort lookup of this session's registration state in
      * the owning SessionManager. Wired by SessionManager itself; `null`

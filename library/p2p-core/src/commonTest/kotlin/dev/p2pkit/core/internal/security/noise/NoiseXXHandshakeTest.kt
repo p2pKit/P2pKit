@@ -2,11 +2,14 @@ package dev.p2pkit.core.internal.security.noise
 
 import dev.p2pkit.core.security.PlatformSecurityCryptography
 import dev.p2pkit.core.security.platformSecurityCryptography
+import dev.p2pkit.core.testfixtures.TrackingSecurityCryptography
 import kotlinx.coroutines.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class NoiseXXHandshakeTest {
     private val cryptography: PlatformSecurityCryptography = platformSecurityCryptography()
@@ -271,6 +274,251 @@ class NoiseXXHandshakeTest {
         cipher.destroy()
     }
 
+    @Test
+    fun rfc7748AllFourteenLowOrderCurve25519PointsAreRejectedOnRealProviderAndHandshake() {
+        val alicePrivate = RFC7748_ALICE_PRIVATE.hexBytes()
+        try {
+            assertEquals(14, RFC7748_LOW_ORDER_POINTS_HEX.size)
+            for (pointHex in RFC7748_LOW_ORDER_POINTS_HEX) {
+                val lowOrderPoint = pointHex.hexBytes()
+                try {
+                    // 1. Direct provider check: either fails (CryptoKit) or yields all-zero secret (BC),
+                    // never a non-zero shared secret.
+                    val directSecret = runCatching { cryptography.x25519(alicePrivate, lowOrderPoint) }
+                    if (directSecret.isSuccess) {
+                        val secret = directSecret.getOrThrow()
+                        assertContentEquals(
+                            ByteArray(NOISE_DH_KEY_SIZE_BYTES),
+                            secret,
+                            "Low-order point $pointHex must yield all-zero shared secret or fail",
+                        )
+                    }
+
+                    // 2. Responder rejects low-order point injected as Flight 1 ephemeral key `e`.
+                    val responderStatic = generatedKeyPair()
+                    val responder = generatedHandshake(NoiseRole.Responder, responderStatic)
+                    try {
+                        responder.readMessage(lowOrderPoint)
+                        assertFailsWith<NoiseAuthenticationException>(
+                            "Responder must reject low-order Flight 1 point $pointHex",
+                        ) {
+                            responder.writeMessage(ByteArray(0))
+                        }
+                    } finally {
+                        responder.destroy()
+                        responderStatic.destroy()
+                    }
+
+                    // 3. Initiator rejects low-order point injected as Flight 2 ephemeral key `re`.
+                    val initiatorStatic = generatedKeyPair()
+                    val initiator = generatedHandshake(NoiseRole.Initiator, initiatorStatic)
+                    try {
+                        initiator.writeMessage(ByteArray(0))
+                        val forgedMsg2 = ByteArray(96)
+                        lowOrderPoint.copyInto(forgedMsg2, destinationOffset = 0)
+                        assertFailsWith<NoiseAuthenticationException>(
+                            "Initiator must reject low-order Flight 2 point $pointHex",
+                        ) {
+                            initiator.readMessage(forgedMsg2)
+                        }
+                    } finally {
+                        initiator.destroy()
+                        initiatorStatic.destroy()
+                    }
+                } finally {
+                    lowOrderPoint.wipe()
+                }
+            }
+        } finally {
+            alicePrivate.wipe()
+        }
+    }
+
+    @Test
+    fun rfc7748NonCanonicalValidUCoordinatesMatchCanonicalX25519() {
+        val alicePrivate = RFC7748_ALICE_PRIVATE.hexBytes()
+        val alicePublic = RFC7748_ALICE_PUBLIC.hexBytes()
+        val bobPublic = RFC7748_BOB_PUBLIC.hexBytes()
+        val expectedShared = RFC7748_SHARED_SECRET.hexBytes()
+        val nonCanonicalBasepoints = listOf(
+            // u = 9 + p
+            "f6" + "ff".repeat(30) + "7f",
+            // u = 9 | 2^255
+            "09" + "00".repeat(30) + "80",
+            // u = (9 + p) | 2^255
+            "f6" + "ff".repeat(30) + "ff",
+        )
+        val bobPublicHighBit = bobPublic.copyOf().apply {
+            this[31] = (this[31].toInt() or 0x80).toByte()
+        }
+        try {
+            for (hex in nonCanonicalBasepoints) {
+                val uCoord = hex.hexBytes()
+                assertContentEquals(alicePublic, cryptography.x25519(alicePrivate, uCoord))
+            }
+            assertContentEquals(expectedShared, cryptography.x25519(alicePrivate, bobPublicHighBit))
+        } finally {
+            alicePrivate.wipe()
+            expectedShared.wipe()
+        }
+    }
+
+    @Test
+    fun noiseCipherStatePeriodicRekeyMatchesRfc8439KnownAnswerVectorAndPreservesNonce() {
+        val k0 = REKEY_KEY0_HEX.hexBytes()
+        val k1 = REKEY_KEY1_HEX.hexBytes()
+        val k2 = REKEY_KEY2_HEX.hexBytes()
+        val sender = NoiseCipherState(cryptography, k0, rekeyIntervalRecords = 2uL)
+        val receiver = NoiseCipherState(cryptography, k0, rekeyIntervalRecords = 2uL)
+        val noRekeyAtN2 = NoiseCipherState(cryptography, k0, initialNonce = 2uL, rekeyIntervalRecords = 0uL)
+        val resetNonceK1 = NoiseCipherState(cryptography, k1, initialNonce = 0uL, rekeyIntervalRecords = 0uL)
+        val preservedNonceK1 = NoiseCipherState(cryptography, k1, initialNonce = 2uL, rekeyIntervalRecords = 0uL)
+        val preservedNonceK2 = NoiseCipherState(cryptography, k2, initialNonce = 4uL, rekeyIntervalRecords = 0uL)
+        try {
+            val ciphertexts = REKEY_EXPECTED_CIPHERTEXTS_HEX.indices.map { index ->
+                val plaintext = "rec-$index".encodeToByteArray()
+                val ct = sender.encryptWithAd(ByteArray(0), plaintext)
+                assertHexEquals(REKEY_EXPECTED_CIPHERTEXTS_HEX[index], ct)
+                assertContentEquals(plaintext, receiver.decryptWithAd(ByteArray(0), ct))
+                ct
+            }
+            // Record n=2 MUST NOT decrypt with old key k0 (proves key rotated after n=1).
+            assertFailsWith<NoiseAuthenticationException> {
+                noRekeyAtN2.decryptWithAd(ByteArray(0), ciphertexts[2])
+            }
+            // Record n=2 MUST NOT decrypt with k1 at nonce=0 (proves nonce was preserved at 2).
+            assertFailsWith<NoiseAuthenticationException> {
+                resetNonceK1.decryptWithAd(ByteArray(0), ciphertexts[2])
+            }
+            // Record n=2 decrypts with exact k1 at nonce=2, and n=4 decrypts with exact k2 at nonce=4.
+            assertContentEquals(
+                "rec-2".encodeToByteArray(),
+                preservedNonceK1.decryptWithAd(ByteArray(0), ciphertexts[2]),
+            )
+            assertContentEquals(
+                "rec-4".encodeToByteArray(),
+                preservedNonceK2.decryptWithAd(ByteArray(0), ciphertexts[4]),
+            )
+        } finally {
+            sender.destroy()
+            receiver.destroy()
+            noRekeyAtN2.destroy()
+            resetNonceK1.destroy()
+            preservedNonceK1.destroy()
+            preservedNonceK2.destroy()
+            k0.wipe()
+            k1.wipe()
+            k2.wipe()
+        }
+    }
+
+    @Test
+    fun noiseCipherStatePeriodicRekeyWorksAcrossAllFourRecordPathsAndCoalescedBatches() {
+        val key = ByteArray(NOISE_AEAD_KEY_SIZE_BYTES) { (0x40 + it).toByte() }
+        val sender = NoiseCipherState(cryptography, key, rekeyIntervalRecords = 3uL)
+        val receiver = NoiseCipherState(cryptography, key, rekeyIntervalRecords = 3uL)
+        try {
+            // Mix all 3 encryption paths across 12 records (4 rekey boundaries: 3, 6, 9, 12).
+            val batchBuffer = ByteArray(512)
+            var batchCursor = 0
+            val expectedPayloads = mutableListOf<ByteArray>()
+            val framedWire = mutableListOf<ByteArray>()
+
+            for (index in 0 until 12) {
+                val pt = "path-$index-payload".encodeToByteArray()
+                expectedPayloads += pt
+                when (index % 3) {
+                    0 -> {
+                        val ct = sender.encryptWithAd(ByteArray(0), pt)
+                        framedWire += SecureRecordFrame.encode(ct)
+                    }
+                    1 -> {
+                        framedWire += sender.encryptIntoLengthPrefixedFrame(ByteArray(0), pt)
+                    }
+                    else -> {
+                        val start = batchCursor
+                        val written = sender.encryptIntoLengthPrefixedFrame(
+                            associatedData = ByteArray(0),
+                            plaintext = pt,
+                            plaintextOffset = 0,
+                            plaintextLength = pt.size,
+                            output = batchBuffer,
+                            outputOffset = start,
+                        )
+                        batchCursor += written
+                        framedWire += batchBuffer.copyOfRange(start, start + written)
+                    }
+                }
+            }
+
+            for (index in 0 until 12) {
+                val ct = SecureRecordFrame.decode(framedWire[index])
+                val decrypted = receiver.decryptWithAd(ByteArray(0), ct)
+                assertContentEquals(expectedPayloads[index], decrypted)
+            }
+        } finally {
+            sender.destroy()
+            receiver.destroy()
+            key.wipe()
+        }
+    }
+
+    @Test
+    fun noiseCipherStatePeriodicRekeyFailureFailsClosedAndWipesState() {
+        val key = ByteArray(NOISE_AEAD_KEY_SIZE_BYTES) { (0x20 + it).toByte() }
+        val sender = NoiseCipherState(cryptography, key, rekeyIntervalRecords = 2uL)
+        var createdCiphers = 0
+        val failingRekeyCrypto = object : NoiseCryptography by cryptography {
+            override fun newChaCha20Poly1305Cipher(key: ByteArray): NoiseAeadCipher? {
+                createdCiphers += 1
+                if (createdCiphers >= 2) {
+                    throw IllegalStateException("injected rekey cipher failure")
+                }
+                return cryptography.newChaCha20Poly1305Cipher(key)
+            }
+        }
+        val receiver = NoiseCipherState(failingRekeyCrypto, key, rekeyIntervalRecords = 2uL)
+        try {
+            val ct0 = sender.encryptWithAd(ByteArray(0), "first".encodeToByteArray())
+            val ct1 = sender.encryptWithAd(ByteArray(0), "second".encodeToByteArray())
+            assertContentEquals("first".encodeToByteArray(), receiver.decryptWithAd(ByteArray(0), ct0))
+            val failure = assertFailsWith<NoiseProtocolException> {
+                receiver.decryptWithAd(ByteArray(0), ct1)
+            }
+            assertFalse(failure is NoiseAuthenticationException)
+            assertFailsWith<NoiseProtocolException> {
+                receiver.decryptWithAd(ByteArray(0), ct0)
+            }
+        } finally {
+            sender.destroy()
+            receiver.destroy()
+            key.wipe()
+        }
+    }
+
+    @Test
+    fun noiseCipherStatePeriodicRekeyWipesOldKeyMaterial() {
+        val tracking = TrackingSecurityCryptography(cryptography)
+        val key = ByteArray(NOISE_AEAD_KEY_SIZE_BYTES) { (0x10 + it).toByte() }
+        val sender = NoiseCipherState(tracking, key, rekeyIntervalRecords = 2uL)
+        try {
+            repeat(5) { index ->
+                sender.encryptWithAd(ByteArray(0), "rekey-wipe-$index".encodeToByteArray())
+            }
+            val tracked = tracking.transportKeys()
+            assertEquals(3, tracked.size, "Expected k0, k1, and k2 to be observed across 2 rekeys")
+            assertTrue(tracked.all { it.wasLiveWhenObserved })
+            assertTrue(tracked[0].isCleared(), "k0 must be wiped immediately upon rekey to k1")
+            assertTrue(tracked[1].isCleared(), "k1 must be wiped immediately upon rekey to k2")
+            assertFalse(tracked[2].isCleared(), "k2 remains live until destroy()")
+            sender.destroy()
+            assertTrue(tracked[2].isCleared(), "k2 must be wiped on destroy()")
+        } finally {
+            sender.destroy()
+            key.wipe()
+        }
+    }
+
     private fun handshake(
         role: NoiseRole,
         static: NoiseKeyPair,
@@ -353,6 +601,45 @@ class NoiseXXHandshakeTest {
         const val TRANSPORT_RESPONDER_TWO_PAYLOAD = "457567656e2042f6686d20766f6e2042617765726b"
         const val TRANSPORT_RESPONDER_TWO_CIPHERTEXT =
             "eb3f3515110702e047a6c9da4478b6ead94873c11c0f2d710ddb3f09fce024b3a58502ae3f"
+
+        const val RFC7748_ALICE_PRIVATE =
+            "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"
+        const val RFC7748_ALICE_PUBLIC =
+            "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
+        const val RFC7748_BOB_PUBLIC =
+            "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"
+        const val RFC7748_SHARED_SECRET =
+            "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+
+        // All 14 distinct 32-byte RFC 7748 Curve25519 low-order inputs (5 canonical, 2 non-canonical
+        // u >= p with bit 255 = 0, and all 7 high-bit bit 255 = 1 variants).
+        val RFC7748_LOW_ORDER_POINTS_HEX: List<String> = listOf(
+            "00".repeat(32),
+            "01" + "00".repeat(31),
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+            "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+            "ec" + "ff".repeat(30) + "7f",
+            "ed" + "ff".repeat(30) + "7f",
+            "ee" + "ff".repeat(30) + "7f",
+            "00".repeat(31) + "80",
+            "01" + "00".repeat(30) + "80",
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b880",
+            "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f11d7",
+            "ec" + "ff".repeat(31),
+            "ed" + "ff".repeat(31),
+            "ee" + "ff".repeat(31),
+        )
+
+        const val REKEY_KEY0_HEX = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        const val REKEY_KEY1_HEX = "50835543a205b22c9323f2022bc4f67d838f90e61d5ccf33c4513e01f85b5042"
+        const val REKEY_KEY2_HEX = "30fe3726fa0f864af01d15663c77f95e490e30143788af57e90d56fb9aa71609"
+        val REKEY_EXPECTED_CIPHERTEXTS_HEX: List<String> = listOf(
+            "6add211c9d842fe5b366747746b37745dd2b9e2601",
+            "ed32907284919871c54979c020ec17d1129472708f",
+            "f6fe8bbad55c50c675d31c7dc89061fd089006daf7",
+            "a9ae762090cf29a78cb3a6f9a7f37491d769a641cf",
+            "3e01bd8c9b0b4424a6809b2aa20f515283f104f902",
+        )
     }
 }
 

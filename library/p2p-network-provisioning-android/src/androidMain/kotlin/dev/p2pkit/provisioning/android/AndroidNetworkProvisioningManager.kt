@@ -173,5 +173,7 @@ public class AndroidNetworkProvisioningManager internal constructor(
 /** Deterministic lifecycle seams used only by host-side concurrency tests. */
 internal class ProvisioningLifecycleHooks(
     val afterHotspotAcquired: suspend () -> Unit = {},
-    val afterJoinAcquired: suspend () -> Unit = {}
+    val afterJoinAcquired: suspend () -> Unit = {},
+    val beforeHotspotSystemStopCleanup: suspend () -> Unit = {},
+    val afterHotspotSystemStopCleanup: suspend () -> Unit = {}
 )

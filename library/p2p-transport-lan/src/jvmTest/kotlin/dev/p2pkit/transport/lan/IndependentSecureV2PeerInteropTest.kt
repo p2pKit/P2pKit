@@ -252,6 +252,16 @@ class IndependentSecureV2PeerInteropTest {
         )
         downgradeDial.awaitResult()
         assertTrue(downgradeDial.exitCode != 0, "Plaintext v1 downgrade must fail closed")
+
+        val lowOrderDial = startPythonDial(
+            port = port,
+            appId = appIdValue,
+            staticKeyHex = PYTHON_RESPONDER_KEY_HEX,
+            expectedFingerprint = "",
+            scenario = "low-order-flight1"
+        )
+        lowOrderDial.awaitResult()
+        assertTrue(lowOrderDial.exitCode != 0, "RFC 7748 low-order Curve25519 Flight 1 must fail closed")
         assertTrue(responderKit.sessions.value.isEmpty(), "No session may be admitted after failed handshakes")
     }
 
@@ -264,7 +274,8 @@ class IndependentSecureV2PeerInteropTest {
             "wrong-appid",
             "tampered-flight2",
             "tampered-transport-tag",
-            "duplicate-escaped-hello"
+            "duplicate-escaped-hello",
+            "low-order-flight2"
         )
         for (scenario in scenarios) {
             val discoveryBackend = JvmDeterministicDiscoveryTestBackend()

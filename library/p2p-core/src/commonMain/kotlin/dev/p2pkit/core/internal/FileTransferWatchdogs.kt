@@ -197,28 +197,31 @@ internal class FileTransferWatchdogs(
             dispatcher.outgoing.remove(entry.handle.transferId)
             current
         }
-        dispatcher.terminalizeOutgoing(
-            removed,
-            FileTransferState.Failed(
-                fileFailure(
-                    kind = FileTransferFailureKind.TIMEOUT,
-                    phase = FileTransferPhase.OFFER,
-                    retryability = Retryability.RETRY_SAME_SESSION,
-                    transferId = entry.handle.transferId,
-                    reason = "offer response not received within ${dispatcher.config.outgoingOfferWatchdogMillis}ms"
-                )
-            ),
-            "offer-timeout outgoing transfer ${entry.handle.transferId}"
-        )
-        dispatcher.wire.sendBestEffort(
-            "offer-watchdog FILE_CANCEL for ${entry.handle.transferId}",
-            entry.writeEpoch
-        ) { connection ->
-            dispatcher.protocol.sendFileCancel(
-                connection,
-                entry.handle.transferId,
-                "offer response timeout"
+        withContext(NonCancellable) {
+            removed.cancelJobs()
+            dispatcher.terminalizeOutgoing(
+                removed,
+                FileTransferState.Failed(
+                    fileFailure(
+                        kind = FileTransferFailureKind.TIMEOUT,
+                        phase = FileTransferPhase.OFFER,
+                        retryability = Retryability.RETRY_SAME_SESSION,
+                        transferId = entry.handle.transferId,
+                        reason = "offer response not received within ${dispatcher.config.outgoingOfferWatchdogMillis}ms"
+                    )
+                ),
+                "offer-timeout outgoing transfer ${entry.handle.transferId}"
             )
+            dispatcher.wire.sendCleanupBestEffort(
+                "offer-watchdog FILE_CANCEL for ${entry.handle.transferId}",
+                entry.writeEpoch
+            ) { connection ->
+                dispatcher.protocol.sendFileCancel(
+                    connection,
+                    entry.handle.transferId,
+                    "offer response timeout"
+                )
+            }
         }
     }
 

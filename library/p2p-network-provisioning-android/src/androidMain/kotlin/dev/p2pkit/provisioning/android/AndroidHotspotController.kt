@@ -238,9 +238,10 @@ internal class AndroidHotspotController(
     }
 
     private suspend fun handleSystemStop(firing: HotspotHandle, reason: HotspotStopReason) {
-        if (!stateStore.beginHotspotSystemStop(firing, reason)) return
+        val cleanupToken = stateStore.beginHotspotSystemStop(firing, reason) ?: return
+        lifecycleHooks.beforeHotspotSystemStopCleanup()
         stateStore.withLifecycleLock {
-            if (!stateStore.claimRetainedHotspot(firing)) return@withLifecycleLock
+            if (!stateStore.claimRetainedHotspot(firing, cleanupToken)) return@withLifecycleLock
             stateStore.closeHotspotOrRetain(firing, "system hotspot stop")?.let { failure ->
                 stateStore.publishResourceFailure(
                     firing,
@@ -251,5 +252,6 @@ internal class AndroidHotspotController(
                 )
             }
         }
+        lifecycleHooks.afterHotspotSystemStopCleanup()
     }
 }

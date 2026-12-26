@@ -1226,6 +1226,111 @@ class AndroidLanDataTransportOwnershipTest {
         }
     }
 
+    @Test
+    fun connectRethrowsCancellationExceptionFromSocketFactoryDuringRouteSetup() = runBlocking<Unit> {
+        val factoryCalls = AtomicInteger()
+        val cancellation = CancellationException("dial route setup cancelled")
+        val transport = AndroidLanDataTransport(
+            registration = registration("cancel-route-factory"),
+            socketFactory = {
+                factoryCalls.incrementAndGet()
+                throw cancellation
+            }
+        )
+        try {
+            val thrown = assertFailsWith<CancellationException> {
+                transport.connect(peerWithHosts("cancel-factory", "127.0.0.1", "127.0.0.2"))
+            }
+            assertTrue(
+                generateSequence<Throwable>(thrown) { it.cause }.any { it === cancellation },
+                "route setup must rethrow CancellationException instead of treating it as a failed candidate"
+            )
+            assertEquals(1, factoryCalls.get(), "cancelled route setup must not advance to remaining candidates")
+        } finally {
+            transport.close()
+        }
+    }
+
+    @Test
+    fun connectRethrowsCancellationExceptionFromRouteBindAndClosesCreatedSocket() = runBlocking<Unit> {
+        val cancellation = CancellationException("route bind cancelled")
+        val factoryCalls = AtomicInteger()
+        val created = object : Socket() {
+            val closeCalls = AtomicInteger()
+            override fun bind(bindpoint: SocketAddress?) {
+                throw cancellation
+            }
+
+            override fun close() {
+                closeCalls.incrementAndGet()
+                super.close()
+            }
+        }
+        val transport = AndroidLanDataTransport(
+            registration = registration("cancel-route-bind"),
+            networkState = AndroidLanNetworkState().apply { select(hotspotTarget()) },
+            socketFactory = {
+                factoryCalls.incrementAndGet()
+                created
+            }
+        )
+        try {
+            val thrown = assertFailsWith<CancellationException> {
+                transport.connect(peerWithHosts("cancel-bind", "127.0.0.1", "127.0.0.2"))
+            }
+            assertTrue(generateSequence<Throwable>(thrown) { it.cause }.any { it === cancellation })
+            assertEquals(1, factoryCalls.get())
+            assertTrue(created.isClosed, "cancelled route bind must close the already created socket")
+            assertEquals(1, created.closeCalls.get())
+        } finally {
+            transport.close()
+            created.close()
+        }
+    }
+
+    @Test
+    fun connectRethrowsCancellationExceptionAndRetainsCleanupFailureWhenRouteBindCloseFails() = runBlocking<Unit> {
+        val cancellation = CancellationException("route bind cancelled with close failure")
+        val closeFailure = IOException("injected route bind close failure")
+        val created = object : Socket() {
+            val closeCalls = AtomicInteger()
+            override fun bind(bindpoint: SocketAddress?) {
+                throw cancellation
+            }
+
+            override fun close() {
+                if (closeCalls.getAndIncrement() == 0) throw closeFailure
+                super.close()
+            }
+        }
+        val transport = AndroidLanDataTransport(
+            registration = registration("cancel-route-bind-close-fail"),
+            networkState = AndroidLanNetworkState().apply { select(hotspotTarget()) },
+            socketFactory = { created }
+        )
+        try {
+            val thrown = assertFailsWith<CancellationException> {
+                transport.connect(peerWithHosts("cancel-bind-close-fail", "127.0.0.1", "127.0.0.2"))
+            }
+            assertTrue(generateSequence<Throwable>(thrown) { it.cause }.any { it === cancellation })
+            assertTrue(
+                generateSequence<Throwable>(thrown) { it.cause }
+                    .flatMap { it.suppressedExceptions.asSequence() }
+                    .any { it === closeFailure },
+                "close failure during cancelled route setup must be attached as suppressed"
+            )
+            assertFalse(created.isClosed)
+            assertEquals(1, created.closeCalls.get())
+
+            transport.stop()
+            assertTrue(created.isClosed, "stop() must retry the retained socket after cancelled route setup")
+            assertEquals(2, created.closeCalls.get())
+        } finally {
+            transport.close()
+            created.close()
+        }
+    }
+
     private fun hotspotTarget(
         address: String = "192.168.43.1",
         interfaceName: String = "softap0"

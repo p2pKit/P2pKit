@@ -84,6 +84,16 @@ class AndroidSecurityProviderAndroidHostTest {
             ciphertext.fill(0)
         }
     }
+
+    @Test
+    fun androidProviderRejectsRfc7748LowOrderPointsMatchesNonCanonicalAndExecutesPeriodicRekey() {
+        val noiseTests = NoiseXXHandshakeTest()
+        noiseTests.rfc7748AllFourteenLowOrderCurve25519PointsAreRejectedOnRealProviderAndHandshake()
+        noiseTests.rfc7748NonCanonicalValidUCoordinatesMatchCanonicalX25519()
+        noiseTests.noiseCipherStatePeriodicRekeyMatchesRfc8439KnownAnswerVectorAndPreservesNonce()
+        noiseTests.noiseCipherStatePeriodicRekeyWorksAcrossAllFourRecordPathsAndCoalescedBatches()
+        PlatformSecureRandomTest().messageIdRandomProducesDistinctNonZeroValuesFromPlatformCsprng()
+    }
 }
 
 private fun String.hexBytes(): ByteArray {

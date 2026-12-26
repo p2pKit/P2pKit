@@ -14,7 +14,7 @@ on:
         description: Only the chosen module's review-only API baselines; no dependency changes
         type: choice
         default: p2p-core
-        options: [p2p-core, p2p-rpc]
+        options: [p2p-core, p2p-transport-lan, p2p-rpc]
 permissions:
   contents: read
   actions: read
@@ -41,7 +41,7 @@ jobs:
       PYTHONDONTWRITEBYTECODE: '1'
       API_CANDIDATE_SOURCE_SHA: ${{ inputs.source_sha }}
       API_CANDIDATE_MODULE: ${{ inputs.module || 'p2p-core' }}
-      API_CANDIDATE_PREFIX: ${{ inputs.module == 'p2p-rpc' && 'rpc' || 'core' }}
+      API_CANDIDATE_PREFIX: ${{ inputs.module == 'p2p-rpc' && 'rpc' || inputs.module == 'p2p-transport-lan' && 'transport-lan' || 'core' }}
       CI_EVIDENCE_RECIPIENT_SHA256: ${{ vars.CI_EVIDENCE_RECIPIENT_SHA256 }}
       CI_EVIDENCE_RECIPIENT_FINGERPRINT: ${{ vars.CI_EVIDENCE_RECIPIENT_FINGERPRINT }}
     steps:

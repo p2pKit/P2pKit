@@ -4,10 +4,12 @@ import dev.p2pkit.core.ConnectionState
 import dev.p2pkit.core.P2pError
 import dev.p2pkit.core.internal.security.ReconnectTransportRetirement
 import dev.p2pkit.core.internal.security.SecureTerminalFailureSource
+import dev.p2pkit.core.security.EncodedIdentityKeyPair
 import dev.p2pkit.core.security.PlatformSecurityCryptography
 import dev.p2pkit.core.security.platformSecurityCryptography
 import dev.p2pkit.core.testfixtures.FakeConnectionPair
 import dev.p2pkit.core.testfixtures.FakeRawConnection
+import dev.p2pkit.core.testfixtures.WireDelivery
 import dev.p2pkit.core.testfixtures.runWireTest
 import dev.p2pkit.core.transport.RawConnection
 import kotlinx.coroutines.CoroutineStart
@@ -25,7 +27,6 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
-import kotlin.test.assertNotNull
 
 class SecureV2TransportTest {
     private val cryptography: PlatformSecurityCryptography = platformSecurityCryptography()
@@ -73,10 +74,11 @@ class SecureV2TransportTest {
             assertContentEquals(plaintext.copyOfRange(16_384, 32_768), records[1])
             assertContentEquals(plaintext.copyOfRange(32_768, plaintext.size), records[2])
 
-            // Three handshake writes plus one coalesced write carrying all three
-            // length-prefixed encrypted records; wire ciphertext never equals plaintext.
-            assertEquals(4, pair.a.writtenChunks.size)
-            val transportWire = pair.a.writtenChunks.drop(3).fold(ByteArray(0)) { acc, bytes -> acc + bytes }
+            // Two handshake writes ([initiatorPreface|msg1] 50B + msg3 66B) plus one
+            // coalesced write carrying all three length-prefixed encrypted records;
+            // wire ciphertext never equals plaintext.
+            assertEquals(3, pair.a.writtenChunks.size)
+            val transportWire = pair.a.writtenChunks.drop(2).fold(ByteArray(0)) { acc, bytes -> acc + bytes }
             val wireDecoder = SecureRecordDecoder()
             val wireRecords = wireDecoder.feed(transportWire)
             wireDecoder.finish()
@@ -88,7 +90,7 @@ class SecureV2TransportTest {
                 ),
                 wireRecords.map(ByteArray::size),
             )
-            assertEquals(false, pair.a.writtenChunks.drop(3).any { it.contentEquals(plaintext) })
+            assertEquals(false, pair.a.writtenChunks.drop(2).any { it.contentEquals(plaintext) })
             assertEquals(false, wireRecords[0].contentEquals(plaintext.copyOfRange(0, 16_384)))
             assertEquals(false, wireRecords[1].contentEquals(plaintext.copyOfRange(16_384, 32_768)))
             assertEquals(false, wireRecords[2].contentEquals(plaintext.copyOfRange(32_768, plaintext.size)))
@@ -363,13 +365,174 @@ class SecureV2TransportTest {
                 assertFailsWith<NoiseTransportEofException> { responderDeferred.await() }
             }
             assertEquals(1, initiatorAuthorizationCalls)
-            // Initiator wrote only its preface and message 1. Message 3,
-            // which contains its encrypted static key, was never emitted.
-            assertEquals(2, pair.a.writeAttempts)
-            assertEquals(2, pair.a.writtenChunks.size)
+            // Initiator wrote only its pipelined [preface (16B) | msg1 frame (34B)] = 50B.
+            // Message 3, which contains its encrypted static key, was never emitted.
+            assertEquals(1, pair.a.writeAttempts)
+            assertEquals(1, pair.a.writtenChunks.size)
+            assertEquals(50, pair.a.writtenChunks.single().size)
         } finally {
             initiatorStatic.destroy()
             responderStatic.destroy()
+        }
+    }
+
+    @Test
+    fun pipelinedHandshakeCoalescesInitiatorAndResponderFirstFlights() = runTest {
+        val pair = FakeConnectionPair(WireDelivery.Exact)
+        val initiatorPump = SingleCollectorRawPump(CopyingRawConnection(pair.a), this)
+        val responderPump = SingleCollectorRawPump(CopyingRawConnection(pair.b), this)
+        val initiatorStatic = generatedKeyPair()
+        val responderStatic = generatedKeyPair()
+        val initiatorDeferred = async {
+            driver.establish(initiatorPump, NoiseRole.Initiator, "secure.pipelined", initiatorStatic) { true }
+        }
+        val responderDeferred = async {
+            driver.establish(responderPump, NoiseRole.Responder, "secure.pipelined", responderStatic) { true }
+        }
+        val initiator = initiatorDeferred.await()
+        val responder = responderDeferred.await()
+        try {
+            // New <-> New completes in 1.5 RTT: Initiator [50B, 66B], Responder [114B].
+            assertEquals(listOf(50, 66), pair.a.writtenChunks.map(ByteArray::size))
+            assertEquals(listOf(114), pair.b.writtenChunks.map(ByteArray::size))
+            assertContentEquals(initiator.copyHandshakeHash(), responder.copyHandshakeHash())
+            assertContentEquals(responderStatic.copyPublicKey(), initiator.copyRemoteStaticPublicKey())
+            assertContentEquals(initiatorStatic.copyPublicKey(), responder.copyRemoteStaticPublicKey())
+        } finally {
+            initiator.clearMetadata()
+            responder.clearMetadata()
+            initiator.connection.close()
+            responder.connection.close()
+            initiatorStatic.destroy()
+            responderStatic.destroy()
+        }
+    }
+
+    @Test
+    fun pipelinedResponderInteroperatesWithSequentialInitiatorWithoutDeadlock() = runTest {
+        val pair = FakeConnectionPair(WireDelivery.Exact)
+        val sequentialRaw = CopyingRawConnection(pair.a)
+        val responderRaw = CopyingRawConnection(pair.b)
+        val sequentialPump = SingleCollectorRawPump(sequentialRaw, this)
+        val responderPump = SingleCollectorRawPump(responderRaw, this)
+        val initiatorStatic = generatedKeyPair()
+        val responderStatic = generatedKeyPair()
+        val appId = "secure.sequential.compat"
+        val responderDeferred = async {
+            driver.establish(responderPump, NoiseRole.Responder, appId, responderStatic) { true }
+        }
+        var sequentialHandshake: NoiseXXHandshake? = null
+        var sequentialResult: NoiseHandshakeResult? = null
+        var sequentialConn: NoiseSecureRawConnection? = null
+        try {
+            // Emulate a pre-pipelining sequential initiator: send ONLY the 16B preface and block
+            // waiting for the 16B responderPreface BEFORE emitting Msg 1.
+            val initPreface = SecureV2Preface(NoiseRole.Initiator).encode()
+            sequentialPump.write(initPreface)
+            val respPreface = sequentialPump.readExactly(SECURE_V2_PREFACE_SIZE_BYTES)
+            SecureV2Preface.decode(respPreface, NoiseRole.Responder)
+
+            val prologue = SecureV2Prologue.encode(appId, initPreface, respPreface)
+            val handshake = NoiseXXHandshake(
+                role = NoiseRole.Initiator,
+                localStatic = initiatorStatic,
+                ephemeralKeyPair = ::generatedKeyPair,
+                sha256 = cryptography::sha256,
+                cryptography = cryptography,
+                prologue = prologue,
+            ).also { sequentialHandshake = it }
+            prologue.wipe()
+
+            val msg1 = handshake.writeMessage(ByteArray(0))
+            sequentialPump.write(SecureV2EmptyHandshakeFrame.encode(SecureV2HandshakeFlight.InitiatorMessageOne, msg1))
+            val msg2Header = sequentialPump.readExactly(SECURE_V2_HANDSHAKE_HEADER_SIZE_BYTES)
+            val msg2Len = readU16BigEndian(msg2Header[0], msg2Header[1])
+            assertEquals(SecureV2HandshakeFlight.ResponderMessageTwo.bodySizeBytes, msg2Len)
+            val msg2 = sequentialPump.readExactly(msg2Len)
+            assertEquals(0, handshake.readMessage(msg2).size)
+            val msg3 = handshake.writeMessage(ByteArray(0))
+            sequentialPump.write(
+                SecureV2EmptyHandshakeFrame.encode(SecureV2HandshakeFlight.InitiatorMessageThree, msg3)
+            )
+
+            val result = handshake.takeResult().also { sequentialResult = it }
+            val responder = responderDeferred.await()
+            try {
+                // Responder fell back to non-coalesced [16B preface, 98B Msg 2] to avoid deadlock.
+                assertEquals(listOf(16, 98), pair.b.writtenChunks.map(ByteArray::size))
+                assertContentEquals(result.copyHandshakeHash(), responder.copyHandshakeHash())
+                val conn = NoiseSecureRawConnection(
+                    pump = sequentialPump,
+                    sendCipher = result.sendCipher,
+                    receiveCipher = result.receiveCipher,
+                ).also { sequentialConn = it }
+                result.clearMetadata()
+
+                val received = async { responder.connection.read().first() }
+                conn.write("sequential-initiator-ok".encodeToByteArray())
+                assertContentEquals("sequential-initiator-ok".encodeToByteArray(), received.await())
+            } finally {
+                responder.clearMetadata()
+                responder.connection.close()
+            }
+        } finally {
+            sequentialHandshake?.destroy()
+            if (sequentialConn != null) {
+                sequentialConn.close()
+            } else {
+                sequentialResult?.destroy()
+                sequentialPump.close()
+            }
+            initiatorStatic.destroy()
+            responderStatic.destroy()
+        }
+    }
+
+    @Test
+    fun responderRejectsBadPrefaceWithZeroWritesAndZeroCryptoOperations() = runWireTest { delivery ->
+        val pair = FakeConnectionPair(delivery)
+        val peerRaw = CopyingRawConnection(pair.a)
+        val responderRaw = CopyingRawConnection(pair.b)
+        val responderPump = SingleCollectorRawPump(responderRaw, this)
+        val responderStatic = generatedKeyPair()
+        var cryptoOperations = 0
+        val countingCrypto = object : PlatformSecurityCryptography by cryptography {
+            override fun generateX25519KeyPair(): EncodedIdentityKeyPair {
+                cryptoOperations += 1
+                return cryptography.generateX25519KeyPair()
+            }
+
+            override fun x25519(privateKey: ByteArray, publicKey: ByteArray): ByteArray {
+                cryptoOperations += 1
+                return cryptography.x25519(privateKey, publicKey)
+            }
+
+            override fun chacha20Poly1305Encrypt(
+                key: ByteArray,
+                nonce: ByteArray,
+                associatedData: ByteArray,
+                plaintext: ByteArray,
+            ): ByteArray {
+                cryptoOperations += 1
+                return cryptography.chacha20Poly1305Encrypt(key, nonce, associatedData, plaintext)
+            }
+        }
+        val countingDriver = SecureV2HandshakeDriver(countingCrypto)
+        val peer = launch {
+            peerRaw.write(ByteArray(SECURE_V2_PREFACE_SIZE_BYTES + 34))
+        }
+        try {
+            assertFailsWith<NoiseProtocolException> {
+                countingDriver.establish(responderPump, NoiseRole.Responder, "secure.test", responderStatic) { true }
+            }
+            peer.join()
+            assertEquals(0, pair.b.writeAttempts)
+            assertEquals(0, pair.b.writtenChunks.size)
+            assertEquals(0, cryptoOperations)
+            assertEquals(ConnectionState.Closed, pair.b.state.value)
+        } finally {
+            responderStatic.destroy()
+            peerRaw.close()
         }
     }
 

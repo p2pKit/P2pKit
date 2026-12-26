@@ -10,6 +10,7 @@ import dev.p2pkit.core.PeerFingerprint
 import dev.p2pkit.core.PeerId
 import dev.p2pkit.core.PeerIdentity
 import dev.p2pkit.core.internal.captureCleanupIssue
+import dev.p2pkit.core.internal.security.noise.NOISE_TRANSPORT_REKEY_INTERVAL_RECORDS
 import dev.p2pkit.core.internal.security.noise.NoiseKeyPair
 import dev.p2pkit.core.internal.security.noise.NoiseRole
 import dev.p2pkit.core.internal.security.noise.SecureV2HandshakeDriver
@@ -53,12 +54,13 @@ internal class AuthenticatedV2SecurityEngine(
     private val beforeHandshakeOutcomeClaimForTest: (suspend () -> Unit)? = null,
     private val onAbandonedHandshakeOutcomeDisposedForTest:
         (suspend (SecureV2HandshakeOutcome) -> Unit)? = null,
+    private val rekeyIntervalRecords: ULong = NOISE_TRANSPORT_REKEY_INTERVAL_RECORDS,
 ) {
     init {
         require(cleanupTimeoutMillis > 0L) { "cleanupTimeoutMillis must be positive" }
     }
 
-    private val driver = SecureV2HandshakeDriver(cryptography)
+    private val driver = SecureV2HandshakeDriver(cryptography, rekeyIntervalRecords)
 
     /**
      * @param expectedPeerId authenticated identity constraint for a selected

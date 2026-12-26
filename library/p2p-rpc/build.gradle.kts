@@ -1,6 +1,9 @@
 import dev.p2pkit.build.P2pPomMetadata
 import kotlinx.validation.KotlinApiBuildTask
+import org.gradle.api.tasks.testing.Test
+import org.gradle.process.CommandLineArgumentProvider
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+import java.time.Duration
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -47,7 +50,50 @@ kotlin {
         getByName("androidHostTest").dependencies {
             implementation(kotlin("test"))
             implementation(libs.kotlinx.coroutines.test)
+            implementation(libs.robolectric.runner)
         }
+    }
+}
+
+// Resolve the pinned pre-instrumented Robolectric SDK 35 jar through Gradle's
+// locked/verified dependency graph so Android loopback host tests run offline.
+val robolectricSdk35 = configurations.create("robolectricSdk35") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+    dependencies.add(project.dependencies.create(libs.robolectric.sdk35.get()))
+}
+val prepareRobolectricSdks = tasks.register<Sync>("prepareRobolectricSdks") {
+    from(robolectricSdk35)
+    into(layout.buildDirectory.dir("robolectric-sdks"))
+}
+tasks.withType<Test>().configureEach {
+    if (name == "testAndroidHostTest") {
+        dependsOn(prepareRobolectricSdks)
+        inputs.files(robolectricSdk35)
+            .withPropertyName("robolectricFrameworks")
+            .withNormalizer(ClasspathNormalizer::class.java)
+        systemProperty("robolectric.offline", "true")
+        systemProperty("robolectric.usePreinstrumentedJars", "true")
+        val robolectricDir = prepareRobolectricSdks.map { it.destinationDir }
+        val temporaryFiles = layout.buildDirectory.dir("host-test-tmp")
+        jvmArgumentProviders.add(
+            CommandLineArgumentProvider {
+                listOf(
+                    "-Drobolectric.dependency.dir=${robolectricDir.get().absolutePath}",
+                    "-Djava.io.tmpdir=${temporaryFiles.get().asFile.absolutePath}",
+                )
+            }
+        )
+        doFirst {
+            val directory = temporaryFiles.get().asFile
+            check(directory.isDirectory || directory.mkdirs()) {
+                "Cannot create host-test temporary directory"
+            }
+        }
+        maxParallelForks = 1
+        maxHeapSize = "1g"
+        timeout.set(Duration.ofMinutes(4))
     }
 }
 

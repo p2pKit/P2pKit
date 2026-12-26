@@ -8,8 +8,6 @@ import java.io.File
 import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.IOException
-import java.security.SecureRandom
-import kotlinx.io.Buffer
 import kotlinx.io.RawSink
 
 /**
@@ -88,16 +86,37 @@ internal class AndroidDurableFileDestination(
     private val sameFileSystem: (File, File) -> Boolean = { first, second ->
         Os.stat(first.absolutePath).st_dev == Os.stat(second.absolutePath).st_dev
     },
-    private val isUnlinkedDirectory: (File) -> Boolean = ::isAndroidUnlinkedDirectory,
-    private val createStagingAtomically: ((File, String) -> Pair<File, FileOutputStream>)? = null
+    private val isUnlinkedDirectory: (File) -> Boolean = DEFAULT_ANDROID_IS_UNLINKED_DIRECTORY,
+    private val createStagingAtomically: ((File, String) -> Pair<File, FileOutputStream>)? = null,
+    lstat: (File) -> AndroidLstatOutcome = ::androidLstat,
+    readlink: (File) -> String? = ::androidReadlinkOrNull,
+    currentUid: () -> Int = Os::getuid,
+    private val canonicalize: (File) -> File = { it.canonicalFile }
 ) : FileTransferDestination, StorageCapacityCheckingFileTransferDestination {
     private val target = target.absoluteFile
     private val parent = checkNotNull(this.target.parentFile) { "Target must have a parent directory" }
-        .also { require(it.isDirectory) { "Target parent is not a directory: ${it.absolutePath}" } }
-    private val stagingParent = stagingDirectory?.absoluteFile?.also {
-        require(it.isDirectory && it.canonicalFile == it) { "Staging must be a non-symlink directory" }
-        requireAndroidUnlinkedDirectoryPath(it, isUnlinkedDirectory)
-        require(sameFileSystem(parent, it)) { "Staging and target must use the same filesystem" }
+        .also {
+            require(it.isDirectory) { "Target parent is not a directory: ${it.absolutePath}" }
+            rejectUnsafeExistingAndroidTarget(this.target, lstat)
+        }
+    private val stagingParent = stagingDirectory?.let { directory ->
+        if (isUnlinkedDirectory !== DEFAULT_ANDROID_IS_UNLINKED_DIRECTORY) {
+            val raw = directory.absoluteFile
+            require(raw.isDirectory && canonicalize(raw) == raw) { "Staging must be a non-symlink directory" }
+            requireAndroidUnlinkedDirectoryPath(raw, isUnlinkedDirectory)
+            require(sameFileSystem(parent, raw)) { "Staging and target must use the same filesystem" }
+            raw
+        } else {
+            resolveAndroidStagingDirectory(
+                stagingDirectory = directory,
+                parent = parent,
+                lstat = lstat,
+                readlink = readlink,
+                currentUid = currentUid,
+                canonicalize = canonicalize,
+                sameFileSystem = sameFileSystem
+            )
+        }
     } ?: parent
 
     init {
@@ -144,7 +163,7 @@ internal class AndroidDurableFileDestination(
                 openStream(staging)
             }
             stream = opened
-            AndroidBufferedFileOutputRawSink(opened).also {
+            BufferedFileOutputRawSink(opened).also {
                 sink = it
                 state = DestinationState.OPEN
             }
@@ -197,7 +216,7 @@ internal class AndroidDurableFileDestination(
             val openedSink = sink
             if (openedSink != null || stream != null) {
                 try {
-                    (openedSink as? AndroidBufferedFileOutputRawSink)?.discardBuffer()
+                    (openedSink as? BufferedFileOutputRawSink)?.discardBuffer()
                     if (openedSink != null) closeSink(openedSink) else stream?.close()
                     sink = null
                     stream = null
@@ -231,7 +250,7 @@ internal class AndroidDurableFileDestination(
 
     private fun syncParentDirectory() {
         syncDirectory(parent)
-        if (stagingParent.canonicalFile != parent.canonicalFile) syncDirectory(stagingParent)
+        if (canonicalize(stagingParent) != canonicalize(parent)) syncDirectory(stagingParent)
     }
 
     private fun syncDirectory(directory: File) {
@@ -254,41 +273,246 @@ internal class AndroidDurableFileDestination(
     }
 }
 
-private enum class DestinationState {
-    NEW,
-    OPEN,
-    PUBLISHED,
-    COMMITTED,
-    ABORTING,
-    ABORTED
-}
-
-/**
- * Limit the target-derived staging prefix to 48 UTF-16 units, leaving room for
- * the 8-character marker, separator, platform-generated infix and `.part`.
- * This is not a universal 255-byte filesystem guarantee: encoding/component
- * rules differ, and it does not validate or shorten the final target name.
- */
-private const val MAX_TEMP_PREFIX_NAME_CHARS: Int = 48
-
-internal fun tempPrefix(targetName: String): String {
-    var end = minOf(targetName.length, MAX_TEMP_PREFIX_NAME_CHARS)
-    if (end > 0 && targetName[end - 1].isHighSurrogate()) {
-        end -= 1
-    }
-    return ".p2pkit-${targetName.substring(0, end)}."
-}
-
 private const val STAGING_FILE_MODE: Int = 0x180 // 0600: owner read/write only.
 private const val MAX_STAGING_OPEN_ATTEMPTS: Int = 16
-private val ANDROID_STAGING_RANDOM: SecureRandom = SecureRandom()
+private const val ANDROID_ROOT_UID: Int = 0
+private const val ANDROID_SYSTEM_UID: Int = 1000
 private val DEFAULT_ANDROID_OPEN_STREAM: (File) -> FileOutputStream = { FileOutputStream(it, false) }
 private val DEFAULT_ANDROID_CHMOD: (String, Int) -> Unit = Os::chmod
+private val DEFAULT_ANDROID_IS_UNLINKED_DIRECTORY: (File) -> Boolean = ::isAndroidUnlinkedDirectory
+
+internal sealed interface AndroidLstatOutcome {
+    data class Entry(
+        val isDirectory: Boolean,
+        val isSymlink: Boolean,
+        val uid: Int,
+        val isRegularFile: Boolean = !isDirectory && !isSymlink,
+    ) : AndroidLstatOutcome
+
+    data object PermissionDenied : AndroidLstatOutcome
+    data object NotFound : AndroidLstatOutcome
+    data class OtherError(val cause: Throwable) : AndroidLstatOutcome
+}
+
+private fun androidLstat(component: File): AndroidLstatOutcome = try {
+    val stat = Os.lstat(component.path)
+    val mode = stat.st_mode
+    AndroidLstatOutcome.Entry(
+        isDirectory = OsConstants.S_ISDIR(mode),
+        isSymlink = OsConstants.S_ISLNK(mode),
+        uid = stat.st_uid,
+        isRegularFile = OsConstants.S_ISREG(mode),
+    )
+} catch (error: ErrnoException) {
+    when (error.errno) {
+        OsConstants.EACCES -> AndroidLstatOutcome.PermissionDenied
+        OsConstants.ENOENT -> AndroidLstatOutcome.NotFound
+        else -> AndroidLstatOutcome.OtherError(error)
+    }
+} catch (_: SecurityException) {
+    AndroidLstatOutcome.PermissionDenied
+}
+
+private fun androidReadlinkOrNull(component: File): String? = try {
+    Os.readlink(component.path)
+} catch (_: ErrnoException) {
+    null
+} catch (_: SecurityException) {
+    null
+}
 
 private fun isAndroidUnlinkedDirectory(component: File): Boolean {
     val stat = Os.lstat(component.path)
     return OsConstants.S_ISDIR(stat.st_mode) && !OsConstants.S_ISLNK(stat.st_mode)
 }
+
+internal fun rejectUnsafeExistingAndroidTarget(
+    target: File,
+    lstat: (File) -> AndroidLstatOutcome = ::androidLstat,
+) {
+    when (val outcome = lstat(target)) {
+        AndroidLstatOutcome.NotFound -> Unit
+        is AndroidLstatOutcome.Entry -> {
+            require(!outcome.isSymlink && !outcome.isDirectory && outcome.isRegularFile) {
+                "Target must not be an existing symlink, special entry, or directory"
+            }
+        }
+        AndroidLstatOutcome.PermissionDenied -> {
+            throw IllegalArgumentException("Target could not be inspected: permission denied")
+        }
+        is AndroidLstatOutcome.OtherError -> {
+            throw IllegalArgumentException("Target could not be inspected", outcome.cause)
+        }
+    }
+}
+
+internal fun resolveAndroidStagingDirectory(
+    stagingDirectory: File,
+    parent: File,
+    lstat: (File) -> AndroidLstatOutcome = ::androidLstat,
+    readlink: (File) -> String? = ::androidReadlinkOrNull,
+    currentUid: () -> Int = Os::getuid,
+    canonicalize: (File) -> File = { it.canonicalFile },
+    sameFileSystem: (File, File) -> Boolean = { first, second ->
+        Os.stat(first.absolutePath).st_dev == Os.stat(second.absolutePath).st_dev
+    },
+): File {
+    val rawFile = stagingDirectory.absoluteFile
+    val effectivePath = resolveAndroidStagingPath(
+        rawPath = rawFile.path,
+        lstat = { path -> lstat(if (path == rawFile.path) rawFile else File(path)) },
+        readlink = { path -> readlink(if (path == rawFile.path) rawFile else File(path)) },
+        currentUid = currentUid,
+        canonicalize = { path -> canonicalize(if (path == rawFile.path) rawFile else File(path)).path }
+    )
+    val effectiveFile = if (effectivePath == rawFile.path) rawFile else File(effectivePath)
+    require(sameFileSystem(parent, effectiveFile)) { "Staging and target must use the same filesystem" }
+    return effectiveFile
+}
+
+internal fun resolveAndroidStagingPath(
+    rawPath: String,
+    lstat: (String) -> AndroidLstatOutcome,
+    readlink: (String) -> String?,
+    currentUid: () -> Int,
+    canonicalize: (String) -> String,
+): String {
+    val rawComponents = splitAndroidRawComponents(rawPath)
+    require(rawComponents.isNotEmpty()) { "Staging must be a non-symlink directory" }
+    val uid = currentUid()
+    val effectiveComponents = rewriteAndroidLegacyDataPrefix(
+        components = rawComponents,
+        uid = uid,
+        lstat = lstat,
+        readlink = readlink,
+        canonicalize = canonicalize
+    )
+    var seenOwnedAppDir = false
+    for (index in effectiveComponents.lastIndex downTo 0) {
+        val component = effectiveComponents[index]
+        val isLeaf = index == effectiveComponents.lastIndex
+        when (val outcome = lstat(component.path)) {
+            is AndroidLstatOutcome.Entry -> {
+                require(outcome.isDirectory && !outcome.isSymlink) {
+                    "Staging must be a non-symlink directory"
+                }
+                if (outcome.uid == uid) {
+                    seenOwnedAppDir = true
+                }
+            }
+            AndroidLstatOutcome.PermissionDenied -> {
+                require(!isLeaf && seenOwnedAppDir && isAllowedAndroidSystemAncestorPath(component.path)) {
+                    "Staging must be a non-symlink directory"
+                }
+            }
+            AndroidLstatOutcome.NotFound -> {
+                throw IllegalArgumentException("Staging must be a non-symlink directory")
+            }
+            is AndroidLstatOutcome.OtherError -> {
+                throw IllegalArgumentException("Staging must be a non-symlink directory", outcome.cause)
+            }
+        }
+    }
+    for (component in effectiveComponents) {
+        require(component.name != "." && component.name != "..") {
+            "Staging must be a non-symlink directory"
+        }
+    }
+    val effectivePath = effectiveComponents.last().path
+    require(canonicalize(effectivePath) == effectivePath) {
+        "Staging must be a non-symlink directory"
+    }
+    return effectivePath
+}
+
+private data class AndroidPathComponent(
+    val path: String,
+    val name: String,
+)
+
+private fun splitAndroidRawComponents(rawPath: String): List<AndroidPathComponent> {
+    if (rawPath.startsWith("/")) {
+        val result = mutableListOf(AndroidPathComponent(path = "/", name = ""))
+        val segments = rawPath.split('/').filter { it.isNotEmpty() }
+        val builder = StringBuilder()
+        for (segment in segments) {
+            builder.append('/').append(segment)
+            result += AndroidPathComponent(path = builder.toString(), name = segment)
+        }
+        return result
+    }
+    return generateSequence(File(rawPath).absoluteFile) { it.parentFile }
+        .toList()
+        .asReversed()
+        .map { file -> AndroidPathComponent(path = file.path, name = file.name) }
+}
+
+private fun rewriteAndroidLegacyDataPrefix(
+    components: List<AndroidPathComponent>,
+    uid: Int,
+    lstat: (String) -> AndroidLstatOutcome,
+    readlink: (String) -> String?,
+    canonicalize: (String) -> String,
+): List<AndroidPathComponent> {
+    if (components.size < 4) return components
+    if (components[0].path != "/" || components[1].path != "/data" || components[2].path != "/data/data") {
+        return components
+    }
+    val pkg = components[3].name
+    if (pkg.isEmpty() || pkg == "." || pkg == "..") return components
+    if (components.size >= 5 && components[4].name == "..") return components
+
+    val legacyAppDir = "/data/data/$pkg"
+    val userZeroAppDir = "/data/user/0/$pkg"
+    val canonicalLegacy = try {
+        canonicalize(legacyAppDir)
+    } catch (_: IOException) {
+        return components
+    }
+    if (canonicalLegacy != userZeroAppDir) return components
+
+    val legacyRootAllowed = when (val dataDataOutcome = lstat("/data/data")) {
+        AndroidLstatOutcome.PermissionDenied -> true
+        is AndroidLstatOutcome.Entry -> {
+            val isSystemOwner = dataDataOutcome.uid == ANDROID_ROOT_UID || dataDataOutcome.uid == ANDROID_SYSTEM_UID
+            val target = readlink("/data/data")
+            dataDataOutcome.isSymlink && isSystemOwner && (target == "/data/user/0" || target == "user/0")
+        }
+        AndroidLstatOutcome.NotFound,
+        is AndroidLstatOutcome.OtherError -> false
+    }
+    if (!legacyRootAllowed) return components
+
+    val appDirOutcome = lstat(userZeroAppDir) as? AndroidLstatOutcome.Entry ?: return components
+    if (!appDirOutcome.isDirectory || appDirOutcome.isSymlink || appDirOutcome.uid != uid) {
+        return components
+    }
+
+    val rewritten = mutableListOf(
+        AndroidPathComponent("/", ""),
+        AndroidPathComponent("/data", "data"),
+        AndroidPathComponent("/data/user", "user"),
+        AndroidPathComponent("/data/user/0", "0"),
+        AndroidPathComponent(userZeroAppDir, pkg),
+    )
+    val builder = StringBuilder(userZeroAppDir)
+    for (index in 4 until components.size) {
+        val segment = components[index].name
+        builder.append('/').append(segment)
+        rewritten += AndroidPathComponent(path = builder.toString(), name = segment)
+    }
+    return rewritten
+}
+
+internal fun isAllowedAndroidSystemAncestorPath(path: String): Boolean = when {
+    path == "/" || path == "/data" || path == "/data/user" || path == "/data/user_de" -> true
+    path.startsWith("/data/user/") -> isAsciiDigits(path.substring("/data/user/".length))
+    path.startsWith("/data/user_de/") -> isAsciiDigits(path.substring("/data/user_de/".length))
+    else -> false
+}
+
+private fun isAsciiDigits(value: String): Boolean =
+    value.isNotEmpty() && value.all { it in '0'..'9' }
 
 internal fun requireAndroidUnlinkedDirectoryPath(
     directory: File,
@@ -340,119 +564,4 @@ internal fun createAndOpenAndroidStagingFile(
         return candidate to opened
     }
     throw IOException("Failed to create unique staging file in ${stagingParent.absolutePath}")
-}
-
-private fun randomStagingHexToken(): String {
-    val bytes = ByteArray(16)
-    ANDROID_STAGING_RANDOM.nextBytes(bytes)
-    val chars = CharArray(bytes.size * 2)
-    val hex = "0123456789abcdef"
-    for (index in bytes.indices) {
-        val value = bytes[index].toInt() and 0xFF
-        chars[index * 2] = hex[value ushr 4]
-        chars[index * 2 + 1] = hex[value and 0x0F]
-    }
-    return chars.concatToString()
-}
-
-private data class AbortFailure(val resource: String, val cause: Throwable)
-
-private const val ANDROID_SINK_BUFFER_BYTES: Int = 256 * 1024
-
-/**
- * 256 KiB buffered [FileOutputStream] sink with [ByteArrayRawSink] fast path.
- * Flushes completely before `opened.fd.sync()` in [AndroidDurableFileDestination.commit].
- */
-private class AndroidBufferedFileOutputRawSink(
-    private val stream: FileOutputStream,
-    bufferSize: Int = ANDROID_SINK_BUFFER_BYTES,
-) : ByteArrayRawSink {
-    private val buffer = ByteArray(bufferSize)
-    private var buffered = 0
-    private var closed = false
-
-    override fun writeBytes(bytes: ByteArray, offset: Int, length: Int) {
-        check(!closed) { "Sink is closed" }
-        require(offset >= 0 && length >= 0 && offset <= bytes.size - length) {
-            "Invalid source range"
-        }
-        if (length == 0) return
-        if (length >= buffer.size) {
-            flushBuffer()
-            stream.write(bytes, offset, length)
-            return
-        }
-        if (length > buffer.size - buffered) {
-            flushBuffer()
-        }
-        bytes.copyInto(buffer, destinationOffset = buffered, startIndex = offset, endIndex = offset + length)
-        buffered += length
-    }
-
-    override fun write(source: Buffer, byteCount: Long) {
-        check(!closed) { "Sink is closed" }
-        require(byteCount >= 0L) { "byteCount ($byteCount) < 0" }
-        var remaining = byteCount
-        while (remaining > 0L) {
-            val space = buffer.size - buffered
-            if (space == 0) {
-                flushBuffer()
-                continue
-            }
-            val toRead = minOf(remaining, space.toLong()).toInt()
-            val read = source.readAtMostTo(buffer, buffered, buffered + toRead)
-            if (read <= 0) throw IOException("Unexpected EOF while draining source buffer")
-            buffered += read
-            remaining -= read.toLong()
-        }
-    }
-
-    override fun flush() {
-        check(!closed) { "Sink is closed" }
-        flushBuffer()
-        stream.flush()
-    }
-
-    fun discardBuffer() {
-        buffered = 0
-    }
-
-    override fun close() {
-        if (closed) return
-        closed = true
-        var primary: Throwable? = null
-        try {
-            flushBuffer()
-        } catch (failure: Throwable) {
-            primary = failure
-        }
-        try {
-            stream.close()
-        } catch (closeFailure: Throwable) {
-            if (primary == null) primary = closeFailure
-            else if (closeFailure !== primary) primary.addSuppressed(closeFailure)
-        }
-        primary?.let { throw it }
-    }
-
-    private fun flushBuffer() {
-        if (buffered > 0) {
-            val count = buffered
-            buffered = 0
-            stream.write(buffer, 0, count)
-        }
-    }
-}
-
-private fun abortFailure(failures: List<AbortFailure>): IOException {
-    val effective = failures.ifEmpty {
-        listOf(AbortFailure("staging cleanup", IOException("Staging cleanup did not complete")))
-    }
-    return IOException(
-        "Durable destination abort failed for " +
-            effective.joinToString { it.resource },
-        effective.first().cause
-    ).also { aggregate ->
-        effective.drop(1).forEach { aggregate.addSuppressed(it.cause) }
-    }
 }

@@ -57,6 +57,17 @@ public class P2pSessionProfile(
     } catch (_: Exception) {
         PeerAdmission.Rejected
     }
+
+    override fun toString(): String =
+        "P2pSessionProfile(" +
+            "maxTrustedSessions=$maxTrustedSessions, " +
+            "maxEnrollmentSessions=$maxEnrollmentSessions, " +
+            "maxInboundHandshakes=$maxInboundHandshakes, " +
+            "maxApplicationBytes=$maxApplicationBytes, " +
+            "maxQueuedMessagesPerSession=$maxQueuedMessagesPerSession, " +
+            "maxQueuedBytesPerSession=$maxQueuedBytesPerSession, " +
+            "payloadBudget=$payloadBudget, " +
+            "reconnect=$reconnect)"
 }
 
 /** Additional bounds for the existing reconnect owner, not another reconnect loop. */
@@ -70,6 +81,24 @@ public class BoundedReconnect(
         require(initialDelayMillis in 1..maximumDelayMillis)
         require(maximumDelayMillis <= 2_000)
     }
+
+    override fun equals(other: Any?): Boolean =
+        this === other ||
+            other is BoundedReconnect &&
+            windowMillis == other.windowMillis &&
+            initialDelayMillis == other.initialDelayMillis &&
+            maximumDelayMillis == other.maximumDelayMillis
+
+    override fun hashCode(): Int {
+        var result = windowMillis.hashCode()
+        result = 31 * result + initialDelayMillis.hashCode()
+        result = 31 * result + maximumDelayMillis.hashCode()
+        return result
+    }
+
+    override fun toString(): String =
+        "BoundedReconnect(windowMillis=$windowMillis, initialDelayMillis=$initialDelayMillis, " +
+            "maximumDelayMillis=$maximumDelayMillis)"
 }
 
 /**
@@ -135,6 +164,9 @@ public class PayloadBudget(public val capacityBytes: Long) {
             subscriberFlow.value = retainedAtomic.load()
         } while (pendingSync.addAndFetch(-1) > 0)
     }
+
+    override fun toString(): String =
+        "PayloadBudget(capacityBytes=$capacityBytes, retainedBytes=${retainedAtomic.load()})"
 }
 
 /** Idempotent release and downward-only ownership resizing; never holds the actual payload. */

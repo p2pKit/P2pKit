@@ -7,6 +7,13 @@ internal const val NOISE_AEAD_KEY_SIZE_BYTES: Int = 32
 internal const val NOISE_AEAD_TAG_SIZE_BYTES: Int = 16
 internal const val SECURE_V2_CLEANUP_TIMEOUT_MILLIS: Long = 5_000
 
+/**
+ * Mandatory periodic Noise Rev. 34 §11.3 transport cipher rekey interval.
+ * At [SECURE_RECORD_MAX_PLAINTEXT_BYTES] (16 KiB) per record, 65,536 records
+ * bounds each transport key's lifetime to at most 1 GiB of plaintext.
+ */
+internal const val NOISE_TRANSPORT_REKEY_INTERVAL_RECORDS: ULong = 65_536uL
+
 internal enum class NoiseRole {
     Initiator,
     Responder,

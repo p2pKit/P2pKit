@@ -175,11 +175,15 @@ internal class RpcHostEngineRecordStore(
         pin: PeerFingerprint,
         trusted: (PeerFingerprint) -> Boolean,
     ): RpcLink? = lock.withLock {
-        links[pin]?.takeIf { it in ready && it.admission == PeerAdmission.Trusted && trusted(pin) }
+        if (closed) {
+            null
+        } else {
+            links[pin]?.takeIf { it in ready && it.admission == PeerAdmission.Trusted && trusted(pin) }
+        }
     }
 
     internal suspend fun readyTrustedLink(pin: PeerFingerprint): RpcLink? = lock.withLock {
-        links[pin]?.takeIf { it in ready && it.admission == PeerAdmission.Trusted }
+        if (closed) null else links[pin]?.takeIf { it in ready && it.admission == PeerAdmission.Trusted }
     }
 
     internal suspend fun linkFor(pin: PeerFingerprint): RpcLink? = lock.withLock {

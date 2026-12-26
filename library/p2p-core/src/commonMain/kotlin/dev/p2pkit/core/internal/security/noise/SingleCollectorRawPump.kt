@@ -136,6 +136,24 @@ internal class SingleCollectorRawPump(
     }
 
     /**
+     * Non-blocking check for whether at least [byteCount] raw bytes are already buffered in the
+     * current chunk (or immediately dequeuable from the first queued segment) without awaiting I/O.
+     */
+    suspend fun hasBufferedBytes(byteCount: Int): Boolean {
+        require(byteCount >= 0) { "byteCount must not be negative" }
+        if (byteCount == 0) return true
+        return readMutex.withLock {
+            var chunk = currentChunk
+            if (chunk == null) {
+                chunk = chunks.tryReceive().getOrNull() ?: return@withLock false
+                currentChunk = chunk
+                currentOffset = 0
+            }
+            chunk.size - currentOffset >= byteCount
+        }
+    }
+
+    /**
      * Read one 2-byte big-endian length-prefixed secure record directly into [ciphertextDestination]
      * under a single [readMutex] acquisition. Returns the validated ciphertext length, or `-1` on
      * clean EOF before the header begins.

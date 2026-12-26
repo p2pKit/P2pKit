@@ -43,9 +43,12 @@ public final class dev/p2pkit/core/BoundedReconnect {
 	public fun <init> ()V
 	public fun <init> (JJJ)V
 	public synthetic fun <init> (JJJILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
 	public final fun getInitialDelayMillis ()J
 	public final fun getMaximumDelayMillis ()J
 	public final fun getWindowMillis ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class dev/p2pkit/core/BuildInfo {
@@ -642,6 +645,10 @@ public final class dev/p2pkit/core/P2pSession$DefaultImpls {
 	public static fun sendFile (Ldev/p2pkit/core/P2pSession;Ljava/lang/String;Ljava/lang/String;Ldev/p2pkit/core/transfer/PreparedFileSource;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
+public final class dev/p2pkit/core/P2pSessionKt {
+	public static final fun collectIncomingWhileOpen (Ldev/p2pkit/core/P2pSession;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
 public final class dev/p2pkit/core/P2pSessionProfile {
 	public fun <init> (Ldev/p2pkit/core/PeerAdmissionController;Ldev/p2pkit/core/PayloadBudget;IIIIIJLdev/p2pkit/core/BoundedReconnect;)V
 	public synthetic fun <init> (Ldev/p2pkit/core/PeerAdmissionController;Ldev/p2pkit/core/PayloadBudget;IIIIIJLdev/p2pkit/core/BoundedReconnect;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
@@ -654,6 +661,7 @@ public final class dev/p2pkit/core/P2pSessionProfile {
 	public final fun getMaxTrustedSessions ()I
 	public final fun getPayloadBudget ()Ldev/p2pkit/core/PayloadBudget;
 	public final fun getReconnect ()Ldev/p2pkit/core/BoundedReconnect;
+	public fun toString ()Ljava/lang/String;
 }
 
 public abstract class dev/p2pkit/core/P2pState {
@@ -709,6 +717,7 @@ public final class dev/p2pkit/core/PayloadBudget {
 	public fun <init> (J)V
 	public final fun getCapacityBytes ()J
 	public final fun getRetainedBytes ()Lkotlinx/coroutines/flow/StateFlow;
+	public fun toString ()Ljava/lang/String;
 	public final fun tryReserve (J)Ldev/p2pkit/core/PayloadLease;
 }
 
@@ -1484,6 +1493,7 @@ public final class dev/p2pkit/core/provisioning/ProvisioningContext {
 	public final fun getLogger ()Ldev/p2pkit/core/P2pLogger;
 	public final fun getManualPeerRegistrar ()Ldev/p2pkit/core/provisioning/ManualPeerRegistrar;
 	public final fun getParentJob ()Lkotlinx/coroutines/Job;
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class dev/p2pkit/core/provisioning/UnsupportedNetworkProvisioningManager : dev/p2pkit/core/provisioning/NetworkProvisioningManager {
@@ -1601,6 +1611,7 @@ public final class dev/p2pkit/core/transfer/FileTransferDestinationJvmKt {
 }
 
 public final class dev/p2pkit/core/transfer/FileTransferJvmKt {
+	public static final fun sendFile (Ldev/p2pkit/core/P2pSession;Ljava/io/File;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static final fun sendFile (Ldev/p2pkit/core/P2pSession;Ljava/io/File;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 

@@ -92,7 +92,7 @@ def decode_secure_file_commit(transfer_id: bytes, payload: bytes) -> Dict[str, A
 class LivePeerSession:
     def __init__(
         self,
-        conn: peer.SecureV2Connection,
+        conn: peer.SecureV2Socket,
         app_id: str,
         local_identity: Dict[str, str],
         remote_identity: Dict[str, str],
@@ -119,7 +119,7 @@ class LivePeerSession:
                 "appId": self.app_id,
                 "peerId": self.local_identity["peerId"],
                 "deviceName": self.device_name,
-                "platform": "JVM",
+                "platform": "JVM_DESKTOP",
                 "supportedTransports": ["LAN"],
                 "protocolVersion": 2,
                 "features": ["app-message-envelope-v1", "file-commit-sha256-v1"],

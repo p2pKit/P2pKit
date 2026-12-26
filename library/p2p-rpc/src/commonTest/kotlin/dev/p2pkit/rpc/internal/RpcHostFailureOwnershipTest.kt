@@ -1,6 +1,9 @@
 package dev.p2pkit.rpc.internal
 
 import dev.p2pkit.core.PayloadBudget
+import dev.p2pkit.rpc.RpcApplicationSession
+import dev.p2pkit.rpc.RpcAuthorizationOperation
+import dev.p2pkit.rpc.RpcAuthorizationScope
 import dev.p2pkit.rpc.RpcLimits
 import dev.p2pkit.rpc.RpcProcedure
 import dev.p2pkit.rpc.RpcReply
@@ -9,11 +12,14 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encoding.Encoder
@@ -22,6 +28,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Duration
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RpcHostFailureOwnershipTest {
@@ -209,6 +216,144 @@ class RpcHostFailureOwnershipTest {
         } finally {
             release.complete(Unit)
             f.close(link)
+        }
+    }
+
+    @Test
+    fun closeSkipsScopedResultAuthorizationForQueuedRepliesAndCompletesTeardown() = runTest {
+        val session = RpcApplicationSession(
+            testFingerprint(), "employee-a", "login-a", Duration.INFINITE,
+            RpcClock { testScheduler.currentTime },
+        )
+        val grant = RpcAuthorizationScope(session, "order-1")
+        val handlerEntered = CompletableDeferred<Unit>()
+        val handlerRelease = CompletableDeferred<Unit>()
+        val disclosureOperations = mutableListOf<RpcAuthorizationOperation>()
+        val marker = ReportingError("Close must not authorize unsent queued replies")
+        val f = fixture(
+            registeredScopedProcedure(
+                procedure,
+                authenticate = { _, _ -> grant },
+                authorize = { context ->
+                    if (context.operation == RpcAuthorizationOperation.Failure ||
+                        context.operation == RpcAuthorizationOperation.Success ||
+                        context.operation == RpcAuthorizationOperation.ApplicationError
+                    ) {
+                        disclosureOperations += context.operation
+                        throw marker
+                    }
+                    true
+                },
+            ) { _, value ->
+                handlerEntered.complete(Unit)
+                handlerRelease.await()
+                RpcReply.Success(value)
+            },
+        )
+        val link = RpcTestLink()
+        try {
+            f.host.negotiate(link)
+            f.host.deliver(link, invoke(TEST_REQUEST, "running", f.budget))
+            f.host.deliver(link, invoke(TEST_SECOND, "queued", f.budget))
+            runCurrent()
+            assertTrue(handlerEntered.isCompleted)
+            assertEquals(1, f.host.diagnostics.value.runningCalls)
+            assertEquals(1, f.host.diagnostics.value.queuedCalls)
+
+            f.host.close()
+            runCurrent()
+
+            assertTrue(disclosureOperations.isEmpty(), "close() must not invoke scoped result authorization")
+            assertTrue(f.errors.isEmpty(), "close() must not surface an authorizer Error for unsent replies")
+            assertEquals(1, link.closeCalls, "close() must complete teardown and close attached links")
+            assertTrue(link.sent.isEmpty())
+            assertEquals(0, f.host.diagnostics.value.runningCalls)
+            assertEquals(0, f.host.diagnostics.value.queuedCalls)
+            assertEquals(0, f.host.diagnostics.value.retainedRecords)
+            assertEquals(0L, f.budget.retainedBytes.value)
+        } finally {
+            handlerRelease.complete(Unit)
+            f.close(link)
+        }
+    }
+
+    @Test
+    fun closeSkipsScopedResultAuthorizationWhenRunningHandlerFinishesBeforeLinksClear() = runTest {
+        val session = RpcApplicationSession(
+            testFingerprint(), "employee-a", "login-a", Duration.INFINITE,
+            RpcClock { testScheduler.currentTime },
+        )
+        val grant = RpcAuthorizationScope(session, "order-2")
+        val handlerEntered = CompletableDeferred<Unit>()
+        val finishHandler = CompletableDeferred<Unit>()
+        val closeEntered = CompletableDeferred<Unit>()
+        val releaseClose = CompletableDeferred<Unit>()
+        val disclosureOperations = mutableListOf<RpcAuthorizationOperation>()
+        val marker = ReportingError("Finishing while host is closing must not authorize unsent replies")
+        val f = fixture(
+            registeredScopedProcedure(
+                procedure,
+                authenticate = { _, _ -> grant },
+                authorize = { context ->
+                    if (context.operation == RpcAuthorizationOperation.Failure ||
+                        context.operation == RpcAuthorizationOperation.Success ||
+                        context.operation == RpcAuthorizationOperation.ApplicationError
+                    ) {
+                        disclosureOperations += context.operation
+                        throw marker
+                    }
+                    true
+                },
+            ) { _, value ->
+                handlerEntered.complete(Unit)
+                withContext(NonCancellable) { finishHandler.await() }
+                RpcReply.Success(value)
+            },
+        )
+        val delegate = RpcTestLink()
+        val link = object : RpcLink by delegate {
+            override suspend fun close() {
+                closeEntered.complete(Unit)
+                releaseClose.await()
+                delegate.close()
+            }
+        }
+        try {
+            f.host.attach(link)
+            f.host.onMessage(link, WireMessage(WireKind.Hello, TEST_REQUEST))
+            delegate.clearSent()
+            val message = invoke(TEST_REQUEST, "running", f.budget)
+            try {
+                f.host.onMessage(link, message)
+            } finally {
+                message.release()
+            }
+            runCurrent()
+            assertTrue(handlerEntered.isCompleted)
+
+            // Pause close() after closed=true while links/ready are still populated.
+            val closing = async { f.host.close() }
+            runCurrent()
+            assertTrue(closeEntered.isCompleted)
+
+            // Let the running scoped request complete and enter finish() while closed==true.
+            finishHandler.complete(Unit)
+            runCurrent()
+            assertTrue(disclosureOperations.isEmpty(), "finish() must skip scoped result authorization when closed")
+            assertTrue(f.errors.isEmpty())
+
+            releaseClose.complete(Unit)
+            closing.await()
+            runCurrent()
+
+            assertTrue(delegate.sent.isEmpty())
+            assertEquals(0, f.host.diagnostics.value.runningCalls)
+            assertEquals(0, f.host.diagnostics.value.retainedRecords)
+            assertEquals(0L, f.budget.retainedBytes.value)
+        } finally {
+            finishHandler.complete(Unit)
+            releaseClose.complete(Unit)
+            f.close(delegate)
         }
     }
 }

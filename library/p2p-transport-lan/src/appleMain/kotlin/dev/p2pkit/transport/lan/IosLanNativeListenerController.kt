@@ -2,6 +2,7 @@
 
 package dev.p2pkit.transport.lan
 
+import dev.p2pkit.core.P2pError
 import dev.p2pkit.core.PeerId
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.resume
@@ -112,21 +113,36 @@ internal class IosLanNativeListenerController(
 
     /**
      * Create and bind a fresh `nw_listener_t`. Sets [_tcpPort] as a side
-     * effect on success and returns the listener in `ready` state. Returns
-     * `null` if the bind fails (deadline or `.failed` state) — caller decides
-     * whether to surface that as a fatal error (`start`) or a degraded state
-     * (`rebindNow`).
+     * effect on success and returns the listener in `ready` state. Parameter
+     * setup errors and bind timeouts surface as `Result.failure(...)` while
+     * [CancellationException] always propagates — caller decides whether to
+     * surface that as a start failure (`start`) or schedule a retry (`rebindNow`).
      *
      * Caller is responsible for installing the result via [install].
      */
-    suspend fun buildListener(): ListenerLease? {
+    suspend fun buildListener(): Result<ListenerLease> {
         IosLanDebug.log("data", "buildListener: nw_listener_create")
-        val params = selectedParameters(policy?.listenPort ?: 0) ?: run {
+        val params = try {
+            selectedParameters(policy?.listenPort ?: 0)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            IosLanDebug.log(
+                "data",
+                "buildListener: TCP parameter setup failed (${failure.message ?: failure::class.simpleName})"
+            )
+            return Result.failure(failure)
+        } ?: run {
             IosLanDebug.log(
                 "data",
                 "buildListener: TCP parameters unavailable (cinterop helper returned null)"
             )
-            return null
+            return Result.failure(
+                P2pError.ConnectionFailed(
+                    "iOS LAN TCP parameters unavailable " +
+                        "(p2pkit_nw_create_plain_tcp_parameters returned null)"
+                )
+            )
         }
         try {
             var cellularProhibited = false
@@ -145,7 +161,12 @@ internal class IosLanNativeListenerController(
         val l = nw_listener_create(params)
             ?: run {
                 IosLanDebug.log("data", "buildListener: nw_listener_create returned NULL")
-                return null
+                return Result.failure(
+                    IllegalStateException(
+                        "iOS LAN listener failed to become ready within " +
+                            "${IosLanDataTransport.LISTENER_READY_TIMEOUT_MILLIS}ms"
+                    )
+                )
             }
         val lease = ListenerLease(l)
 
@@ -242,15 +263,25 @@ internal class IosLanNativeListenerController(
             )
             releaseOrRetain(lease, "listener did not become ready")
             _tcpPort.value = null
-            return null
+            return Result.failure(
+                IllegalStateException(
+                    "iOS LAN listener failed to become ready within " +
+                        "${IosLanDataTransport.LISTENER_READY_TIMEOUT_MILLIS}ms"
+                )
+            )
         }
         if (lease.terminated.isCompleted) {
             IosLanDebug.log("data", "buildListener: listener terminated before ownership commit")
             _tcpPort.value = null
-            return null
+            return Result.failure(
+                IllegalStateException(
+                    "iOS LAN listener failed to become ready within " +
+                        "${IosLanDataTransport.LISTENER_READY_TIMEOUT_MILLIS}ms"
+                )
+            )
         }
         IosLanDebug.log("data", "buildListener: SUCCESS port=${_tcpPort.value}")
-        return readyListener
+        return Result.success(readyListener)
     }
 
     suspend fun releaseOrRetain(

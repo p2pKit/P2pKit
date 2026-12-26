@@ -231,9 +231,8 @@ internal class FileTransferDispatcher(
             withContext(NonCancellable) { watchdogs.armOutgoingOfferWatchdog(entry) }
             currentCoroutineContext().ensureActive()
         } catch (e: CancellationException) {
-            val removed = removeOutgoing(transferId, entry)
-            removed?.cancelJobs()
             withContext(NonCancellable) {
+                removeOutgoing(transferId, entry)?.cancelJobs()
                 entry.handle.setState(
                     FileTransferState.Cancelled(
                         if (offerWritten) {
@@ -263,14 +262,17 @@ internal class FileTransferDispatcher(
                 prefix = "FILE_OFFER write failed",
                 cause = e
             )
-            removeOutgoing(transferId, entry)?.cancelJobs()
-            entry.handle.markFailed(err)
-            wire.sendCleanupBestEffort(
-                "failed registration FILE_CANCEL for $transferId",
-                entry.writeEpoch
-            ) { connection ->
-                protocol.sendFileCancel(connection, transferId, "offer registration failed")
+            withContext(NonCancellable) {
+                removeOutgoing(transferId, entry)?.cancelJobs()
+                entry.handle.markFailed(err)
+                wire.sendCleanupBestEffort(
+                    "failed registration FILE_CANCEL for $transferId",
+                    entry.writeEpoch
+                ) { connection ->
+                    protocol.sendFileCancel(connection, transferId, "offer registration failed")
+                }
             }
+            currentCoroutineContext().ensureActive()
             throw err
         }
         return entry.handle
@@ -402,8 +404,8 @@ internal class FileTransferDispatcher(
             withContext(NonCancellable) { watchdogs.armOutgoingOfferWatchdog(entry) }
             currentCoroutineContext().ensureActive()
         } catch (e: CancellationException) {
-            removeOutgoing(entry.handle.transferId, entry)?.cancelJobs()
             withContext(NonCancellable) {
+                removeOutgoing(entry.handle.transferId, entry)?.cancelJobs()
                 entry.handle.setState(
                     FileTransferState.Cancelled(
                         if (offerWritten) {
@@ -434,18 +436,21 @@ internal class FileTransferDispatcher(
                 "FILE_OFFER write failed",
                 e
             )
-            removeOutgoing(entry.handle.transferId, entry)?.cancelJobs()
-            entry.handle.markFailed(error)
-            wire.sendCleanupBestEffort(
-                "failed registration FILE_CANCEL for ${entry.handle.transferId}",
-                entry.writeEpoch
-            ) { connection ->
-                protocol.sendFileCancel(
-                    connection,
-                    entry.handle.transferId,
-                    "offer registration failed"
-                )
+            withContext(NonCancellable) {
+                removeOutgoing(entry.handle.transferId, entry)?.cancelJobs()
+                entry.handle.markFailed(error)
+                wire.sendCleanupBestEffort(
+                    "failed registration FILE_CANCEL for ${entry.handle.transferId}",
+                    entry.writeEpoch
+                ) { connection ->
+                    protocol.sendFileCancel(
+                        connection,
+                        entry.handle.transferId,
+                        "offer registration failed"
+                    )
+                }
             }
+            currentCoroutineContext().ensureActive()
             throw error
         }
         return entry.handle
@@ -500,7 +505,10 @@ internal class FileTransferDispatcher(
         }
 
         if (!session.installReceiver(sink)) {
-            removeIncoming(session.transferId, entry)?.cancelJobs()
+            withContext(NonCancellable) {
+                removeIncoming(session.transferId, entry)?.cancelJobs()
+            }
+            currentCoroutineContext().ensureActive()
             throw IllegalStateException("Offer ${session.id} became terminal during acceptance")
         }
 
@@ -657,21 +665,24 @@ internal class FileTransferDispatcher(
         }
         if (!installed) {
             val response = IncomingTerminalResponse.Cancel("receiver acceptance did not commit")
-            val removed = removeIncomingTerminal(session.transferId, entry, response)
-            removed?.cancelJobs()
-            wire.abortUnownedDestination(
-                destination,
-                cause = null,
-                label = "terminal destination install for ${session.transferId}"
-            )
-            if (removed != null) {
-                wire.sendIncomingTerminalResponse(
-                    session.transferId,
-                    response,
-                    entry.writeEpoch,
-                    "terminal destination install"
+            withContext(NonCancellable) {
+                val removed = removeIncomingTerminal(session.transferId, entry, response)
+                removed?.cancelJobs()
+                wire.abortUnownedDestination(
+                    destination,
+                    cause = null,
+                    label = "terminal destination install for ${session.transferId}"
                 )
+                if (removed != null) {
+                    wire.sendIncomingTerminalResponse(
+                        session.transferId,
+                        response,
+                        entry.writeEpoch,
+                        "terminal destination install"
+                    )
+                }
             }
+            currentCoroutineContext().ensureActive()
             throw IllegalStateException("Offer ${session.id} became terminal during acceptance")
         }
         wire.sendFileAcceptWithinDeadline(entry, secure = true)
@@ -915,7 +926,7 @@ internal class FileTransferDispatcher(
                 "Session $sessionId: FILE_REJECT for $transferId after acceptance " +
                     "in state ${result.state}; ignoring invalid transition"
             )
-            is RejectResult.Removed -> {
+            is RejectResult.Removed -> withContext(NonCancellable) {
                 result.entry.cancelJobs()
                 terminalizeOutgoing(
                     result.entry,
@@ -1218,47 +1229,48 @@ internal class FileTransferDispatcher(
                 CommitResult.Committed(current)
             }
         }
-        result.entry.cancelJobs()
-        when (result) {
-            is CommitResult.Committed -> terminalizeOutgoing(
-                result.entry,
-                FileTransferState.Completed,
-                "committed outgoing transfer ${commit.transferId}"
-            )
-            is CommitResult.Mismatch -> terminalizeOutgoing(
-                result.entry,
-                FileTransferState.Failed(
-                    fileFailure(
-                        FileTransferFailureKind.INTEGRITY,
-                        FileTransferPhase.DURABLE_COMMIT,
-                        Retryability.NOT_RETRYABLE,
-                        commit.transferId,
-                        "FILE_COMMIT does not match the authenticated offer"
-                    )
-                ),
-                "mismatched outgoing commit ${commit.transferId}"
-            )
-            is CommitResult.InvalidTransition -> terminalizeOutgoing(
-                result.entry,
-                FileTransferState.Failed(
-                    fileFailure(
-                        FileTransferFailureKind.TRANSFER_PROTOCOL,
-                        FileTransferPhase.DURABLE_COMMIT,
-                        Retryability.NOT_RETRYABLE,
-                        commit.transferId,
-                        "FILE_COMMIT arrived while sender was ${result.phase}"
-                    )
-                ),
-                "invalid outgoing commit ${commit.transferId}"
-            )
+        withContext(NonCancellable) {
+            result.entry.cancelJobs()
+            when (result) {
+                is CommitResult.Committed -> terminalizeOutgoing(
+                    result.entry,
+                    FileTransferState.Completed,
+                    "committed outgoing transfer ${commit.transferId}"
+                )
+                is CommitResult.Mismatch -> terminalizeOutgoing(
+                    result.entry,
+                    FileTransferState.Failed(
+                        fileFailure(
+                            FileTransferFailureKind.INTEGRITY,
+                            FileTransferPhase.DURABLE_COMMIT,
+                            Retryability.NOT_RETRYABLE,
+                            commit.transferId,
+                            "FILE_COMMIT does not match the authenticated offer"
+                        )
+                    ),
+                    "mismatched outgoing commit ${commit.transferId}"
+                )
+                is CommitResult.InvalidTransition -> terminalizeOutgoing(
+                    result.entry,
+                    FileTransferState.Failed(
+                        fileFailure(
+                            FileTransferFailureKind.TRANSFER_PROTOCOL,
+                            FileTransferPhase.DURABLE_COMMIT,
+                            Retryability.NOT_RETRYABLE,
+                            commit.transferId,
+                            "FILE_COMMIT arrived while sender was ${result.phase}"
+                        )
+                    ),
+                    "invalid outgoing commit ${commit.transferId}"
+                )
+            }
         }
     }
 
     suspend fun onFileResult(result: SecureFileResult) {
         val outgoingEntry = removeOutgoing(result.transferId)
         if (outgoingEntry != null) {
-            outgoingEntry.cancelJobs()
-            terminalizeOutgoing(
+            finishRemovedOutgoing(
                 outgoingEntry,
                 FileTransferState.Failed(result.toPublicFailure()),
                 "failed outgoing transfer ${result.transferId}"
@@ -1283,8 +1295,7 @@ internal class FileTransferDispatcher(
     suspend fun onFileCancel(transferId: MessageId, reason: String?) {
         val outgoingEntry = removeOutgoing(transferId)
         if (outgoingEntry != null) {
-            outgoingEntry.cancelJobs()
-            terminalizeOutgoing(
+            finishRemovedOutgoing(
                 outgoingEntry,
                 FileTransferState.Cancelled(reason),
                 "remote-cancelled outgoing transfer $transferId"
@@ -1885,19 +1896,29 @@ internal class FileTransferDispatcher(
         )
     }
 
+    /** Cancel jobs and terminalize an outgoing entry already removed from [outgoing]. */
+    private suspend fun finishRemovedOutgoing(
+        entry: OutgoingEntry,
+        state: FileTransferState,
+        cleanupLabel: String
+    ): Boolean = withContext(NonCancellable) {
+        entry.cancelJobs()
+        terminalizeOutgoing(entry, state, cleanupLabel)
+    }
+
     /** Commit public terminal state and detach cleanup from protocol progress. */
     internal suspend fun terminalizeOutgoing(
         entry: OutgoingEntry,
         state: FileTransferState,
         cleanupLabel: String
-    ): Boolean {
-        val resources = entry.handle.transitionTerminalWithoutCleanup(state) ?: return false
+    ): Boolean = withContext(NonCancellable) {
+        val resources = entry.handle.transitionTerminalWithoutCleanup(state) ?: return@withContext false
         resources.source?.let { source ->
             launchIndependentCleanup {
                 cleanupOutgoingSource(source, cleanupLabel)
             }
         }
-        return true
+        true
     }
 
     /** Commit public terminal state and detach destination cleanup from callers. */
