@@ -238,9 +238,7 @@ tasks.withType<Test>().configureEach {
 // Gradle KotlinNativeTest tasks; scripts/darwinkit-ios-linux.sh launches the
 // Python interop broker and invokes test.kexe directly inside x86sim.
 tasks.withType<KotlinNativeTest>().configureEach {
-    filter {
-        excludeTestsMatching("dev.p2pkit.core.security.IosIndependentSecureV2PeerInteropTest")
-    }
+    filter.excludeTestsMatching("dev.p2pkit.core.security.IosIndependentSecureV2PeerInteropTest")
 }
 
 dokka {
