@@ -33,6 +33,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
@@ -104,7 +105,9 @@ class SessionOwnershipTest {
         val commitEntered = CompletableDeferred<Unit>()
         var commitAttempts = 0
         val bobSetupsCompleted = AtomicInt(0)
+        val firstBobSetupCompleted = CompletableDeferred<Unit>()
         val bothBobSetupsCompleted = CompletableDeferred<Unit>()
+        val bobTransport = FakeDataTransport(preStagedIncoming = listOf(firstPair.b))
         withTestKit(
             create = { recorder ->
                 kit(
@@ -126,9 +129,11 @@ class SessionOwnershipTest {
                     kit(
                         "Bob",
                         "bob-id",
-                        FakeDataTransport(preStagedIncoming = listOf(firstPair.b, retryPair.b)),
+                        bobTransport,
                         afterResult = {
-                            if (bobSetupsCompleted.addAndFetch(1) == 2) bothBobSetupsCompleted.complete(Unit)
+                            val completed = bobSetupsCompleted.addAndFetch(1)
+                            if (completed == 1) firstBobSetupCompleted.complete(Unit)
+                            if (completed == 2) bothBobSetupsCompleted.complete(Unit)
                         },
                         recording = recorder
                     )
@@ -145,14 +150,27 @@ class SessionOwnershipTest {
                 assertEquals(ConnectionState.Closed, firstPair.a.state.value)
                 assertTrue(alice.sessions.value.isEmpty())
 
-                val retried = withTimeout(5_000) { alice.connect(targetPeer()) }
-                assertEquals(ConnectionState.Connected, retried.state.value)
-                assertEquals(1, alice.sessions.value.size)
+                // Keep Alice's immediate local retry untouched while delivering Bob's second
+                // incoming socket only after Bob has evicted the closed first session, so
+                // same-direction non-churn arbitration on Bob cannot reject retryPair.b.
+                val deliverRetryToBob = launch {
+                    withTimeout(5_000) {
+                        firstBobSetupCompleted.await()
+                        bob.sessions.first { it.isEmpty() }
+                    }
+                    bobTransport.emitIncoming(retryPair.b)
+                }
+                try {
+                    val retried = withTimeout(5_000) { alice.connect(targetPeer()) }
+                    assertEquals(ConnectionState.Connected, retried.state.value)
+                    assertEquals(1, alice.sessions.value.size)
 
-                // Preserve the immediate local retry above; only teardown waits for the two
-                // controlled responder setups, so stop cannot race their session-commit gates.
-                withTimeout(5_000) { bothBobSetupsCompleted.await() }
-                assertEquals(2, bobSetupsCompleted.load())
+                    // Join the responder's second setup before teardown so stop cannot race its commit.
+                    withTimeout(5_000) { bothBobSetupsCompleted.await() }
+                    assertEquals(2, bobSetupsCompleted.load())
+                } finally {
+                    deliverRetryToBob.cancel()
+                }
             }
         }
     }
@@ -228,7 +246,9 @@ class SessionOwnershipTest {
         val resultProduced = CompletableDeferred<Unit>()
         var hookCalls = 0
         val bobSetupsCompleted = AtomicInt(0)
+        val firstBobSetupCompleted = CompletableDeferred<Unit>()
         val bothBobSetupsCompleted = CompletableDeferred<Unit>()
+        val bobTransport = FakeDataTransport(preStagedIncoming = listOf(firstPair.b))
         withTestKit(
             create = { recorder ->
                 kit(
@@ -250,9 +270,11 @@ class SessionOwnershipTest {
                     kit(
                         "Bob",
                         "bob-id",
-                        FakeDataTransport(preStagedIncoming = listOf(firstPair.b, retryPair.b)),
+                        bobTransport,
                         afterResult = {
-                            if (bobSetupsCompleted.addAndFetch(1) == 2) bothBobSetupsCompleted.complete(Unit)
+                            val completed = bobSetupsCompleted.addAndFetch(1)
+                            if (completed == 1) firstBobSetupCompleted.complete(Unit)
+                            if (completed == 2) bothBobSetupsCompleted.complete(Unit)
                         },
                         recording = recorder
                     )
@@ -271,13 +293,26 @@ class SessionOwnershipTest {
                 assertEquals(ConnectionState.Closed, firstPair.a.state.value)
                 assertTrue(alice.sessions.value.isEmpty())
 
-                val retried = withTimeout(5_000) { alice.connect(targetPeer()) }
-                assertEquals(ConnectionState.Connected, retried.state.value)
-                assertEquals(1, alice.sessions.value.size)
+                // Keep Alice's immediate local retry untouched while delivering Bob's second
+                // incoming socket only after Bob has evicted the closed first session.
+                val deliverRetryToBob = launch {
+                    withTimeout(5_000) {
+                        firstBobSetupCompleted.await()
+                        bob.sessions.first { it.isEmpty() }
+                    }
+                    bobTransport.emitIncoming(retryPair.b)
+                }
+                try {
+                    val retried = withTimeout(5_000) { alice.connect(targetPeer()) }
+                    assertEquals(ConnectionState.Connected, retried.state.value)
+                    assertEquals(1, alice.sessions.value.size)
 
-                // Keep cancellation and retry immediate; join both responder setups only for teardown.
-                withTimeout(5_000) { bothBobSetupsCompleted.await() }
-                assertEquals(2, bobSetupsCompleted.load())
+                    // Join the responder's second setup before teardown so stop cannot race its commit.
+                    withTimeout(5_000) { bothBobSetupsCompleted.await() }
+                    assertEquals(2, bobSetupsCompleted.load())
+                } finally {
+                    deliverRetryToBob.cancel()
+                }
             }
         }
     }
