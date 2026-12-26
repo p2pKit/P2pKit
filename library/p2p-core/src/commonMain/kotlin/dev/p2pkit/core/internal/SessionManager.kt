@@ -737,7 +737,7 @@ internal class SessionManager(
             val current = setupRegistry.value
             if (setup !in current.active) return
             val updated = current.copy(active = current.active - setup)
-            if (setupRegistry.compareAndSet(current, updated)) return true
+            if (setupRegistry.compareAndSet(current, updated)) return
         }
     }
 
