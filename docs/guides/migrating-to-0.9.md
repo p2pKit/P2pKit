@@ -5,11 +5,11 @@ improvements alongside additive API ergonomics, cryptographic hardening, and
 cross-platform reliability fixes. All previously published releases
 (`0.8.0-rc16` and earlier) remain immutable.
 
-> **Source vs. published status:** Check [`README.md`](../../README.md) and
-> [`gradle.properties`](../../gradle.properties) for whether `0.9.0` is the
-> unreleased current source version or already published on Maven Central.
-> While `0.9.0` is unreleased, the latest published Maven Central artifacts
-> remain `0.8.0-rc16` under `io.github.p2pkit`.
+> **Publication status:** `0.9.0` is published on Maven Central under
+> `io.github.p2pkit` (with immutable publication and sample-delivery evidence
+> in [`docs/releases/0.9.0.md`](../releases/0.9.0.md)). Check
+> [`README.md`](../../README.md) and [`gradle.properties`](../../gradle.properties)
+> for the current source and latest published versions.
 
 ## Compatibility summary
 

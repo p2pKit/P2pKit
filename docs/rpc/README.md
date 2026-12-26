@@ -4,9 +4,8 @@ RPC is published under `io.github.p2pkit:p2p-rpc` (migrated from
 `io.github.apdelrahman1911:p2p-rpc` after `0.8.0-rc15`). Use
 [`LATEST_PUBLISHED_VERSION`](../../gradle.properties) consistently for RPC, core
 and LAN; the [release records](../README.md#test-and-release) bind each immutable
-source, hosted qualification and published application set. The example below
-uses the verified `0.8.0-rc16` publication (the current unreleased source
-version is `0.9.0`; see the
+source, hosted qualification and published application set. The example below uses the verified `0.9.0` publication (see
+[`docs/releases/0.9.0.md`](../releases/0.9.0.md) and the
 [0.8.x-to-0.9.0 migration guide](../guides/migrating-to-0.9.md) for `0.9.0`
 `secure-v2` wire-compatibility requirements and platform updates). Later
 bookkeeping commits do not replace original published source or artifacts.
@@ -38,9 +37,9 @@ The rc12 release adds opt-in
 Use it when the application must validate and durably persist a terminal reply
 before acknowledgement; existing call APIs keep their automatic Receipts.
 
-`0.8.0-rc16` adds O(1) bounded eviction for completed idempotent `RpcHost`
-responses and single-release `RpcWire` body lease handling. The current `0.9.0`
-source additionally guards closing hosts against post-close authorization and
+`0.8.0-rc16` added O(1) bounded eviction for completed idempotent `RpcHost`
+responses and single-release `RpcWire` body lease handling. `0.9.0`
+additionally guards closing hosts against post-close authorization and
 reply attempts (`#647`), reduces `profile_win32.c` nested stack frames via a
 gated scratch arena, and expands automated host/Darwin loopback coverage
 (`AndroidRpcLoopbackHostTest` and `AppleRpcLoopbackTest`). Because `p2p-rpc`
@@ -112,7 +111,7 @@ Use the matching published core/LAN/RPC version from Maven Central (for
 
 ```kotlin
 commonMain.dependencies {
-    implementation("io.github.p2pkit:p2p-rpc:0.8.0-rc16")
+    implementation("io.github.p2pkit:p2p-rpc:0.9.0")
 }
 ```
 

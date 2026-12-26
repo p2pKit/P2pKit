@@ -252,7 +252,7 @@ budget.
 
 ## Compatibility
 
-Published releases (`0.7.0-rc2` through `0.8.0-rc16`) and their tags,
+Published releases (`0.7.0-rc2` through `0.9.0`) and their tags,
 coordinates, artifacts, ABI baselines, and wire protocols are immutable.
 `0.9.0` introduces intentional Owner-approved `secure-v2` wire-level upgrades
 (pipelined `-1 RTT` handshakes and unconditional 65,536-record periodic Noise
