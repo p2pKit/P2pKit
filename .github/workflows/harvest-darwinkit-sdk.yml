@@ -25,11 +25,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Check out pinned DarwinKit v1.2.3 integration scripts
+      - name: Check out pinned DarwinKit v1.2.5 integration scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ios-linux/darwinkit
-          ref: 8eff66f98f3f122127773d86699d004a95bf9f54
+          ref: d2a54a0b2b9c3f6f09b22bc6617dc8d45e6e9a79
           path: darwinkit
           persist-credentials: false
       - name: Configure Java 17

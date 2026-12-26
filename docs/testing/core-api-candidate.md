@@ -17,7 +17,7 @@ the full reviewed SHA. Once this workflow is present on the default branch, that
 narrow onboarding trigger and registration job may be removed in a reviewed change.
 
 The workflow uses credential-free checkout, the Ubuntu 24.04 Linux + pinned
-DarwinKit v1.2.3 multi-target iOS overlay setup, Java 21 and 17, and optional
+DarwinKit v1.2.5 multi-target iOS overlay setup, Java 21 and 17, and optional
 read-only Gradle caches. The helper creates a fresh detached, job-owned worktree at
 that exact commit. It runs the existing wrapper and dependency-policy checks, then
 only these generation tasks using the existing locks and strict dependency
