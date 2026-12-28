@@ -3,6 +3,8 @@ package dev.p2pkit.transport.lan
 import dev.p2pkit.core.P2pError
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.Socket
@@ -27,7 +29,8 @@ internal class JvmLanIo(restricted: Boolean) {
 internal fun organizationJvmTarget(
     policy: OrganizationLan,
     snapshots: List<JvmLanInterfaceSnapshot>? = readStrictJvmLanInterfaces(),
-): JvmLanBindTarget? = organizationJvmSelection(policy, snapshots).target
+    isMacOs: Boolean = isCurrentOsMacOs(),
+): JvmLanBindTarget? = organizationJvmSelection(policy, snapshots, isMacOs).target
 
 /** Fixed, payload-free explanations from the SAME snapshot used to admit or reject the target. */
 internal enum class JvmOrganizationLanProblem {
@@ -42,6 +45,8 @@ internal data class JvmOrganizationLanSelection(
     val target: JvmLanBindTarget? = null,
     val problem: JvmOrganizationLanProblem? = null,
     val competingInterfaces: Int = 0,
+    /** Bounded, non-secret interface names/flags for diagnostics (never IP addresses or payloads). */
+    val competingInterfaceSummary: String = "",
 ) {
     init {
         require((target == null) != (problem == null))
@@ -50,20 +55,38 @@ internal data class JvmOrganizationLanSelection(
 
     val failureCode: String get() = checkNotNull(problem).name +
         if (problem == JvmOrganizationLanProblem.CompetingActiveInterfaces) ":$competingInterfaces" else ""
+
+    fun diagnosticSummary(): String =
+        if (competingInterfaceSummary.isNotEmpty()) "$failureCode [$competingInterfaceSummary]" else failureCode
 }
 
 internal fun organizationJvmSelection(
     policy: OrganizationLan,
     snapshots: List<JvmLanInterfaceSnapshot>? = readStrictJvmLanInterfaces(),
+    isMacOs: Boolean = isCurrentOsMacOs(),
 ): JvmOrganizationLanSelection {
     // Java 17 has no portable SO_BINDTODEVICE/route inspection. Multiple usable egress interfaces
     // make source binding insufficient. Refuse that topology rather than invent a permissive route.
-    // A single physical interface still supports routed organization VLANs.
+    // On real macOS, Apple keeps OS-owned non-routable/link-local-only side-channel interfaces
+    // (awdl*, llw*, anpi*, ap*, gif*, stf*, utun*) UP even on a single-NIC LAN host; those are
+    // ignored ONLY when they carry zero usable addresses in the policy's address family. Any real
+    // VPN/tunnel or secondary NIC with an address in the policy family still fails closed.
     if (snapshots == null) return JvmOrganizationLanSelection(problem = JvmOrganizationLanProblem.SnapshotUnavailable)
-    val competing = snapshots.count { it.isUp && !it.isLoopback && it.name != policy.interfaceName }
-    if (competing != 0) return JvmOrganizationLanSelection(
-        problem = JvmOrganizationLanProblem.CompetingActiveInterfaces, competingInterfaces = competing,
-    )
+    val competingSnapshots = snapshots.filter { snapshot ->
+        snapshot.isUp &&
+            !snapshot.isLoopback &&
+            snapshot.name != policy.interfaceName &&
+            !(isMacOs && isMacOsNonCompetingSideChannel(snapshot, policy))
+    }
+    if (competingSnapshots.isNotEmpty()) {
+        val summary = competingSnapshots.take(MAX_DIAGNOSTIC_COMPETING_INTERFACES)
+            .joinToString(",") { formatCompetingInterfaceForDiag(it) }
+        return JvmOrganizationLanSelection(
+            problem = JvmOrganizationLanProblem.CompetingActiveInterfaces,
+            competingInterfaces = competingSnapshots.size,
+            competingInterfaceSummary = summary,
+        )
+    }
     val network = snapshots.singleOrNull { it.name == policy.interfaceName }
         ?: return JvmOrganizationLanSelection(problem = JvmOrganizationLanProblem.SelectedInterfaceNotUnique)
     if (!network.isUp || network.isLoopback || network.isVirtual || network.isPointToPoint ||
@@ -73,6 +96,52 @@ internal fun organizationJvmSelection(
         ?: return JvmOrganizationLanSelection(problem = JvmOrganizationLanProblem.SelectedAddressUnavailable)
     return JvmOrganizationLanSelection(target =
         JvmLanBindTarget(network.name, address, "${network.name}:${address.hostAddress}"))
+}
+
+private const val MAX_DIAGNOSTIC_COMPETING_INTERFACES: Int = 8
+
+private val MACOS_SIDE_CHANNEL_PREFIXES: List<String> = listOf(
+    "awdl", "llw", "anpi", "ap", "gif", "stf", "utun",
+)
+
+internal fun isCurrentOsMacOs(): Boolean =
+    System.getProperty("os.name").orEmpty().startsWith("Mac", ignoreCase = true)
+
+private fun JvmLanInterfaceSnapshot.hasUsableAddressForPolicyFamily(policy: OrganizationLan): Boolean {
+    val requireIpv4 = policy.local.bytes.size == 4
+    return addresses.any { entry ->
+        val addr = entry.address
+        if (requireIpv4) {
+            addr is Inet4Address && !addr.isLoopbackAddress && !addr.isAnyLocalAddress
+        } else {
+            addr is Inet6Address && !addr.isLoopbackAddress && !addr.isAnyLocalAddress &&
+                !addr.isLinkLocalAddress
+        }
+    }
+}
+
+internal fun isMacOsNonCompetingSideChannel(
+    snapshot: JvmLanInterfaceSnapshot,
+    policy: OrganizationLan,
+): Boolean {
+    val normalized = snapshot.name.lowercase()
+    if (!MACOS_SIDE_CHANNEL_PREFIXES.any(normalized::startsWith)) return false
+    return !snapshot.hasUsableAddressForPolicyFamily(policy)
+}
+
+private fun formatCompetingInterfaceForDiag(snapshot: JvmLanInterfaceSnapshot): String {
+    val safeName = sanitizeLanDiagnostic(snapshot.name, maxChars = 32)
+    val flags = buildList {
+        if (snapshot.isPointToPoint) add("p2p")
+        if (snapshot.isVirtual) add("virtual")
+        if (snapshot.addresses.any { it.address is Inet4Address }) add("ipv4")
+        if (snapshot.addresses.any { it.address is Inet6Address && !it.address.isLinkLocalAddress }) {
+            add("ipv6")
+        } else if (snapshot.addresses.any { it.address is Inet6Address }) {
+            add("ipv6-ll")
+        }
+    }.joinToString(",")
+    return if (flags.isEmpty()) safeName else "$safeName($flags)"
 }
 
 /** Unlike ordinary discovery, strict selection cannot discard an interface whose flags are unreadable. */

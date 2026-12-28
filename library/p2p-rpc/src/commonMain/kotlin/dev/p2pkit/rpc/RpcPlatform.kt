@@ -2,11 +2,13 @@ package dev.p2pkit.rpc
 
 import dev.p2pkit.core.AppId
 import dev.p2pkit.core.P2pKit
+import dev.p2pkit.core.P2pLogger
 import dev.p2pkit.core.P2pSessionProfile
 import dev.p2pkit.core.PeerFingerprint
 import dev.p2pkit.core.ReconnectPolicy
 import dev.p2pkit.core.SecurityMode
 import dev.p2pkit.core.dsl.P2pKitBuilder
+import dev.p2pkit.rpc.internal.safeRpcLogger
 import dev.p2pkit.transport.lan.LanRole
 import dev.p2pkit.transport.lan.OrganizationLan
 
@@ -22,11 +24,13 @@ internal class RpcKitSettings(
     val profile: P2pSessionProfile,
     val transportReconnect: Boolean = true,
     val deviceName: String? = null,
+    val logger: P2pLogger = P2pLogger.NoOp,
 ) {
     fun configure(builder: P2pKitBuilder) = with(builder) {
         appId = this@RpcKitSettings.appId
         deviceName = this@RpcKitSettings.deviceName ?:
             if (role == LanRole.Host) "P2pKit RPC host" else "P2pKit RPC client"
+        logger = safeRpcLogger(this@RpcKitSettings.logger)
         sessionProfile = profile
         security { mode = SecurityMode.AuthenticatedV2() }
         lifecycle {

@@ -158,7 +158,11 @@ class DesktopRpcNetworkTest {
     fun eitherExplicitMacNativeModePermitsAttemptWithoutQualifyingTheNetwork() {
         val network = DesktopRpcNetwork("en0", "192.168.14.2", "192.168.14.0/24", otherActiveInterfaces = 6)
         for (architecture in listOf("arm64", "aarch64")) {
-            for ((directory, installed) in listOf("/owned/native-stage" to null, null to "development-adhoc-v1")) {
+            for ((directory, installed) in listOf(
+                "/owned/native-stage" to null,
+                null to "development-adhoc-v1",
+                null to "developer-id-v1",
+            )) {
                 val requested = desktopRpcScopedBonjourRequested("Mac OS X", architecture, directory, installed)
                 assertTrue(requested)
                 assertEquals(network.address, desktopRpcDiscoverySettings(listOf(network), requested).localAddress)
@@ -188,6 +192,7 @@ class DesktopRpcNetworkTest {
             "Mac OS X" to "x86_64", "Mac OS X" to "ARM64", "macOS" to "arm64")) {
             assertFalse(desktopRpcScopedBonjourRequested(os, architecture, "/owned/native-stage", null))
             assertFalse(desktopRpcScopedBonjourRequested(os, architecture, null, "development-adhoc-v1"))
+            assertFalse(desktopRpcScopedBonjourRequested(os, architecture, null, "developer-id-v1"))
         }
     }
 

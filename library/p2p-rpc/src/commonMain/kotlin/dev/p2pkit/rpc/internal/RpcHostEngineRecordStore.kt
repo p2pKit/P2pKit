@@ -12,6 +12,7 @@ import dev.p2pkit.rpc.RpcHostRequests
 import dev.p2pkit.rpc.RpcLimits
 import dev.p2pkit.rpc.RpcPhysicalSession
 import dev.p2pkit.rpc.RpcRetrySafety
+import dev.p2pkit.rpc.RpcTransportFailureCode
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -125,6 +126,10 @@ internal class RpcHostEngineRecordStore(
 
     internal fun recordProtocolFailure() {
         stats.update { it.copy(protocolFailures = it.protocolFailures + 1) }
+    }
+
+    internal fun recordTransportFailure(code: RpcTransportFailureCode) {
+        stats.update { it.copy(lastTransportFailureCode = code) }
     }
 
     internal fun publishRetainedBytes() {

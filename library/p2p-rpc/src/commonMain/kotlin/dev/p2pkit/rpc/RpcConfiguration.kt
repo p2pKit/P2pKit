@@ -1,6 +1,7 @@
 package dev.p2pkit.rpc
 
 import dev.p2pkit.core.AppId
+import dev.p2pkit.core.P2pLogger
 import dev.p2pkit.core.PeerIdentity
 import dev.p2pkit.rpc.internal.RegisteredProcedure
 import dev.p2pkit.rpc.internal.registeredPhysicalScopedProcedure
@@ -20,6 +21,12 @@ public open class RpcConfiguration internal constructor() {
     public var lan: OrganizationLan? = null
     public var trustStore: RpcTrustStore? = null
     public var limits: RpcLimits = RpcLimits.host128()
+    /**
+     * Optional non-sensitive diagnostic logger forwarded to the RPC runtime and underlying
+     * transport. Defaults to `P2pLogger.NoOp`. Exceptions thrown by a logger are isolated and
+     * never affect protocol, authorization, or teardown behavior.
+     */
+    public var logger: P2pLogger = P2pLogger.NoOp
     internal val notifications: MutableMap<String, RpcNotification<*>> = mutableMapOf()
 
     /** Register before runtime creation. Unknown notifications are not implicitly decoded or subscribed. */

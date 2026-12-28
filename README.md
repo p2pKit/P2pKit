@@ -8,7 +8,7 @@ P2pKit is a Kotlin Multiplatform library for authenticated peer discovery,
 messaging, and durable file transfer over a reachable local network. It
 supports Android, JVM/Desktop, and iOS through one transport-independent API.
 
-**Current source version:** `0.9.0` (Maven Central namespace `io.github.p2pkit`).
+**Current source version:** `0.9.1` (Maven Central namespace `io.github.p2pkit`, unreleased).
 **Latest published version:** `0.9.0`.
 
 `0.9.0` is available from Maven Central under `io.github.p2pkit`

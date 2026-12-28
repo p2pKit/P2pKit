@@ -59,6 +59,35 @@ public enum class RpcFailurePhase { Encoding, Admission, Negotiation, Sending, A
 public enum class RpcExecutionEvidence { NotSent, RejectedBeforeExecution, MayHaveExecuted, HandlerFinished }
 public enum class RpcRetryAdvice { Never, SafeBeforeExecution, RecoverStatus, ApplicationIdempotencyRequired }
 
+/**
+ * Closed, payload-free diagnostic category explaining why a local transport, interface selection,
+ * or security boundary rejected an operation. Never contains secrets, endpoints, or stack text.
+ */
+public enum class RpcTransportFailureCode {
+    None,
+    InterfaceSnapshotUnavailable,
+    CompetingActiveInterfaces,
+    SelectedInterfaceNotUnique,
+    SelectedInterfaceUnsafeOrDown,
+    SelectedAddressUnavailable,
+    NativeAdapterUnavailable,
+    TransportStartFailed,
+    DiscoveryStartFailed,
+    ConnectTimeout,
+    ConnectRefused,
+    NoRouteToHost,
+    NetworkIoFailed,
+    PathPolicyRejected,
+    AuthenticationFailed,
+    IdentityMismatch,
+    SecurityConfigurationInvalid,
+    AuthorizationRejected,
+    PermissionMissing,
+    ProtocolViolation,
+    VersionMismatch,
+    Other,
+}
+
 /** Intentionally contains no nested exception, payload, stack trace text, endpoint, or remote reason. */
 public class RpcFailure(
     public val kind: RpcFailureKind,
@@ -66,14 +95,24 @@ public class RpcFailure(
     public val requestId: RpcRequestId? = null,
     public val executionEvidence: RpcExecutionEvidence = RpcExecutionEvidence.NotSent,
     public val retryAdvice: RpcRetryAdvice = RpcRetryAdvice.Never,
-) : Exception("RPC ${kind.name} (${phase.name}; ${executionEvidence.name})")
+    public val diagnosticCode: RpcTransportFailureCode = RpcTransportFailureCode.None,
+) : Exception(
+    buildString {
+        append("RPC ").append(kind.name)
+        append(" (").append(phase.name).append("; ").append(executionEvidence.name)
+        if (diagnosticCode != RpcTransportFailureCode.None) {
+            append("; ").append(diagnosticCode.name)
+        }
+        append(')')
+    }
+)
 
 public enum class RpcConnectionState {
     Disconnected, Connecting, Negotiating, Pairing, Ready, Reconnecting, Closed, Failed,
 }
 public enum class RpcNotifyResult { Enqueued, NotConnected, NotAuthorized, DroppedAtCapacity }
 
-/** Bounded counters only. No payloads, pins, invitation text, or automatic diagnostic export. */
+/** Bounded counters and closed diagnostic code only. No payloads, pins, invitation text, or auto-export. */
 public data class RpcDiagnostics(
     public val acceptedCalls: Long = 0,
     public val completedCalls: Long = 0,
@@ -86,4 +125,5 @@ public data class RpcDiagnostics(
     public val queuedCalls: Int = 0,
     public val retainedRecords: Int = 0,
     public val retainedPayloadBytes: Long = 0,
+    public val lastTransportFailureCode: RpcTransportFailureCode = RpcTransportFailureCode.None,
 )

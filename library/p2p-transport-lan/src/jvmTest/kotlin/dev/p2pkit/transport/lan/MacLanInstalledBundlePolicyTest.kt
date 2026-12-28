@@ -46,6 +46,34 @@ class MacLanInstalledBundlePolicyTest {
         }
     }
 
+    @Test fun developerIdPolicyRequiresDeveloperIdAuthorityHardenedRuntimeAndTeamId() {
+        val good = "CodeDirectory v=20500 size=100 flags=0x10000(runtime) hashes=2+2\n" +
+            "Signature size=9000\n" +
+            "Authority=Developer ID Application: Example Corp (AB12CD34EF)\n" +
+            "Authority=Developer ID Certification Authority\n" +
+            "Authority=Apple Root CA\n" +
+            "TeamIdentifier=AB12CD34EF\n"
+        assertEquals("AB12CD34EF", MacLanInstalledBundle.requireDeveloperId(good))
+        assertEquals("AB12CD34EF", MacLanInstalledBundle.requireDeveloperId(good, expectedTeamId = "AB12CD34EF"))
+        assertFailsWith<IllegalStateException> {
+            MacLanInstalledBundle.requireDeveloperId(good, expectedTeamId = "ZZ99YY88XX")
+        }
+        assertFailsWith<IllegalStateException> {
+            MacLanInstalledBundle.requireDeveloperId(good, expectedTeamId = "not-valid")
+        }
+        for (bad in listOf(
+            good.replace("0x10000(runtime)", "0x10002(adhoc,runtime)"),
+            good.replace("0x10000(runtime)", "0x0(none)"),
+            good + "Signature=adhoc\n",
+            good.replace("Developer ID Application: Example Corp (AB12CD34EF)", "Apple Development: Example"),
+            good.replace("TeamIdentifier=AB12CD34EF", "TeamIdentifier=not set"),
+            good + "TeamIdentifier=AB12CD34EF\n",
+            good.replace("CodeDirectory", "Other"),
+        )) {
+            assertFailsWith<IllegalStateException> { MacLanInstalledBundle.requireDeveloperId(bad) }
+        }
+    }
+
     @Test fun aclListingRequiresEveryHeaderAndRejectsAllowOrUnknownEntries() {
         val header = "drwxr-xr-x+ 2 501 20 64 Oct 10 12:00 /example"
         MacLanInstalledBundle.verifyAclListing(header + "\n 0: group:everyone deny delete\n", setOf("/example"))

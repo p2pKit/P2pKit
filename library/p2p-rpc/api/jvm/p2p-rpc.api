@@ -154,12 +154,14 @@ public class dev/p2pkit/rpc/RpcConfiguration {
 	public final fun getDeviceName ()Ljava/lang/String;
 	public final fun getLan ()Ldev/p2pkit/transport/lan/OrganizationLan;
 	public final fun getLimits ()Ldev/p2pkit/rpc/RpcLimits;
+	public final fun getLogger ()Ldev/p2pkit/core/P2pLogger;
 	public final fun getTrustStore ()Ldev/p2pkit/rpc/RpcTrustStore;
 	public final fun notification (Ldev/p2pkit/rpc/RpcNotification;)V
 	public final fun setAppId-6QwJUv8 (Ljava/lang/String;)V
 	public final fun setDeviceName (Ljava/lang/String;)V
 	public final fun setLan (Ldev/p2pkit/transport/lan/OrganizationLan;)V
 	public final fun setLimits (Ldev/p2pkit/rpc/RpcLimits;)V
+	public final fun setLogger (Ldev/p2pkit/core/P2pLogger;)V
 	public final fun setTrustStore (Ldev/p2pkit/rpc/RpcTrustStore;)V
 }
 
@@ -179,11 +181,12 @@ public final class dev/p2pkit/rpc/RpcConnectionState : java/lang/Enum {
 
 public final class dev/p2pkit/rpc/RpcDiagnostics {
 	public fun <init> ()V
-	public fun <init> (JJJJJJJIIIJ)V
-	public synthetic fun <init> (JJJJJJJIIIJILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (JJJJJJJIIIJLdev/p2pkit/rpc/RpcTransportFailureCode;)V
+	public synthetic fun <init> (JJJJJJJIIIJLdev/p2pkit/rpc/RpcTransportFailureCode;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()J
 	public final fun component10 ()I
 	public final fun component11 ()J
+	public final fun component12 ()Ldev/p2pkit/rpc/RpcTransportFailureCode;
 	public final fun component2 ()J
 	public final fun component3 ()J
 	public final fun component4 ()J
@@ -192,14 +195,15 @@ public final class dev/p2pkit/rpc/RpcDiagnostics {
 	public final fun component7 ()J
 	public final fun component8 ()I
 	public final fun component9 ()I
-	public final fun copy (JJJJJJJIIIJ)Ldev/p2pkit/rpc/RpcDiagnostics;
-	public static synthetic fun copy$default (Ldev/p2pkit/rpc/RpcDiagnostics;JJJJJJJIIIJILjava/lang/Object;)Ldev/p2pkit/rpc/RpcDiagnostics;
+	public final fun copy (JJJJJJJIIIJLdev/p2pkit/rpc/RpcTransportFailureCode;)Ldev/p2pkit/rpc/RpcDiagnostics;
+	public static synthetic fun copy$default (Ldev/p2pkit/rpc/RpcDiagnostics;JJJJJJJIIIJLdev/p2pkit/rpc/RpcTransportFailureCode;ILjava/lang/Object;)Ldev/p2pkit/rpc/RpcDiagnostics;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAcceptedCalls ()J
 	public final fun getCompletedCalls ()J
 	public final fun getConnectionFailures ()J
 	public final fun getDroppedNotifications ()J
 	public final fun getDuplicateRequests ()J
+	public final fun getLastTransportFailureCode ()Ldev/p2pkit/rpc/RpcTransportFailureCode;
 	public final fun getProtocolFailures ()J
 	public final fun getQueuedCalls ()I
 	public final fun getRefusedCalls ()J
@@ -234,8 +238,9 @@ public final class dev/p2pkit/rpc/RpcExecutionEvidence : java/lang/Enum {
 }
 
 public final class dev/p2pkit/rpc/RpcFailure : java/lang/Exception {
-	public fun <init> (Ldev/p2pkit/rpc/RpcFailureKind;Ldev/p2pkit/rpc/RpcFailurePhase;Ldev/p2pkit/rpc/RpcRequestId;Ldev/p2pkit/rpc/RpcExecutionEvidence;Ldev/p2pkit/rpc/RpcRetryAdvice;)V
-	public synthetic fun <init> (Ldev/p2pkit/rpc/RpcFailureKind;Ldev/p2pkit/rpc/RpcFailurePhase;Ldev/p2pkit/rpc/RpcRequestId;Ldev/p2pkit/rpc/RpcExecutionEvidence;Ldev/p2pkit/rpc/RpcRetryAdvice;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ldev/p2pkit/rpc/RpcFailureKind;Ldev/p2pkit/rpc/RpcFailurePhase;Ldev/p2pkit/rpc/RpcRequestId;Ldev/p2pkit/rpc/RpcExecutionEvidence;Ldev/p2pkit/rpc/RpcRetryAdvice;Ldev/p2pkit/rpc/RpcTransportFailureCode;)V
+	public synthetic fun <init> (Ldev/p2pkit/rpc/RpcFailureKind;Ldev/p2pkit/rpc/RpcFailurePhase;Ldev/p2pkit/rpc/RpcRequestId;Ldev/p2pkit/rpc/RpcExecutionEvidence;Ldev/p2pkit/rpc/RpcRetryAdvice;Ldev/p2pkit/rpc/RpcTransportFailureCode;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getDiagnosticCode ()Ldev/p2pkit/rpc/RpcTransportFailureCode;
 	public final fun getExecutionEvidence ()Ldev/p2pkit/rpc/RpcExecutionEvidence;
 	public final fun getKind ()Ldev/p2pkit/rpc/RpcFailureKind;
 	public final fun getPhase ()Ldev/p2pkit/rpc/RpcFailurePhase;
@@ -613,6 +618,34 @@ public final class dev/p2pkit/rpc/RpcSelectedHost {
 	public final fun getEndpoint ()Ldev/p2pkit/rpc/RpcEndpoint;
 	public final fun getFingerprint-WOhdib4 ()Ljava/lang/String;
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/p2pkit/rpc/RpcTransportFailureCode : java/lang/Enum {
+	public static final field AuthenticationFailed Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field AuthorizationRejected Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field CompetingActiveInterfaces Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field ConnectRefused Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field ConnectTimeout Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field DiscoveryStartFailed Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field IdentityMismatch Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field InterfaceSnapshotUnavailable Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field NativeAdapterUnavailable Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field NetworkIoFailed Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field NoRouteToHost Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field None Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field Other Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field PathPolicyRejected Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field PermissionMissing Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field ProtocolViolation Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field SecurityConfigurationInvalid Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field SelectedAddressUnavailable Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field SelectedInterfaceNotUnique Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field SelectedInterfaceUnsafeOrDown Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field TransportStartFailed Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static final field VersionMismatch Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Ldev/p2pkit/rpc/RpcTransportFailureCode;
+	public static fun values ()[Ldev/p2pkit/rpc/RpcTransportFailureCode;
 }
 
 public final class dev/p2pkit/rpc/RpcTrust {

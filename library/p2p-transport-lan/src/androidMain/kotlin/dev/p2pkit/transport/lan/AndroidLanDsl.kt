@@ -89,7 +89,9 @@ internal class AndroidLanTransportFactory(
             advertisedAddress = policy?.localAddress?.takeIf { context.localFingerprint != null },
         )
         return TransportPair(
-            data = AndroidLanDataTransport(registration, networkState, policy = policy, role = role),
+            data = AndroidLanDataTransport(
+                registration, networkState, policy = policy, role = role, logger = context.logger,
+            ),
             discovery = AndroidLanDiscoveryTransport(androidContext, registration, networkState, policy, role)
         )
     }

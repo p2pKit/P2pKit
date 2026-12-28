@@ -2,6 +2,7 @@ package dev.p2pkit.transport.lan
 
 import android.net.Network
 import dev.p2pkit.core.P2pError
+import dev.p2pkit.core.P2pLogger
 import dev.p2pkit.core.TransportKind
 import dev.p2pkit.core.transport.DataTransport
 import dev.p2pkit.core.transport.HasLocalTcpEndpoint
@@ -37,7 +38,8 @@ internal class AndroidLanDataTransport(
     private val beforeDialOwnershipHandoffForTest: (() -> Unit)? = null,
     private val afterListenerDetachForTest: (() -> Unit)? = null,
     private val policy: OrganizationLan? = null,
-    private val role: LanRole = LanRole.Host
+    private val role: LanRole = LanRole.Host,
+    private val logger: P2pLogger = P2pLogger.NoOp,
 ) : DataTransport, HasLocalTcpEndpoint {
 
     private val io = AndroidLanIo(policy != null)
@@ -96,6 +98,11 @@ internal class AndroidLanDataTransport(
 
         override fun log(category: String, message: String) {
             Log.d(TAG, message)
+            if (logger !== P2pLogger.NoOp) {
+                val safeCategory = sanitizeLanDiagnostic(category)
+                val safeMessage = sanitizeLanDiagnostic(message)
+                runCatching { logger.debug("[lan/$safeCategory] $safeMessage") }
+            }
         }
 
         override fun formatStopListenerLog(closed: Boolean, localSocketAddress: SocketAddress?): String =
@@ -103,7 +110,14 @@ internal class AndroidLanDataTransport(
 
         override fun validateBeforeStart(): Throwable? {
             if (policy != null && networkState?.selectedRoute()?.network == null) {
-                return P2pError.ConnectionFailed("Selected organization LAN network is unavailable")
+                val message = "organization LAN start rejected: SelectedInterfaceUnsafeOrDown"
+                Log.w(TAG, message)
+                if (logger !== P2pLogger.NoOp) {
+                    runCatching { logger.warn("[lan/org-lan] $message") }
+                }
+                return P2pError.ConnectionFailed(
+                    "Selected organization LAN network is unavailable (SelectedInterfaceUnsafeOrDown)"
+                )
             }
             return null
         }
@@ -111,9 +125,15 @@ internal class AndroidLanDataTransport(
         override fun prepareListenerBind(): AndroidLanDialRoute? {
             if (policy == null) return null
             val selected = networkState?.selectedRoute()
-                ?: throw P2pError.ConnectionFailed("Selected organization LAN network is unavailable")
-            if (selected.network == null) {
-                throw P2pError.ConnectionFailed("Selected organization LAN network is unavailable")
+            if (selected?.network == null) {
+                val message = "organization LAN listen rejected: SelectedInterfaceUnsafeOrDown"
+                Log.w(TAG, message)
+                if (logger !== P2pLogger.NoOp) {
+                    runCatching { logger.warn("[lan/org-lan] $message") }
+                }
+                throw P2pError.ConnectionFailed(
+                    "Selected organization LAN network is unavailable (SelectedInterfaceUnsafeOrDown)"
+                )
             }
             return selected
         }

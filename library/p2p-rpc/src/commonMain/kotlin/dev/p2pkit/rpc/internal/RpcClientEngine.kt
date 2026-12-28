@@ -22,6 +22,7 @@ import dev.p2pkit.rpc.RpcResultAcceptance
 import dev.p2pkit.rpc.RpcRetry
 import dev.p2pkit.rpc.RpcRetryAdvice
 import dev.p2pkit.rpc.RpcRetrySafety
+import dev.p2pkit.rpc.RpcTransportFailureCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -107,6 +108,10 @@ internal class RpcClientEngine(
 
     fun notificationDropped() {
         stats.update { it.copy(droppedNotifications = it.droppedNotifications + 1) }
+    }
+
+    fun recordTransportFailure(code: RpcTransportFailureCode) {
+        stats.update { it.copy(lastTransportFailureCode = code) }
     }
 
     suspend fun attach(current: RpcLink) {
@@ -214,6 +219,7 @@ internal class RpcClientEngine(
                     owner.ready.value = ready
                     readiness.value = ready
                     connection.value = if (message.code == 1) RpcConnectionState.Ready else RpcConnectionState.Pairing
+                    stats.update { it.copy(lastTransportFailureCode = RpcTransportFailureCode.None) }
                     false
                 }
                 if (invalid) protocolFailure(current)

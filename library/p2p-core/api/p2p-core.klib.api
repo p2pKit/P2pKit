@@ -927,6 +927,8 @@ final class dev.p2pkit.core.transport/TransportContext { // dev.p2pkit.core.tran
         final fun <get-localFingerprint>(): dev.p2pkit.core/PeerFingerprint? // dev.p2pkit.core.transport/TransportContext.localFingerprint.<get-localFingerprint>|<get-localFingerprint>(){}[0]
     final val localPeerId // dev.p2pkit.core.transport/TransportContext.localPeerId|{}localPeerId[0]
         final fun <get-localPeerId>(): dev.p2pkit.core/PeerId // dev.p2pkit.core.transport/TransportContext.localPeerId.<get-localPeerId>|<get-localPeerId>(){}[0]
+    final val logger // dev.p2pkit.core.transport/TransportContext.logger|{}logger[0]
+        final fun <get-logger>(): dev.p2pkit.core/P2pLogger // dev.p2pkit.core.transport/TransportContext.logger.<get-logger>|<get-logger>(){}[0]
     final val platform // dev.p2pkit.core.transport/TransportContext.platform|{}platform[0]
         final fun <get-platform>(): dev.p2pkit.core/Platform // dev.p2pkit.core.transport/TransportContext.platform.<get-platform>|<get-platform>(){}[0]
     final val securityProfile // dev.p2pkit.core.transport/TransportContext.securityProfile|{}securityProfile[0]

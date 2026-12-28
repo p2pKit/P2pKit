@@ -14,5 +14,9 @@ public fun RpcPlatform.Companion.jvm(identityStore: JvmSecureIdentityStore): Rpc
         transports { lan(settings.lan, settings.role) }
         networkProvisioning { jvm() }
     }
-    if (System.getProperty("os.name", "").startsWith("Windows")) WindowsRpcDiagnosticKit(kit) else kit
+    if (System.getProperty("os.name", "").startsWith("Windows")) {
+        WindowsRpcDiagnosticKit(kit, logger = settings.logger)
+    } else {
+        kit
+    }
 }

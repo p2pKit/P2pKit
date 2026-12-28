@@ -3,6 +3,50 @@
 This file records release-facing behavior. Historical internal milestone tags,
 audits, trackers, and implementation evidence remain under `docs/archive/`.
 
+## 0.9.1 — unreleased
+
+### Real macOS `OrganizationLan` & Developer ID Admission (#666)
+
+- **macOS side-channel interface awareness in portable `OrganizationLan` selection**
+  (`JvmOrganizationLan.kt`): on macOS, OS-owned non-routable/link-local-only Apple
+  side-channel interfaces (`awdl*`, `llw*`, `anpi*`, `ap*`, `gif*`, `stf*`, `utun*`)
+  carrying zero usable addresses in the policy's address family no longer trigger
+  `CompetingActiveInterfaces` on single-LAN Macs. Any active VPN/tunnel carrying an
+  address in the policy's family, or any second physical/bridge interface, still
+  fails closed. Non-macOS (Linux/Windows) strict portable checks remain unchanged.
+- **Developer ID–compatible macOS native admission policy (`developer-id-v1`)**
+  (`MacLanInstalledBundle.kt`, `MacLanNativeLoader.kt`): added opt-in
+  `-Ddev.p2pkit.lan.macos.installedPolicy=developer-id-v1` (with optional
+  `-Ddev.p2pkit.lan.macos.expectedTeamId=<10-char TeamID>`), verifying Apple
+  Developer ID Application signing authority, Hardened Runtime (`0x10000`),
+  non-ad-hoc CodeDirectory flags, matching outer-bundle/dylib `TeamIdentifier`,
+  strict `--deep` bundle verification, ACL/ownership invariants, and compiled
+  source commit identity (without breaking notarized re-signing). Existing
+  `development-adhoc-v1` and `dev.p2pkit.lan.macos.nativeDir` policies remain
+  strictly unchanged.
+
+### Structured RPC Diagnostics & Cross-Platform `P2pLogger` Forwarding (#667)
+
+- **Closed, payload-free RPC diagnostic codes (`RpcTransportFailureCode`)**:
+  - Added `RpcTransportFailureCode` enum, `RpcFailure.diagnosticCode` (appended
+    to `RpcFailure.message` only when non-`None`, keeping `cause == null` and
+    preserving strict secret/endpoint/payload redaction), and
+    `RpcDiagnostics.lastTransportFailureCode` on both `RpcClient` and `RpcHost`.
+  - `rpcBoundary` now classifies selection failures (`CompetingActiveInterfaces`,
+    `SelectedInterfaceNotUnique`, `SelectedInterfaceUnsafeOrDown`,
+    `SelectedAddressUnavailable`, `InterfaceSnapshotUnavailable`), native adapter
+    errors, path policy rejections, connect timeouts/refusals, no-route errors,
+    and authentication/identity mismatches across JVM, Android, and Apple targets.
+- **Cross-platform `P2pLogger` forwarding**:
+  - Added `RpcConfiguration.logger` (default `P2pLogger.NoOp`, exception-isolated)
+    forwarded into `P2pKit`, `WindowsRpcDiagnosticKit`, `RpcClient`/`RpcHost`
+    boundaries, and `TransportContext.logger` (`p2p-core` binary-compatible read-only
+    property).
+  - `JvmLanDataTransport` and `JvmLanDiscoveryTransport` now emit the exact
+    `JvmOrganizationLanSelection.failureCode` plus non-secret competing interface
+    names/flags (never IP addresses) to both `JvmLanDiag` and `TransportContext.logger`
+    whenever `OrganizationLan` selection rejects a topology.
+
 ## 0.9.0 — 2026-12-26
 
 ### Breaking / Wire Compatibility

@@ -3,6 +3,7 @@ package dev.p2pkit.rpc
 import dev.p2pkit.core.ExperimentalP2pApi
 import dev.p2pkit.core.FeatureState
 import dev.p2pkit.core.P2pKit
+import dev.p2pkit.core.P2pLogger
 import dev.p2pkit.core.P2pSessionProfile
 import dev.p2pkit.core.P2pState
 import dev.p2pkit.core.PayloadBudget
@@ -20,6 +21,7 @@ import dev.p2pkit.rpc.internal.WireKind
 import dev.p2pkit.rpc.internal.WireMessage
 import dev.p2pkit.rpc.internal.newWireId
 import dev.p2pkit.rpc.internal.rpcBoundary
+import dev.p2pkit.rpc.internal.safeRpcLogger
 import dev.p2pkit.transport.lan.LanRole
 import dev.p2pkit.transport.lan.OrganizationLan
 import kotlinx.coroutines.CoroutineScope
@@ -58,6 +60,7 @@ public class RpcClient private constructor(
     private val budget: PayloadBudget,
     private val clock: RpcClock,
     private val engine: RpcClientEngine,
+    private val logger: P2pLogger,
     notificationDescriptors: Map<String, RpcNotification<*>>,
 ) {
     private val connectionLock = Mutex()
@@ -103,10 +106,20 @@ public class RpcClient private constructor(
     }
 
     @Throws(Exception::class)
-    public suspend fun startDiscovery(): Unit = rpcBoundary { kit.startDiscovery() }
+    public suspend fun startDiscovery(): Unit = rpcBoundary(
+        operation = "client.startDiscovery",
+        logger = logger,
+        discoveryContext = true,
+        onFailure = engine::recordTransportFailure,
+    ) { kit.startDiscovery() }
 
     @Throws(Exception::class)
-    public suspend fun stopDiscovery(): Unit = rpcBoundary { kit.stopDiscovery() }
+    public suspend fun stopDiscovery(): Unit = rpcBoundary(
+        operation = "client.stopDiscovery",
+        logger = logger,
+        discoveryContext = true,
+        onFailure = engine::recordTransportFailure,
+    ) { kit.stopDiscovery() }
 
     @Throws(Exception::class)
     public suspend fun connect(host: RpcSelectedHost): Unit = connectionLock.withLock {
@@ -236,7 +249,11 @@ public class RpcClient private constructor(
         }
     }
 
-    private suspend fun openDiscovered(host: RpcDiscoveredHost, enrolling: Boolean): SessionRpcLink = rpcBoundary {
+    private suspend fun openDiscovered(host: RpcDiscoveredHost, enrolling: Boolean): SessionRpcLink = rpcBoundary(
+        operation = "client.openDiscovered",
+        logger = logger,
+        onFailure = engine::recordTransportFailure,
+    ) {
         preflightOpen(host.fingerprint, enrolling)
         val current = kit.discoveryClaim(host.peer.id)
         if (current?.fingerprint != host.fingerprint) {
@@ -255,7 +272,11 @@ public class RpcClient private constructor(
     }
 
     @OptIn(ExperimentalP2pApi::class)
-    private suspend fun open(host: RpcSelectedHost, enrolling: Boolean): SessionRpcLink = rpcBoundary {
+    private suspend fun open(host: RpcSelectedHost, enrolling: Boolean): SessionRpcLink = rpcBoundary(
+        operation = "client.open",
+        logger = logger,
+        onFailure = engine::recordTransportFailure,
+    ) {
         if (!lan.allows(host.endpoint.address)) throw RpcFailure(RpcFailureKind.Unauthorized, RpcFailurePhase.Admission)
         preflightOpen(host.fingerprint, enrolling)
         val peer = kit.networkProvisioning.createManualPeer(host.endpoint.address, host.endpoint.port, host.fingerprint)
@@ -394,16 +415,17 @@ public class RpcClient private constructor(
                     (trust.isTrusted(pin) || pin == enrollment.value)) PeerAdmission.Trusted
                 else PeerAdmission.Rejected
             }, payloadBudget = budget, maxTrustedSessions = 1, maxEnrollmentSessions = 0)
-            val kit = rpcBoundary {
+            val safeLogger = safeRpcLogger(configuration.logger)
+            val kit = rpcBoundary(operation = "client.create", logger = safeLogger) {
                 platform.createKit(RpcKitSettings(appId, lan, LanRole.DialOnly, profile,
-                    configuration.transportReconnect, configuration.deviceName))
+                    configuration.transportReconnect, configuration.deviceName, safeLogger))
             }
             val scope = CoroutineScope(
                 applicationScope.coroutineContext + SupervisorJob(applicationScope.coroutineContext[Job]),
             )
             val clock = MonotonicRpcClock()
             val engine = RpcClientEngine(scope, budget, clock, configuration.limits.callsPerClient)
-            return RpcClient(kit, trust, scope, lan, selected, enrollment, budget, clock, engine,
+            return RpcClient(kit, trust, scope, lan, selected, enrollment, budget, clock, engine, safeLogger,
                 configuration.notifications.toMap())
         }
     }

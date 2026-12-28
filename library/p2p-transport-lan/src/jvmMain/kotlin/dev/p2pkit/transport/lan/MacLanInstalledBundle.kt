@@ -2,18 +2,32 @@ package dev.p2pkit.transport.lan
 
 import java.net.JarURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.security.MessageDigest
 
 /**
- * Opt-in checksum-bound DEVELOPMENT-ADHOC bundles, not Developer ID, notarization or publisher authentication.
+ * Opt-in installed macOS bundle native admission policies:
+ * - [DEVELOPMENT_POLICY] (`development-adhoc-v1`): checksum-bound ad-hoc development bundles.
+ * - [DEVELOPER_ID_POLICY] (`developer-id-v1`): Apple Developer ID Application + Hardened Runtime
+ *   bundles where outer `.app` and nested `libp2pkit_lan_socket.dylib` share the same verified
+ *   Apple TeamIdentifier (optionally pinned via [EXPECTED_TEAM_ID_PROPERTY]).
  * Root/admin installation is an explicit trust boundary. This never weakens the private producer verifier.
  */
 internal object MacLanInstalledBundle {
     const val POLICY_PROPERTY = "dev.p2pkit.lan.macos.installedPolicy"
     const val DEVELOPMENT_POLICY = "development-adhoc-v1"
+    const val DEVELOPER_ID_POLICY = "developer-id-v1"
+    const val EXPECTED_TEAM_ID_PROPERTY = "dev.p2pkit.lan.macos.expectedTeamId"
     const val NATIVE_RELATIVE = "Contents/app/resources/p2pkit-native/macos-arm64"
+
+    private const val TEAM_ID_PATTERN = "[A-Z0-9]{10}"
+    private const val DEVELOPER_ID_AUTHORITY_PREFIX = "Developer ID Application: "
+    private const val CODESIGN_FLAG_ADHOC = 0x2L
+    private const val CODESIGN_FLAG_HARDENED_RUNTIME = 0x10000L
 
     fun currentExecutable(): Path = Path.of(checkNotNull(ProcessHandle.current().info().command().orElse(null)) {
         "Cannot establish the actual application executable"
@@ -30,7 +44,7 @@ internal object MacLanInstalledBundle {
 
     fun nativeDirectory(executable: Path): Path = bundleDirectory(executable).resolve(NATIVE_RELATIVE)
 
-    /** Testable file/signature preflight; this method never loads the candidate dylib. */
+    /** Testable file/signature preflight for [DEVELOPMENT_POLICY]; never loads the candidate dylib. */
     fun verify(
         executable: Path,
         codeSource: URL,
@@ -84,6 +98,114 @@ internal object MacLanInstalledBundle {
         return verified
     }
 
+    /**
+     * Testable file/signature preflight for [DEVELOPER_ID_POLICY]; never loads the candidate dylib.
+     * Supports Developer ID Application–signed, Hardened Runtime bundles (including notarized apps
+     * that re-sign the bundled dylib with their own Developer ID certificate).
+     */
+    fun verifyDeveloperId(
+        executable: Path,
+        codeSource: URL,
+        expectedSource: String,
+        expectedTeamId: String? = null,
+        manifestResource: URL? = null,
+        trusted: ByteArray? = null,
+        command: (List<String>) -> String = ::runCommand,
+    ): MacLanArtifact {
+        check(System.getProperty("os.name") == "Mac OS X" &&
+            System.getProperty("os.arch") in setOf("aarch64", "arm64"))
+        if (expectedTeamId != null) {
+            check(expectedTeamId.matches(Regex(TEAM_ID_PATTERN))) {
+                "Expected Developer ID TeamIdentifier must be 10 uppercase alphanumeric characters"
+            }
+        }
+        val bundle = bundleDirectory(executable)
+        val directory = nativeDirectory(executable)
+        check(codeSource.protocol == "file")
+        val codeJar = Path.of(codeSource.toURI())
+        canonical(codeJar)
+        val allowedJarParents = setOf(bundle.resolve("Contents/app"), bundle.resolve("Contents/Java"))
+        check(codeJar.parent in allowedJarParents && codeJar.fileName.toString().endsWith(".jar")) {
+            "Native authority is outside the actual executable's application bundle"
+        }
+        val dylib = directory.resolve("libp2pkit_lan_socket.dylib")
+        val files = mutableListOf(executable, codeJar, bundle.resolve("Contents/Info.plist"), dylib)
+        val hasManifest = manifestResource != null && trusted != null &&
+            Files.exists(directory.resolve("macos-tcp.properties"), NOFOLLOW_LINKS)
+        if (hasManifest) {
+            val resource = checkNotNull(manifestResource)
+            check(resource.protocol == "jar") { "Installed manifest must belong to a bundle JAR" }
+            val connection = resource.openConnection() as? JarURLConnection
+                ?: error("Not a JAR manifest resource")
+            connection.useCaches = false
+            check(connection.jarFileURL.protocol == "file" && connection.entryName == MacLanNativeLoader.RESOURCE)
+            val manifestJar = Path.of(connection.jarFileURL.toURI())
+            canonical(manifestJar)
+            check(manifestJar.parent in allowedJarParents && manifestJar.fileName.toString().endsWith(".jar")) {
+                "Native manifest authority is outside the actual executable's application bundle"
+            }
+            files += manifestJar
+            files += directory.resolve("macos-tcp.properties")
+        }
+        val uid = command(listOf("/usr/bin/id", "-u")).trim().toLongOrNull()
+        check(uid != null && uid >= 0)
+        val checkedDirectories = linkedSetOf<Path>()
+        for (file in files) {
+            canonical(file)
+            check(file.startsWith(bundle))
+            var ancestor = file.parent
+            while (ancestor != null) {
+                if (checkedDirectories.add(ancestor)) verifyDirectory(ancestor, uid, bundle)
+                ancestor = ancestor.parent
+            }
+            regularFile(file, uid)
+        }
+        val acl = command(listOf("/bin/ls", "-lde", "--") + (checkedDirectories + files).map(Path::toString))
+        verifyAclListing(acl, (checkedDirectories + files).map(Path::toString).toSet())
+        val verified = if (hasManifest) {
+            MacLanArtifact.verifyPinnedFiles(directory, checkNotNull(trusted), expectedSource) {
+                regularFile(it, uid)
+            }
+        } else {
+            verifySignedArm64Dylib(dylib, expectedSource) { regularFile(it, uid) }
+        }
+        command(listOf("/usr/bin/codesign", "--verify", "--strict", "--deep", "--all-architectures", bundle.toString()))
+        val bundleTeamId = requireDeveloperId(
+            command(listOf("/usr/bin/codesign", "--display", "--verbose=4", bundle.toString())),
+            expectedTeamId = expectedTeamId,
+        )
+        command(listOf("/usr/bin/codesign", "--verify", "--strict", "--all-architectures", verified.library.toString()))
+        requireDeveloperId(
+            command(listOf("/usr/bin/codesign", "--display", "--verbose=4", verified.library.toString())),
+            expectedTeamId = bundleTeamId,
+        )
+        return verified
+    }
+
+    internal fun verifySignedArm64Dylib(
+        file: Path,
+        expectedSource: String,
+        secureFile: (Path) -> Unit,
+    ): MacLanArtifact {
+        check(expectedSource.matches(Regex("[a-f0-9]{40}")))
+        secureFile(file)
+        val size = Files.size(file)
+        check(size in 32..4_194_304) { "Native library size out of bounds" }
+        val bytes = Files.readAllBytes(file)
+        val header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        check(header.int == 0xfeedfacf.toInt() && header.int == 0x0100000c) {
+            "Native file is not an ARM64 Mach-O binary"
+        }
+        header.int // CPU subtype may be ARM64_ALL.
+        check(header.int == 6) { "Native file is not an ARM64 Mach-O dylib" }
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val key = checkNotNull(
+            Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+                .fileKey(),
+        )
+        return MacLanArtifact(file, expectedSource, tree = "", key = key, digest = digest)
+    }
+
     internal fun verifyAclListing(listing: String, expected: Set<String>) {
         val headers = mutableSetOf<String>()
         var hasHeader = false
@@ -111,9 +233,54 @@ internal object MacLanInstalledBundle {
             fields.single { it.first == "TeamIdentifier" }.second == "not set")
         val flags = Regex("(?m)^CodeDirectory .* flags=0x([0-9a-fA-F]+)(?:\\([^\\r\\n]*\\))? ")
             .findAll(metadata).toList()
-        check(flags.size == 1 && (flags.single().groupValues[1].toLong(16) and 2L) != 0L) {
+        check(flags.size == 1 && (flags.single().groupValues[1].toLong(16) and CODESIGN_FLAG_ADHOC) != 0L) {
             "Installed development policy requires an explicit ad-hoc signature"
         }
+    }
+
+    /**
+     * Requires a genuine Apple Developer ID Application signature with Hardened Runtime,
+     * rejecting ad-hoc signatures, missing/ambiguous TeamIdentifiers, and mismatched Team IDs.
+     */
+    internal fun requireDeveloperId(metadata: String, expectedTeamId: String? = null): String {
+        if (expectedTeamId != null) {
+            check(expectedTeamId.matches(Regex(TEAM_ID_PATTERN))) {
+                "Expected Developer ID TeamIdentifier must be 10 uppercase alphanumeric characters"
+            }
+        }
+        val fields = metadata.lineSequence().filter { '=' in it }
+            .map { it.substringBefore('=') to it.substringAfter('=') }.toList()
+        val signatures = fields.filter { it.first == "Signature" }.map { it.second }
+        check(signatures.none { it.equals("adhoc", ignoreCase = true) || it.equals("invalid", ignoreCase = true) }) {
+            "Installed Developer ID policy rejects ad-hoc or invalid signatures"
+        }
+        val teamIds = fields.filter { it.first == "TeamIdentifier" }.map { it.second }
+        check(teamIds.size == 1) { "Installed Developer ID policy requires a single TeamIdentifier" }
+        val teamId = teamIds.single()
+        check(teamId.matches(Regex(TEAM_ID_PATTERN))) {
+            "Installed Developer ID policy requires a valid 10-character Apple TeamIdentifier"
+        }
+        if (expectedTeamId != null) {
+            check(teamId == expectedTeamId) { "Installed Developer ID TeamIdentifier mismatch" }
+        }
+        val authorities = fields.filter { it.first == "Authority" }.map { it.second }
+        val hasDeveloperIdAuthority = authorities.any {
+            it.startsWith(DEVELOPER_ID_AUTHORITY_PREFIX) && it.length > DEVELOPER_ID_AUTHORITY_PREFIX.length
+        }
+        check(hasDeveloperIdAuthority) {
+            "Installed Developer ID policy requires a Developer ID Application signing authority"
+        }
+        val flags = Regex("(?m)^CodeDirectory .* flags=0x([0-9a-fA-F]+)(?:\\([^\\r\\n]*\\))? ")
+            .findAll(metadata).toList()
+        check(flags.size == 1) { "Installed Developer ID policy requires a single CodeDirectory flags entry" }
+        val bits = flags.single().groupValues[1].toLong(16)
+        check((bits and CODESIGN_FLAG_ADHOC) == 0L) {
+            "Installed Developer ID policy rejects ad-hoc CodeDirectory flags"
+        }
+        check((bits and CODESIGN_FLAG_HARDENED_RUNTIME) != 0L) {
+            "Installed Developer ID policy requires Hardened Runtime"
+        }
+        return teamId
     }
 
     internal fun allowedDirectory(path: Path, owner: Long, group: Long, mode: Int, uid: Long, bundle: Path): Boolean {

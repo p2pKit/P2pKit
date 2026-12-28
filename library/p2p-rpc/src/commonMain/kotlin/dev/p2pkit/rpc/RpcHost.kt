@@ -2,6 +2,7 @@ package dev.p2pkit.rpc
 
 import dev.p2pkit.core.ConnectionState
 import dev.p2pkit.core.P2pKit
+import dev.p2pkit.core.P2pLogger
 import dev.p2pkit.core.P2pSessionProfile
 import dev.p2pkit.core.PayloadBudget
 import dev.p2pkit.core.PeerAdmission
@@ -18,6 +19,7 @@ import dev.p2pkit.rpc.internal.WireKind
 import dev.p2pkit.rpc.internal.WireMessage
 import dev.p2pkit.rpc.internal.newWireId
 import dev.p2pkit.rpc.internal.rpcBoundary
+import dev.p2pkit.rpc.internal.safeRpcLogger
 import dev.p2pkit.transport.lan.LanRole
 import dev.p2pkit.transport.lan.OrganizationLan
 import kotlinx.coroutines.CancellationException
@@ -57,6 +59,7 @@ public class RpcHost private constructor(
     private val notificationDescriptors: Map<String, RpcNotification<*>>,
     private val engine: RpcHostEngine,
     private val clock: RpcClock,
+    private val logger: P2pLogger,
     gate: EnrollmentGate,
     allowNearbyPairing: Boolean,
 ) {
@@ -218,13 +221,27 @@ public class RpcHost private constructor(
         if (hostState.value == RpcHostState.Running) return@withLock
         hostState.value = RpcHostState.Starting
         try {
-            rpcBoundary {
+            rpcBoundary(
+                operation = "host.start",
+                logger = logger,
+                onFailure = engine::recordTransportFailure,
+            ) {
                 if (!permissions.hasRequiredPermissions()) throw RpcFailure(
-                    RpcFailureKind.PermissionMissing, RpcFailurePhase.Admission)
+                    RpcFailureKind.PermissionMissing, RpcFailurePhase.Admission,
+                    diagnosticCode = RpcTransportFailureCode.PermissionMissing,
+                )
                 kit.start()
-                if (advertise) kit.startAdvertising()
+                if (advertise) {
+                    rpcBoundary(
+                        operation = "host.startAdvertising",
+                        logger = logger,
+                        discoveryContext = true,
+                        onFailure = engine::recordTransportFailure,
+                    ) { kit.startAdvertising() }
+                }
             }
             if (closed.value) throw RpcFailure(RpcFailureKind.Closed, RpcFailurePhase.Admission)
+            engine.recordTransportFailure(RpcTransportFailureCode.None)
             hostState.value = RpcHostState.Running
         } catch (failure: Exception) {
             if (!closed.value) hostState.value = RpcHostState.Failed
@@ -234,7 +251,11 @@ public class RpcHost private constructor(
 
     /** Numeric manual fallback uses the SAME identity pin and restrictions as discovery. */
     @Throws(Exception::class)
-    public suspend fun endpoint(): RpcEndpoint = rpcBoundary {
+    public suspend fun endpoint(): RpcEndpoint = rpcBoundary(
+        operation = "host.endpoint",
+        logger = logger,
+        onFailure = engine::recordTransportFailure,
+    ) {
         if (hostState.value != RpcHostState.Running) throw RpcFailure(RpcFailureKind.Closed, RpcFailurePhase.Admission)
         val info = kit.networkProvisioning.getManualConnectionInfo()
             ?: throw RpcFailure(RpcFailureKind.NotConnected, RpcFailurePhase.Admission)
@@ -375,9 +396,10 @@ public class RpcHost private constructor(
                     else -> PeerAdmission.Rejected
                 }
             }, payloadBudget = budget, maxTrustedSessions = limits.trustedClients)
-            val kit = rpcBoundary {
+            val safeLogger = safeRpcLogger(configuration.logger)
+            val kit = rpcBoundary(operation = "host.create", logger = safeLogger) {
                 platform.createKit(RpcKitSettings(appId, lan, LanRole.Host, profile,
-                    deviceName = configuration.deviceName))
+                    deviceName = configuration.deviceName, logger = safeLogger))
             }
             val scope = CoroutineScope(
                 applicationScope.coroutineContext + SupervisorJob(applicationScope.coroutineContext[Job]),
@@ -385,7 +407,7 @@ public class RpcHost private constructor(
             val engine = RpcHostEngine(scope, configuration.procedures.toMap(), limits, budget, clock, trust::isTrusted,
                 requestHistoryCapacity = configuration.requestHistoryCapacity)
             return RpcHost(kit, trust, scope, lan, configuration.advertise, configuration.notifications.toMap(),
-                engine, clock, gate, configuration.allowNearbyPairing)
+                engine, clock, safeLogger, gate, configuration.allowNearbyPairing)
         }
     }
 }
