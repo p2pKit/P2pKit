@@ -22,9 +22,11 @@ public open class RpcConfiguration internal constructor() {
     public var trustStore: RpcTrustStore? = null
     public var limits: RpcLimits = RpcLimits.host128()
     /**
-     * Optional non-sensitive diagnostic logger forwarded to the RPC runtime and underlying
-     * transport. Defaults to `P2pLogger.NoOp`. Exceptions thrown by a logger are isolated and
-     * never affect protocol, authorization, or teardown behavior.
+     * Optional diagnostic logger forwarded to the RPC boundary and underlying SDK/transport.
+     * Defaults to `P2pLogger.NoOp`. Raw `Throwable` instances are stripped at the RPC wrapper,
+     * and exceptions thrown by a logger are isolated so they never affect protocol,
+     * authorization, or teardown behavior. Never logs application RPC payloads or keys; note
+     * that low-level transport `debug` lines may include operational LAN metadata when enabled.
      */
     public var logger: P2pLogger = P2pLogger.NoOp
     internal val notifications: MutableMap<String, RpcNotification<*>> = mutableMapOf()

@@ -517,6 +517,7 @@ internal class RpcClientEngine(
             if (active != null && (caught.requestId == null || caught.executionEvidence != active.evidence.value)) {
                 throw RpcFailure(
                     caught.kind, caught.phase, active.id, active.evidence.value, caught.retryAdvice,
+                    caught.diagnosticCode,
                 )
             }
             throw caught

@@ -111,7 +111,7 @@ internal class AndroidLanDataTransport(
         override fun validateBeforeStart(): Throwable? {
             if (policy != null && networkState?.selectedRoute()?.network == null) {
                 val message = "organization LAN start rejected: SelectedInterfaceUnsafeOrDown"
-                Log.w(TAG, message)
+                runCatching { Log.w(TAG, message) }
                 if (logger !== P2pLogger.NoOp) {
                     runCatching { logger.warn("[lan/org-lan] $message") }
                 }
@@ -127,7 +127,7 @@ internal class AndroidLanDataTransport(
             val selected = networkState?.selectedRoute()
             if (selected?.network == null) {
                 val message = "organization LAN listen rejected: SelectedInterfaceUnsafeOrDown"
-                Log.w(TAG, message)
+                runCatching { Log.w(TAG, message) }
                 if (logger !== P2pLogger.NoOp) {
                     runCatching { logger.warn("[lan/org-lan] $message") }
                 }

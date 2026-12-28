@@ -12,7 +12,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 internal expect fun classifyPlatformTransportFailure(failure: Throwable): RpcTransportFailureCode?
 
 internal fun safeRpcLogger(logger: P2pLogger): P2pLogger =
-    if (logger === P2pLogger.NoOp) P2pLogger.NoOp else SafeRpcLogger(logger)
+    if (logger === P2pLogger.NoOp || logger is SafeRpcLogger) logger else SafeRpcLogger(logger)
 
 private class SafeRpcLogger(private val delegate: P2pLogger) : P2pLogger {
     override fun debug(message: String) {
@@ -24,11 +24,11 @@ private class SafeRpcLogger(private val delegate: P2pLogger) : P2pLogger {
     }
 
     override fun warn(message: String, throwable: Throwable?) {
-        runCatching { delegate.warn(message, throwable) }
+        runCatching { delegate.warn(message, null) }
     }
 
     override fun error(message: String, throwable: Throwable?) {
-        runCatching { delegate.error(message, throwable) }
+        runCatching { delegate.error(message, null) }
     }
 }
 
@@ -68,6 +68,11 @@ internal fun classifyRpcTransportFailure(
             is P2pError.TransportInitializationFailed -> {
                 if (fallback == null) fallback = RpcTransportFailureCode.TransportStartFailed
             }
+            is P2pError.ConnectionFailed -> {
+                val specific = classifyConnectionFailedToken(current.message)
+                if (specific != null) return specific
+                if (fallback == null) fallback = RpcTransportFailureCode.NetworkIoFailed
+            }
             else -> {
                 val platform = classifyPlatformTransportFailure(current)
                 if (platform != null) {
@@ -85,6 +90,16 @@ internal fun classifyRpcTransportFailure(
     }
 }
 
+private fun classifyConnectionFailedToken(message: String?): RpcTransportFailureCode? {
+    if (message.isNullOrEmpty()) return null
+    return when {
+        "timed out after " in message -> RpcTransportFailureCode.ConnectTimeout
+        "refused (" in message -> RpcTransportFailureCode.ConnectRefused
+        "unreachable (" in message -> RpcTransportFailureCode.NoRouteToHost
+        else -> null
+    }
+}
+
 private fun classifySelectionToken(message: String?): RpcTransportFailureCode? {
     if (message.isNullOrEmpty()) return null
     return when {
@@ -98,7 +113,8 @@ private fun classifySelectionToken(message: String?): RpcTransportFailureCode? {
             "Organization LAN endpoint rejected" in message ||
             "Scoped TCP destination rejected" in message -> RpcTransportFailureCode.PathPolicyRejected
         "Selected organization LAN" in message ||
-            "Scoped Bonjour selected LAN unavailable" in message ->
+            "Scoped Bonjour selected LAN unavailable" in message ||
+            "iOS LAN TCP parameters unavailable" in message ->
             RpcTransportFailureCode.SelectedInterfaceUnsafeOrDown
         else -> null
     }

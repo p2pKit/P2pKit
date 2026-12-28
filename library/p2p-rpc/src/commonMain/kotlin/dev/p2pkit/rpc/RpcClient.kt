@@ -297,6 +297,7 @@ public class RpcClient private constructor(
         }
         if (!permissions.hasRequiredPermissions()) throw RpcFailure(
             RpcFailureKind.PermissionMissing, RpcFailurePhase.Admission,
+            diagnosticCode = RpcTransportFailureCode.PermissionMissing,
         )
         engine.close() // Explicit replacement never replays outstanding calls.
         selected.value = pin

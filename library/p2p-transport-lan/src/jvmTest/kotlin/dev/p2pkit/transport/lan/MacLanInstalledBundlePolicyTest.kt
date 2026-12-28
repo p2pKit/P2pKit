@@ -55,8 +55,16 @@ class MacLanInstalledBundlePolicyTest {
             "TeamIdentifier=AB12CD34EF\n"
         assertEquals("AB12CD34EF", MacLanInstalledBundle.requireDeveloperId(good))
         assertEquals("AB12CD34EF", MacLanInstalledBundle.requireDeveloperId(good, expectedTeamId = "AB12CD34EF"))
+        val requirement = MacLanInstalledBundle.developerIdRequirement("AB12CD34EF")
+        assertTrue(requirement.contains("anchor apple generic"))
+        assertTrue(requirement.contains("field.1.2.840.113635.100.6.2.6"))
+        assertTrue(requirement.contains("field.1.2.840.113635.100.6.1.13"))
+        assertTrue(requirement.contains("subject.OU] = \"AB12CD34EF\""))
         assertFailsWith<IllegalStateException> {
             MacLanInstalledBundle.requireDeveloperId(good, expectedTeamId = "ZZ99YY88XX")
+        }
+        assertFailsWith<IllegalStateException> {
+            MacLanInstalledBundle.requireDeveloperId(good, expectedTeamId = "")
         }
         assertFailsWith<IllegalStateException> {
             MacLanInstalledBundle.requireDeveloperId(good, expectedTeamId = "not-valid")
@@ -65,7 +73,12 @@ class MacLanInstalledBundlePolicyTest {
             good.replace("0x10000(runtime)", "0x10002(adhoc,runtime)"),
             good.replace("0x10000(runtime)", "0x0(none)"),
             good + "Signature=adhoc\n",
+            good.replace("Signature size=9000\n", ""),
+            good.replace("Signature size=9000", "Signature size=0"),
             good.replace("Developer ID Application: Example Corp (AB12CD34EF)", "Apple Development: Example"),
+            good.replace("Authority=Apple Root CA\n", ""),
+            good.replace("Apple Root CA", "Custom Self-Signed Root CA"),
+            good.replace("Developer ID Certification Authority", "Custom Intermediate CA"),
             good.replace("TeamIdentifier=AB12CD34EF", "TeamIdentifier=not set"),
             good + "TeamIdentifier=AB12CD34EF\n",
             good.replace("CodeDirectory", "Other"),

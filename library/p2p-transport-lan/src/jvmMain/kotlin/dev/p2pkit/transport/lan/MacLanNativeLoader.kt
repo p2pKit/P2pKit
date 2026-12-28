@@ -14,6 +14,7 @@ internal object MacLanNativeLoader {
     const val RESOURCE = "META-INF/p2pkit/macos-tcp.properties"
     private var loaded: Pair<Path, MacLanErrnos>? = null
     private var loadedPolicy: String? = null
+    private var loadedExpectedTeamId: String? = null
     private var poisoned: Throwable? = null
 
     @Synchronized fun configuredBinding(policy: OrganizationLan): MacLanBinding? {
@@ -37,9 +38,14 @@ internal object MacLanNativeLoader {
             val path = if (executable != null) MacLanInstalledBundle.nativeDirectory(executable)
                 else Path.of(checkNotNull(configured))
             val selectedPolicy = bundleMode ?: "private-producer-v1"
+            val expectedTeamId = System.getProperty(MacLanInstalledBundle.EXPECTED_TEAM_ID_PROPERTY)
             val existing = loaded
             if (existing != null) {
-                check(existing.first == path && loadedPolicy == selectedPolicy) {
+                check(
+                    existing.first == path &&
+                        loadedPolicy == selectedPolicy &&
+                        loadedExpectedTeamId == expectedTeamId
+                ) {
                     "Scoped TCP native location or admission policy changed"
                 }
                 return MacLanBinding(policy, MacLanNative, existing.second)
@@ -48,8 +54,6 @@ internal object MacLanNativeLoader {
                 System.getProperty("os.arch") in setOf("aarch64", "arm64")) { "Scoped TCP requires macOS ARM64" }
             check(MacLanBuildStamp.SOURCE_CLEAN) { "Scoped TCP requires a clean compiled source identity" }
             val resources = MacLanNativeLoader::class.java.classLoader.getResources(RESOURCE).toList()
-            val expectedTeamId = System.getProperty(MacLanInstalledBundle.EXPECTED_TEAM_ID_PROPERTY)
-                ?.takeIf { it.isNotEmpty() }
             if (bundleMode == MacLanInstalledBundle.DEVELOPER_ID_POLICY) {
                 check(resources.size <= 1) { "Scoped TCP requires at most one trusted classpath manifest" }
             } else {
@@ -96,6 +100,7 @@ internal object MacLanNativeLoader {
             val errors = MacLanErrnos(MacLanNative.constants())
             loaded = path to errors
             loadedPolicy = selectedPolicy
+            loadedExpectedTeamId = expectedTeamId
             return MacLanBinding(policy, MacLanNative, errors)
         } catch (failure: Throwable) {
             poisoned = failure

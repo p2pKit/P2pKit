@@ -26,6 +26,8 @@ internal object MacLanInstalledBundle {
 
     private const val TEAM_ID_PATTERN = "[A-Z0-9]{10}"
     private const val DEVELOPER_ID_AUTHORITY_PREFIX = "Developer ID Application: "
+    private const val DEVELOPER_ID_INTERMEDIATE_AUTHORITY = "Developer ID Certification Authority"
+    private const val APPLE_ROOT_AUTHORITY = "Apple Root CA"
     private const val CODESIGN_FLAG_ADHOC = 0x2L
     private const val CODESIGN_FLAG_HARDENED_RUNTIME = 0x10000L
 
@@ -133,9 +135,8 @@ internal object MacLanInstalledBundle {
         val hasManifest = manifestResource != null && trusted != null &&
             Files.exists(directory.resolve("macos-tcp.properties"), NOFOLLOW_LINKS)
         if (hasManifest) {
-            val resource = checkNotNull(manifestResource)
-            check(resource.protocol == "jar") { "Installed manifest must belong to a bundle JAR" }
-            val connection = resource.openConnection() as? JarURLConnection
+            check(manifestResource.protocol == "jar") { "Installed manifest must belong to a bundle JAR" }
+            val connection = manifestResource.openConnection() as? JarURLConnection
                 ?: error("Not a JAR manifest resource")
             connection.useCaches = false
             check(connection.jarFileURL.protocol == "file" && connection.entryName == MacLanNativeLoader.RESOURCE)
@@ -144,8 +145,8 @@ internal object MacLanInstalledBundle {
             check(manifestJar.parent in allowedJarParents && manifestJar.fileName.toString().endsWith(".jar")) {
                 "Native manifest authority is outside the actual executable's application bundle"
             }
-            files += manifestJar
-            files += directory.resolve("macos-tcp.properties")
+            files.add(manifestJar)
+            files.add(directory.resolve("macos-tcp.properties"))
         }
         val uid = command(listOf("/usr/bin/id", "-u")).trim().toLongOrNull()
         check(uid != null && uid >= 0)
@@ -163,23 +164,44 @@ internal object MacLanInstalledBundle {
         val acl = command(listOf("/bin/ls", "-lde", "--") + (checkedDirectories + files).map(Path::toString))
         verifyAclListing(acl, (checkedDirectories + files).map(Path::toString).toSet())
         val verified = if (hasManifest) {
-            MacLanArtifact.verifyPinnedFiles(directory, checkNotNull(trusted), expectedSource) {
+            MacLanArtifact.verifyPinnedFiles(directory, trusted, expectedSource) {
                 regularFile(it, uid)
             }
         } else {
             verifySignedArm64Dylib(dylib, expectedSource) { regularFile(it, uid) }
         }
-        command(listOf("/usr/bin/codesign", "--verify", "--strict", "--deep", "--all-architectures", bundle.toString()))
         val bundleTeamId = requireDeveloperId(
             command(listOf("/usr/bin/codesign", "--display", "--verbose=4", bundle.toString())),
             expectedTeamId = expectedTeamId,
         )
-        command(listOf("/usr/bin/codesign", "--verify", "--strict", "--all-architectures", verified.library.toString()))
+        val requirement = developerIdRequirement(bundleTeamId)
+        command(
+            listOf(
+                "/usr/bin/codesign", "--verify", "--strict", "--deep", "--all-architectures",
+                "-R", requirement, bundle.toString(),
+            ),
+        )
         requireDeveloperId(
             command(listOf("/usr/bin/codesign", "--display", "--verbose=4", verified.library.toString())),
             expectedTeamId = bundleTeamId,
         )
+        command(
+            listOf(
+                "/usr/bin/codesign", "--verify", "--strict", "--all-architectures",
+                "-R", requirement, verified.library.toString(),
+            ),
+        )
         return verified
+    }
+
+    internal fun developerIdRequirement(teamId: String): String {
+        check(teamId.matches(Regex(TEAM_ID_PATTERN))) {
+            "Expected Developer ID TeamIdentifier must be 10 uppercase alphanumeric characters"
+        }
+        return "=anchor apple generic and " +
+            "certificate 1[field.1.2.840.113635.100.6.2.6] exists and " +
+            "certificate leaf[field.1.2.840.113635.100.6.1.13] exists and " +
+            "certificate leaf[subject.OU] = \"$teamId\""
     }
 
     internal fun verifySignedArm64Dylib(
@@ -251,8 +273,12 @@ internal object MacLanInstalledBundle {
         val fields = metadata.lineSequence().filter { '=' in it }
             .map { it.substringBefore('=') to it.substringAfter('=') }.toList()
         val signatures = fields.filter { it.first == "Signature" }.map { it.second }
-        check(signatures.none { it.equals("adhoc", ignoreCase = true) || it.equals("invalid", ignoreCase = true) }) {
-            "Installed Developer ID policy rejects ad-hoc or invalid signatures"
+        check(signatures.isEmpty()) {
+            "Installed Developer ID policy rejects ad-hoc or unsigned Signature= entries"
+        }
+        val signatureSizes = Regex("(?m)^Signature size=([1-9][0-9]*)$").findAll(metadata).toList()
+        check(signatureSizes.size == 1) {
+            "Installed Developer ID policy requires a single positive CMS Signature size"
         }
         val teamIds = fields.filter { it.first == "TeamIdentifier" }.map { it.second }
         check(teamIds.size == 1) { "Installed Developer ID policy requires a single TeamIdentifier" }
@@ -264,11 +290,13 @@ internal object MacLanInstalledBundle {
             check(teamId == expectedTeamId) { "Installed Developer ID TeamIdentifier mismatch" }
         }
         val authorities = fields.filter { it.first == "Authority" }.map { it.second }
-        val hasDeveloperIdAuthority = authorities.any {
-            it.startsWith(DEVELOPER_ID_AUTHORITY_PREFIX) && it.length > DEVELOPER_ID_AUTHORITY_PREFIX.length
-        }
-        check(hasDeveloperIdAuthority) {
-            "Installed Developer ID policy requires a Developer ID Application signing authority"
+        val validChain = authorities.size == 3 &&
+            authorities[0].startsWith(DEVELOPER_ID_AUTHORITY_PREFIX) &&
+            authorities[0].length > DEVELOPER_ID_AUTHORITY_PREFIX.length &&
+            authorities[1] == DEVELOPER_ID_INTERMEDIATE_AUTHORITY &&
+            authorities[2] == APPLE_ROOT_AUTHORITY
+        check(validChain) {
+            "Installed Developer ID policy requires a 3-certificate Apple Developer ID Application chain"
         }
         val flags = Regex("(?m)^CodeDirectory .* flags=0x([0-9a-fA-F]+)(?:\\([^\\r\\n]*\\))? ")
             .findAll(metadata).toList()

@@ -34,11 +34,50 @@ class RpcBoundaryDiagnosticsTest {
         )
         assertEquals(RpcTransportFailureCode.SelectedInterfaceNotUnique, classifyRpcTransportFailure(missingIf))
 
-        val nativeErr = RuntimeException("Scoped TCP native admission failed; no portable fallback")
+        val nativeErr = IllegalStateException("Scoped TCP native admission failed; no portable fallback")
         assertEquals(RpcTransportFailureCode.NativeAdapterUnavailable, classifyRpcTransportFailure(nativeErr))
 
         val pathErr = P2pError.ConnectionFailed("Organization LAN path validation failed")
         assertEquals(RpcTransportFailureCode.PathPolicyRejected, classifyRpcTransportFailure(pathErr))
+
+        assertEquals(
+            RpcTransportFailureCode.ConnectRefused,
+            classifyRpcTransportFailure(
+                P2pError.ConnectionFailed(
+                    "TCP connect candidates failed: [192.168.1.5:54154 -> refused (ECONNREFUSED)]"
+                ),
+            ),
+        )
+        assertEquals(
+            RpcTransportFailureCode.ConnectTimeout,
+            classifyRpcTransportFailure(
+                P2pError.ConnectionFailed(
+                    "TCP connect candidates failed: [192.168.1.5:54154 -> timed out after 10000ms]"
+                ),
+            ),
+        )
+        assertEquals(
+            RpcTransportFailureCode.NoRouteToHost,
+            classifyRpcTransportFailure(
+                P2pError.ConnectionFailed(
+                    "TCP connect candidates failed: [192.168.1.5:54154 -> unreachable (EHOSTUNREACH)]"
+                ),
+            ),
+        )
+        assertEquals(
+            RpcTransportFailureCode.ConnectTimeout,
+            classifyRpcTransportFailure(P2pError.ConnectionFailed("iOS LAN connect timed out after 10000ms")),
+        )
+        assertEquals(
+            RpcTransportFailureCode.SelectedInterfaceUnsafeOrDown,
+            classifyRpcTransportFailure(
+                P2pError.ConnectionFailed("iOS LAN TCP parameters unavailable (returned null)"),
+            ),
+        )
+        assertEquals(
+            RpcTransportFailureCode.NetworkIoFailed,
+            classifyRpcTransportFailure(P2pError.ConnectionFailed("socket reset by peer")),
+        )
 
         assertEquals(
             RpcTransportFailureCode.IdentityMismatch,
@@ -97,10 +136,18 @@ class RpcBoundaryDiagnosticsTest {
         )
 
         val throwingLogger = object : P2pLogger {
-            override fun debug(message: String) = error("boom")
-            override fun info(message: String) = error("boom")
-            override fun warn(message: String, throwable: Throwable?) = error("boom")
-            override fun error(message: String, throwable: Throwable?) = error("boom")
+            override fun debug(message: String) {
+                throw IllegalStateException("boom")
+            }
+            override fun info(message: String) {
+                throw IllegalStateException("boom")
+            }
+            override fun warn(message: String, throwable: Throwable?) {
+                throw IllegalStateException("boom")
+            }
+            override fun error(message: String, throwable: Throwable?) {
+                throw IllegalStateException("boom")
+            }
         }
         val isolated = assertFailsWith<RpcFailure> {
             rpcBoundary(operation = "host.start", logger = throwingLogger) {
