@@ -3,6 +3,7 @@
 package dev.p2pkit.transport.lan
 
 import dev.p2pkit.core.P2pError
+import dev.p2pkit.core.P2pLogger
 import dev.p2pkit.core.TransportKind
 import dev.p2pkit.core.transport.DataTransport
 import dev.p2pkit.core.transport.HasLocalTcpEndpoint
@@ -61,7 +62,7 @@ import platform.darwin.dispatch_queue_t
  * that was unavailable a moment ago might be free now.
  */
 internal class IosLanDataTransport(
-    @Suppress("unused") private val transportContext: TransportContext,
+    private val transportContext: TransportContext,
     private val endpointRegistry: IosEndpointRegistry,
     /** Test-only suspension point after native readiness but before ownership is committed. */
     private val listenerReadyBarrierForTest: suspend () -> Unit = {},
@@ -276,6 +277,11 @@ internal class IosLanDataTransport(
             return try {
                 if (selectedParameters() == null) {
                     IosLanDebug.log("data", "start: refused (TCP parameters unavailable)")
+                    if (transportContext.logger !== P2pLogger.NoOp) {
+                        runCatching {
+                            transportContext.logger.warn("[lan/ios] start rejected: SelectedInterfaceUnsafeOrDown")
+                        }
+                    }
                     Result.failure(
                         P2pError.ConnectionFailed(
                             "iOS LAN TCP parameters unavailable " +
@@ -286,6 +292,9 @@ internal class IosLanDataTransport(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                if (transportContext.logger !== P2pLogger.NoOp) {
+                    runCatching { transportContext.logger.warn("[lan/ios] start failed") }
+                }
                 Result.failure(failure)
             }
         }

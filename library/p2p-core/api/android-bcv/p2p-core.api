@@ -1949,6 +1949,7 @@ public final class dev/p2pkit/core/transport/TransportContext {
 	public final fun getDeviceName ()Ljava/lang/String;
 	public final fun getLocalFingerprint-5J9nGDo ()Ljava/lang/String;
 	public final fun getLocalPeerId-F_t_xv8 ()Ljava/lang/String;
+	public final fun getLogger ()Ldev/p2pkit/core/P2pLogger;
 	public final fun getPlatform ()Ldev/p2pkit/core/Platform;
 	public final fun getSecurityProfile ()Ldev/p2pkit/core/transport/TransportSecurityProfile;
 	public fun hashCode ()I

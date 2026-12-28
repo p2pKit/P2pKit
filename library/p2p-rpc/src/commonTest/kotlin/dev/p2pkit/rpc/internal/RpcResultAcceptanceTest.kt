@@ -28,6 +28,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -679,6 +680,91 @@ class RpcResultAcceptanceTest {
             assertEquals(3L, f.client.requestTotals.value.succeeded)
             for (invocation in f.invokes) assertEquals(WireFailure.ResultUnavailable.code, f.status(invocation).code)
         } finally { f.close() }
+    }
+
+    @Test
+    fun legacyAndScopedReceiptImmediatelyPublishesReducedRetainedPayloadBytes() = runTest {
+        suspend fun TestScope.runCase(
+            descriptor: RegisteredProcedure,
+            payload: String,
+            expectZeroAfterReceipt: Boolean,
+        ) {
+            val hostBudget = PayloadBudget(16L * 1_048_576)
+            val clientBudget = PayloadBudget(16L * 1_048_576)
+            val clock = RpcClock { testScheduler.currentTime }
+            val client = RpcClientEngine(backgroundScope, clientBudget, clock, jitter = { 0 })
+            val host = RpcHostEngine(
+                backgroundScope, mapOf(descriptor.key to descriptor), RpcLimits(), hostBudget,
+                clock, { true }, TEST_INCARNATION,
+            )
+            val hostLink = RpcTestLink()
+            val clientLink = RpcTestLink(1)
+            host.attach(hostLink)
+            hostLink.onSend = { wire ->
+                val encoded = RpcWire.encode(wire)
+                hostLink.clearSent()
+                val decoded = RpcWire.decode(encoded, clientBudget)
+                try { client.onMessage(clientLink, decoded) } finally { decoded.release() }
+            }
+            clientLink.onSend = { wire ->
+                val encoded = RpcWire.encode(wire)
+                clientLink.clearSent()
+                // Decode with clientBudget so RpcTestLink does not hold an extra post-call lease on hostBudget;
+                // SessionRpcLinkTest covers real SessionRpcLink inbound lease release + onBudgetReleased.
+                val decoded = RpcWire.decode(encoded, clientBudget)
+                try { host.onMessage(hostLink, decoded) } finally { decoded.release() }
+            }
+            client.attach(clientLink)
+            runCurrent()
+            try {
+                var retainedAtAcceptance = 0L
+                client.callWithDetails(procedure, payload, 10.seconds, RpcRetry.RecoverOnly()) {
+                    retainedAtAcceptance = host.diagnostics.value.retainedPayloadBytes
+                    assertTrue(retainedAtAcceptance > 0L)
+                    assertEquals(hostBudget.retainedBytes.value, retainedAtAcceptance)
+                }
+                runCurrent()
+                assertEquals(0L, testScheduler.currentTime)
+                assertTrue(host.diagnostics.value.retainedPayloadBytes < retainedAtAcceptance)
+                assertEquals(hostBudget.retainedBytes.value, host.diagnostics.value.retainedPayloadBytes)
+                val afterReceipt = host.diagnostics.first { it.retainedPayloadBytes < retainedAtAcceptance }
+                assertEquals(0L, testScheduler.currentTime)
+                assertTrue(afterReceipt.retainedPayloadBytes < retainedAtAcceptance)
+                assertEquals(hostBudget.retainedBytes.value, afterReceipt.retainedPayloadBytes)
+                if (expectZeroAfterReceipt) {
+                    assertEquals(0L, host.diagnostics.value.retainedPayloadBytes)
+                    assertEquals(0L, afterReceipt.retainedPayloadBytes)
+                    assertEquals(0L, hostBudget.retainedBytes.value)
+                }
+            } finally {
+                try { client.close() } finally {
+                    host.close()
+                    clientLink.clearSent()
+                    hostLink.clearSent()
+                }
+                assertEquals(0L, hostBudget.retainedBytes.value)
+                assertEquals(0L, clientBudget.retainedBytes.value)
+            }
+        }
+
+        // Legacy procedure: retainedPayloadBytes drops to 0 immediately on Receipt without waiting 30s.
+        runCase(
+            descriptor = registeredProcedure(procedure, { true }) { _, value -> RpcReply.Success(value) },
+            payload = "payload-retained-until-receipt",
+            expectZeroAfterReceipt = true,
+        )
+
+        // Scoped procedure: retainedPayloadBytes drops by the cached reply size immediately on Receipt.
+        val clock = RpcClock { testScheduler.currentTime }
+        val session = RpcApplicationSession(testFingerprint(), "employee", "login", Duration.INFINITE, clock)
+        val grant = RpcAuthorizationScope(session)
+        runCase(
+            descriptor = registeredScopedProcedure(procedure, { _, _ -> grant }, { true }) { _, value ->
+                RpcReply.Success(value)
+            },
+            payload = "scoped-payload-retained-until-receipt",
+            expectZeroAfterReceipt = false,
+        )
     }
 
     @Test

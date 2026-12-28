@@ -15,6 +15,7 @@ import dev.p2pkit.rpc.RpcLimits
 import dev.p2pkit.rpc.RpcNotification
 import dev.p2pkit.rpc.RpcNotifyResult
 import dev.p2pkit.rpc.RpcPhysicalSession
+import dev.p2pkit.rpc.RpcTransportFailureCode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
@@ -74,6 +75,10 @@ internal class RpcHostEngine(
 
     fun notificationDropped() {
         store.notificationDropped()
+    }
+
+    fun recordTransportFailure(code: RpcTransportFailureCode) {
+        store.recordTransportFailure(code)
     }
 
     suspend fun attach(link: RpcLink) {

@@ -1,6 +1,7 @@
 package dev.p2pkit.transport.lan
 
 import dev.p2pkit.core.P2pError
+import dev.p2pkit.core.P2pLogger
 import dev.p2pkit.core.TransportKind
 import dev.p2pkit.core.transport.DataTransport
 import dev.p2pkit.core.transport.HasLocalTcpEndpoint
@@ -33,6 +34,7 @@ internal class JvmLanDataTransport(
     private val policy: OrganizationLan? = null,
     private val role: LanRole = LanRole.Host,
     private val macBinding: MacLanBinding? = null,
+    private val logger: P2pLogger = P2pLogger.NoOp,
 ) : DataTransport, HasLocalTcpEndpoint {
 
     // Retained directly on JvmLanDataTransport because JvmLanAcceptLoopResilienceTest reflects it.
@@ -100,6 +102,11 @@ internal class JvmLanDataTransport(
 
         override fun log(category: String, message: String) {
             JvmLanDiag.log(category, message)
+            if (logger !== P2pLogger.NoOp) {
+                val safeCategory = sanitizeLanDiagnostic(category)
+                val safeMessage = sanitizeLanDiagnostic(message)
+                runCatching { logger.debug("[lan/$safeCategory] $safeMessage") }
+            }
         }
 
         override fun formatStopListenerLog(closed: Boolean, localSocketAddress: SocketAddress?): String =
@@ -107,8 +114,13 @@ internal class JvmLanDataTransport(
 
         override fun validateBeforeStart(): Throwable? {
             runCatching { macBinding?.activate() }.exceptionOrNull()?.let { return it }
-            if (policy != null && selectedTarget(policy) == null) {
-                return P2pError.ConnectionFailed("Selected organization LAN interface is unavailable")
+            if (policy != null) {
+                val (target, failureCode) = selectTargetWithDiagnostics(policy, "start")
+                if (target == null) {
+                    return P2pError.ConnectionFailed(
+                        "Selected organization LAN interface is unavailable ($failureCode)"
+                    )
+                }
             }
             return null
         }
@@ -132,8 +144,12 @@ internal class JvmLanDataTransport(
                 }
             }
             val address = if (policy == null) InetSocketAddress(port) else {
-                val target = selectedTarget(policy)
-                    ?: throw P2pError.ConnectionFailed("Selected organization LAN interface is unavailable")
+                val (target, failureCode) = selectTargetWithDiagnostics(policy, "listen")
+                if (target == null) {
+                    throw P2pError.ConnectionFailed(
+                        "Selected organization LAN interface is unavailable ($failureCode)"
+                    )
+                }
                 InetSocketAddress(target.address, port)
             }
             socket.bind(address)
@@ -173,8 +189,12 @@ internal class JvmLanDataTransport(
             candidateContext: DialCandidateContext
         ): InetSocketAddress {
             val destination = if (policy == null) InetSocketAddress(endpoint.host, endpoint.port) else {
-                val target = selectedTarget(policy)
-                    ?: throw P2pError.ConnectionFailed("Selected organization LAN route is unavailable")
+                val (target, failureCode) = selectTargetWithDiagnostics(policy, "dial")
+                if (target == null) {
+                    throw P2pError.ConnectionFailed(
+                        "Selected organization LAN route is unavailable ($failureCode)"
+                    )
+                }
                 candidateContext.boundTarget = target
                 socket.bind(InetSocketAddress(target.address, 0))
                 InetSocketAddress(policy.jvmNumeric(endpoint.host), endpoint.port)
@@ -300,6 +320,32 @@ internal class JvmLanDataTransport(
 
     private fun selectedTarget(selected: OrganizationLan): JvmLanBindTarget? =
         if (macBinding == null) organizationJvmTarget(selected) else macBinding.target()
+
+    private fun selectTargetWithDiagnostics(
+        selected: OrganizationLan,
+        stage: String,
+    ): Pair<JvmLanBindTarget?, String?> {
+        if (macBinding != null) {
+            val target = macBinding.target()
+            if (target != null) return target to null
+            val code = JvmOrganizationLanProblem.SelectedInterfaceUnsafeOrDown.name
+            val message = "organization LAN $stage rejected (mac-native): $code"
+            JvmLanDiag.log("org-lan", message)
+            if (logger !== P2pLogger.NoOp) {
+                runCatching { logger.warn("[lan/org-lan] $message") }
+            }
+            return null to code
+        }
+        val selection = organizationJvmSelection(selected)
+        if (selection.target != null) return selection.target to null
+        val summary = selection.diagnosticSummary()
+        val message = "organization LAN $stage rejected: $summary"
+        JvmLanDiag.log("org-lan", message)
+        if (logger !== P2pLogger.NoOp) {
+            runCatching { logger.warn("[lan/org-lan] $message") }
+        }
+        return null to selection.failureCode
+    }
 
     private fun allowsSocket(selected: OrganizationLan, socket: Socket): Boolean =
         if (macBinding == null) selected.allowsJvmSocket(socket) else macBinding.allows(socket)

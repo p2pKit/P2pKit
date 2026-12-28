@@ -12,11 +12,11 @@ import dev.p2pkit.rpc.RpcHostRequests
 import dev.p2pkit.rpc.RpcLimits
 import dev.p2pkit.rpc.RpcPhysicalSession
 import dev.p2pkit.rpc.RpcRetrySafety
+import dev.p2pkit.rpc.RpcTransportFailureCode
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -108,7 +108,7 @@ internal class RpcHostEngineRecordStore(
     private val links = mutableMapOf<PeerFingerprint, RpcLink>()
     private val ready = mutableSetOf<RpcLink>()
     private val stats = MutableStateFlow(RpcDiagnostics())
-    internal val diagnostics: StateFlow<RpcDiagnostics> = stats.asStateFlow()
+    internal val diagnostics: StateFlow<RpcDiagnostics> = LiveDiagnosticsStateFlow(stats, budget)
     internal val sweepWake: Channel<Unit> = Channel(Channel.CONFLATED)
 
     internal fun notificationDropped() {
@@ -125,6 +125,10 @@ internal class RpcHostEngineRecordStore(
 
     internal fun recordProtocolFailure() {
         stats.update { it.copy(protocolFailures = it.protocolFailures + 1) }
+    }
+
+    internal fun recordTransportFailure(code: RpcTransportFailureCode) {
+        stats.update { it.copy(lastTransportFailureCode = code) }
     }
 
     internal fun publishRetainedBytes() {
@@ -260,7 +264,7 @@ internal class RpcHostEngineRecordStore(
     )
 
     internal suspend fun findRecordExpiring(pin: PeerFingerprint, id: String): RpcHostEngineRecord? = lock.withLock {
-        expireLocked(HOT_PATH_EXPIRE_BATCH)
+        if (expireLocked(HOT_PATH_EXPIRE_BATCH)) publishLocked()
         records[RpcHostEngineRecordKey(pin, id)]
     }
 
@@ -308,10 +312,11 @@ internal class RpcHostEngineRecordStore(
         physicalSession: RpcPhysicalSession,
         trusted: (PeerFingerprint) -> Boolean,
     ): AdmissionOutcome = lock.withLock {
-        expireLocked(HOT_PATH_EXPIRE_BATCH)
+        var stateChanged = expireLocked(HOT_PATH_EXPIRE_BATCH)
         val key = RpcHostEngineRecordKey(pin, message.id)
         val existing = records[key]
         if (existing != null) {
+            if (stateChanged) publishLocked()
             if (!matches(existing, message, digest)) return@withLock AdmissionOutcome.Mismatch
             return@withLock if (procedure.scoped) {
                 AdmissionOutcome.ScopedDuplicate(existing)
@@ -336,11 +341,11 @@ internal class RpcHostEngineRecordStore(
             // Under capacity pressure, reclaim already-completed Idempotent entries
             // (preferring client-receipted ones) while strictly preserving every
             // NonIdempotent tombstone for the full 60s replay-protection window.
-            if ((recordsPerPeer[pin] ?: 0) >= limits.recordsPerClient) {
-                evictOneCompletedIdempotentLocked(pin)
+            if ((recordsPerPeer[pin] ?: 0) >= limits.recordsPerClient && evictOneCompletedIdempotentLocked(pin)) {
+                stateChanged = true
             }
-            if (records.size >= limits.totalRecords) {
-                evictOneCompletedIdempotentLocked(null)
+            if (records.size >= limits.totalRecords && evictOneCompletedIdempotentLocked(null)) {
+                stateChanged = true
             }
             if (records.size >= limits.totalRecords ||
                 (recordsPerPeer[pin] ?: 0) >= limits.recordsPerClient
@@ -353,7 +358,9 @@ internal class RpcHostEngineRecordStore(
             val authorizationBytes = authorizationScope?.let {
                 512L + 2L * (it.session.principal.length + it.session.sessionId.length + it.resource.length)
             } ?: 0L
-            reclaimResultsForLocked(resultBytes + decodeBytes + authorizationBytes)
+            if (reclaimResultsForLocked(resultBytes + decodeBytes + authorizationBytes)) {
+                stateChanged = true
+            }
             val authorizationAllowance = if (authorizationScope == null) {
                 null
             } else {
@@ -392,25 +399,29 @@ internal class RpcHostEngineRecordStore(
                 stage == RpcHostEngineRecordStage.Queued,
             )
             publishLocked()
+            stateChanged = false
             outcome = AdmissionOutcome.Admitted(if (stage == RpcHostEngineRecordStage.Running) record else null)
             true
         }
-        if (authorizationScope == null) {
+        val finalOutcome = if (authorizationScope == null) {
             admit()
             checkNotNull(outcome)
         } else {
             val committed = authorizationScope.session.commit(admit)
             outcome ?: if (!committed) AdmissionOutcome.ScopeRevoked else AdmissionOutcome.Rejected
         }
+        if (stateChanged) publishLocked()
+        finalOutcome
     }
 
     internal suspend fun applyLegacyControl(
         pin: PeerFingerprint,
         message: WireMessage,
     ): LegacyControlOutcome = lock.withLock {
-        expireLocked(HOT_PATH_EXPIRE_BATCH)
+        var changed = expireLocked(HOT_PATH_EXPIRE_BATCH)
         val record = records[RpcHostEngineRecordKey(pin, message.id)]
         if (record == null) {
+            if (changed) publishLocked()
             val response = if (message.kind == WireKind.Status) {
                 failure(message, WireFailure.UnknownOutcome)
             } else {
@@ -419,11 +430,14 @@ internal class RpcHostEngineRecordStore(
             return@withLock LegacyControlOutcome(response = response)
         }
         if (!matches(record, message, checkNotNull(message.body).bytes)) {
+            if (changed) publishLocked()
             return@withLock LegacyControlOutcome(mismatch = true)
         }
-        when (message.kind) {
+        val outcome = when (message.kind) {
             WireKind.Receipt -> {
-                if (record.stage == RpcHostEngineRecordStage.Complete) markReceiptedLocked(record)
+                if (record.stage == RpcHostEngineRecordStage.Complete && markReceiptedLocked(record)) {
+                    changed = true
+                }
                 LegacyControlOutcome()
             }
             WireKind.Cancel -> {
@@ -438,6 +452,8 @@ internal class RpcHostEngineRecordStore(
             WireKind.Status -> LegacyControlOutcome(response = snapshotResultLocked(record))
             else -> LegacyControlOutcome()
         }
+        if (changed) publishLocked()
+        outcome
     }
 
     internal suspend fun applyScopedControl(
@@ -448,13 +464,14 @@ internal class RpcHostEngineRecordStore(
     ): ScopedControlOutcome = lock.withLock {
         var response: WireMessage? = null
         var cancel = false
+        var droppedBody = false
         val committed = checkNotNull(record.authorizationScope).session.commit {
             if (!trusted(pin) || closed) return@commit false
             if (records[record.key] !== record) {
                 if (message.kind == WireKind.Status) response = failure(message, WireFailure.UnknownOutcome)
             } else when (message.kind) {
                 WireKind.Receipt -> if (record.stage == RpcHostEngineRecordStage.Complete) {
-                    markReceiptedLocked(record)
+                    droppedBody = markReceiptedLocked(record)
                 }
                 WireKind.Cancel -> if (record.stage != RpcHostEngineRecordStage.Complete) {
                     record.cancelRequested.value = true
@@ -465,6 +482,7 @@ internal class RpcHostEngineRecordStore(
             }
             true
         }
+        if (droppedBody) publishLocked()
         ScopedControlOutcome(committed, response, cancel)
     }
 
@@ -561,7 +579,7 @@ internal class RpcHostEngineRecordStore(
         )
     }
 
-    private fun expireLocked(maxBatch: Int = Int.MAX_VALUE) {
+    private fun expireLocked(maxBatch: Int = Int.MAX_VALUE): Boolean {
         var processed = 0
         while (processed < maxBatch && cachedBodies.isNotEmpty()) {
             val record = cachedBodies.values.first()
@@ -575,15 +593,17 @@ internal class RpcHostEngineRecordStore(
             removeCompletedRecordLocked(record)
             processed++
         }
+        return processed > 0
     }
 
-    private fun markReceiptedLocked(record: RpcHostEngineRecord) {
-        dropResultBodyLocked(record)
+    private fun markReceiptedLocked(record: RpcHostEngineRecord): Boolean {
+        val dropped = dropResultBodyLocked(record)
         if (record.procedure.retrySafety == RpcRetrySafety.Idempotent && !record.receiptAcknowledged) {
             record.receiptAcknowledged = true
             receiptedIdempotent[record.key] = record
             receiptedIdempotentPerPeer.getOrPut(record.key.peer) { LinkedHashSet() }.add(record)
         }
+        return dropped
     }
 
     private fun evictOneCompletedIdempotentLocked(peer: PeerFingerprint?): Boolean {
@@ -629,19 +649,22 @@ internal class RpcHostEngineRecordStore(
         }
     }
 
-    private fun reclaimResultsForLocked(required: Long) {
+    private fun reclaimResultsForLocked(required: Long): Boolean {
+        var dropped = false
         while (budget.capacityBytes - budget.retainedBytes.value < required && cachedBodies.isNotEmpty()) {
-            dropResultBodyLocked(cachedBodies.values.first())
+            if (dropResultBodyLocked(cachedBodies.values.first())) dropped = true
         }
+        return dropped
     }
 
-    private fun dropResultBodyLocked(record: RpcHostEngineRecord) {
-        val cached = record.result ?: return
-        if (cached.body == null) return
+    private fun dropResultBodyLocked(record: RpcHostEngineRecord): Boolean {
+        val cached = record.result ?: return false
+        if (cached.body == null) return false
         cachedBytes -= cached.body.size
         cachedBodies.remove(record.key)
         record.result = null // Tombstone remains, NEVER permits re-execution.
         cached.release()
+        return true
     }
 
     private fun publishLocked() {

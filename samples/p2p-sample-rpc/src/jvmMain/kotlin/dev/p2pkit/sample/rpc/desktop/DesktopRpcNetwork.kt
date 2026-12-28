@@ -29,7 +29,11 @@ internal fun desktopRpcNetworks(): List<DesktopRpcNetwork> {
     // Read every interface's flags, including those which cannot supply a suggestion. An unreadable
     // competing interface must fail the scan, not disappear and make this topology appear usable.
     val interfaces = NetworkInterface.getNetworkInterfaces().toList()
-    val active = interfaces.filter { it.isUp && !it.isLoopback }.map { it.name }
+    val isMacOs = System.getProperty("os.name").orEmpty().startsWith("Mac", ignoreCase = true)
+    val active = interfaces.filter { network ->
+        network.isUp && !network.isLoopback &&
+            !(isMacOs && isMacOsIpv4SideChannel(network))
+    }.map { it.name }
     return interfaces.flatMap { network ->
         if (!network.isUp || network.isLoopback || network.isVirtual || network.isPointToPoint) emptyList()
         else network.interfaceAddresses.mapNotNull { value ->
@@ -87,7 +91,18 @@ internal fun desktopRpcScopedBonjourRequested(
 ): Boolean {
     if (osName != "Mac OS X" || architecture !in setOf("aarch64", "arm64")) return false
     if (nativeDirectory != null) return nativeDirectory.isNotBlank() && installedPolicy == null
-    return installedPolicy == "development-adhoc-v1"
+    return installedPolicy == "development-adhoc-v1" || installedPolicy == "developer-id-v1"
+}
+
+private val MACOS_SIDE_CHANNEL_PREFIXES = listOf("awdl", "llw", "anpi", "ap", "gif", "stf", "utun")
+
+private fun isMacOsIpv4SideChannel(network: NetworkInterface): Boolean {
+    val normalized = network.name.lowercase()
+    if (!MACOS_SIDE_CHANNEL_PREFIXES.any(normalized::startsWith)) return false
+    return network.interfaceAddresses.none { entry ->
+        val address = entry.address
+        address is Inet4Address && !address.isLoopbackAddress && !address.isAnyLocalAddress
+    }
 }
 
 private fun scopedBonjourRequested(): Boolean = desktopRpcScopedBonjourRequested(

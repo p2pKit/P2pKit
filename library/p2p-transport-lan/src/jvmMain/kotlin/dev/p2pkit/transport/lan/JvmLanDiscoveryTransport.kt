@@ -1,5 +1,6 @@
 package dev.p2pkit.transport.lan
 
+import dev.p2pkit.core.P2pLogger
 import dev.p2pkit.core.PeerId
 import dev.p2pkit.core.TransportKind
 import dev.p2pkit.core.transport.DiscoveryTransport
@@ -257,7 +258,8 @@ internal class JvmLanDiscoveryTransport(
     private val registration: LanServiceRegistration,
     private val testDiscoveryBackend: JvmTestDiscoveryBackend? = null,
     private val policy: OrganizationLan? = null,
-    private val role: LanRole = LanRole.Host
+    private val role: LanRole = LanRole.Host,
+    private val logger: P2pLogger = P2pLogger.NoOp,
 ) : DiscoveryTransport {
 
     private val allowTestLoopbackCandidates: Boolean = testDiscoveryBackend != null
@@ -642,9 +644,17 @@ internal class JvmLanDiscoveryTransport(
             ): JmdnsHandleBinding<JvmLanBindTarget, JmDNS> {
                 val selected = (if (policy != null) {
                     val selection = organizationJvmSelection(policy)
-                    selection.target ?: throw IOException(
-                        "Organization LAN discovery unavailable (${selection.failureCode})"
-                    )
+                    if (selection.target == null) {
+                        val message = "organization LAN discovery rejected: ${selection.diagnosticSummary()}"
+                        JvmLanDiag.log("org-lan", message)
+                        if (logger !== P2pLogger.NoOp) {
+                            runCatching { logger.warn("[lan/org-lan] $message") }
+                        }
+                        throw IOException(
+                            "Organization LAN discovery unavailable (${selection.failureCode})"
+                        )
+                    }
+                    selection.target
                 } else target ?: currentBindTarget())
                     ?: throw IOException(
                         "No up multicast-capable LAN address is available for JmDNS"
@@ -749,13 +759,17 @@ internal class JvmLanDiscoveryTransport(
 
             override fun logDebug(message: String) {
                 JvmLanDiag.log("lifecycle", message)
+                if (logger !== P2pLogger.NoOp) {
+                    runCatching { logger.debug("[lan/lifecycle] ${sanitizeLanDiagnostic(message)}") }
+                }
             }
 
             override fun logWarn(message: String, error: Throwable?) {
-                JvmLanDiag.log(
-                    "lifecycle",
-                    message + (error?.let { " (${it::class.simpleName}: ${it.message})" } ?: "")
-                )
+                val detail = message + (error?.let { " (${it::class.simpleName}: ${it.message})" } ?: "")
+                JvmLanDiag.log("lifecycle", detail)
+                if (logger !== P2pLogger.NoOp) {
+                    runCatching { logger.warn("[lan/lifecycle] ${sanitizeLanDiagnostic(detail)}") }
+                }
             }
         }
 

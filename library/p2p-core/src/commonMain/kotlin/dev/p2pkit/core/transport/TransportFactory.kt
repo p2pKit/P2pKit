@@ -1,6 +1,7 @@
 package dev.p2pkit.core.transport
 
 import dev.p2pkit.core.AppId
+import dev.p2pkit.core.P2pLogger
 import dev.p2pkit.core.PeerId
 import dev.p2pkit.core.PeerFingerprint
 import dev.p2pkit.core.Platform
@@ -35,7 +36,17 @@ public data class TransportContext(
     val securityProfile: TransportSecurityProfile = TransportSecurityProfile.LegacyPlaintextV1,
     /** Full local fingerprint in secure mode; never an authorization decision. */
     val localFingerprint: PeerFingerprint? = null
-)
+) {
+    /**
+     * Diagnostic logger supplied by the owning [dev.p2pkit.core.P2pKit] instance.
+     * Kept outside the data-class primary constructor so existing value equality,
+     * destructuring, `copy`, and binary constructor signatures remain unchanged.
+     */
+    @kotlin.concurrent.Volatile
+    internal var underlyingLogger: P2pLogger = P2pLogger.NoOp
+
+    public val logger: P2pLogger get() = underlyingLogger
+}
 
 /**
  * Builds a transport pair (data + optional discovery) for a single technology.

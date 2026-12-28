@@ -234,7 +234,9 @@ internal class P2pKitImpl(
             platform = localPlatform,
             securityProfile = securityProfile,
             localFingerprint = localFingerprint
-        )
+        ).apply {
+            this.underlyingLogger = this@P2pKitImpl.logger
+        }
         transports = transportFactories.map { registration ->
             val descriptor = registration.descriptor
             val pair = try {

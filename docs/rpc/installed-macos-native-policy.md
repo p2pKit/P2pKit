@@ -1,9 +1,16 @@
 # Installed macOS native policy
 
-This policy is **development ad-hoc admission**, not Developer ID authentication,
-notarization, Gatekeeper approval, or release qualification. The existing private,
-clean-source native producer and its owner-only verifier remain separate and strict.
-There is no automatic fallback from either policy.
+This document covers the two opt-in installed macOS bundle admission policies:
+
+- `development-adhoc-v1`: **development ad-hoc admission** (not Developer ID
+  authentication, notarization, Gatekeeper approval, or release qualification).
+- `developer-id-v1`: **Apple Developer ID Application + Hardened Runtime**
+  admission for notarized macOS bundles where both the outer `.app` and nested
+  `libp2pkit_lan_socket.dylib` share the same verified Apple `TeamIdentifier`
+  (optionally pinned via `-Ddev.p2pkit.lan.macos.expectedTeamId=<TEAMID>`).
+
+The existing private, clean-source native producer and its owner-only verifier
+remain separate and strict. There is no automatic fallback from any policy.
 
 ## Native authority and installation boundary
 

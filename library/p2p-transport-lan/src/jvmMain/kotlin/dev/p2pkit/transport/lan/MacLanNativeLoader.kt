@@ -14,6 +14,7 @@ internal object MacLanNativeLoader {
     const val RESOURCE = "META-INF/p2pkit/macos-tcp.properties"
     private var loaded: Pair<Path, MacLanErrnos>? = null
     private var loadedPolicy: String? = null
+    private var loadedExpectedTeamId: String? = null
     private var poisoned: Throwable? = null
 
     @Synchronized fun configuredBinding(policy: OrganizationLan): MacLanBinding? {
@@ -26,16 +27,25 @@ internal object MacLanNativeLoader {
         }
         try {
             check(configured == null || bundleMode == null) { "Select one native admission policy" }
-            check(bundleMode == null || bundleMode == MacLanInstalledBundle.DEVELOPMENT_POLICY) {
+            check(
+                bundleMode == null ||
+                    bundleMode == MacLanInstalledBundle.DEVELOPMENT_POLICY ||
+                    bundleMode == MacLanInstalledBundle.DEVELOPER_ID_POLICY
+            ) {
                 "Unsupported installed native admission policy"
             }
             val executable = if (bundleMode != null) MacLanInstalledBundle.currentExecutable() else null
             val path = if (executable != null) MacLanInstalledBundle.nativeDirectory(executable)
                 else Path.of(checkNotNull(configured))
             val selectedPolicy = bundleMode ?: "private-producer-v1"
+            val expectedTeamId = System.getProperty(MacLanInstalledBundle.EXPECTED_TEAM_ID_PROPERTY)
             val existing = loaded
             if (existing != null) {
-                check(existing.first == path && loadedPolicy == selectedPolicy) {
+                check(
+                    existing.first == path &&
+                        loadedPolicy == selectedPolicy &&
+                        loadedExpectedTeamId == expectedTeamId
+                ) {
                     "Scoped TCP native location or admission policy changed"
                 }
                 return MacLanBinding(policy, MacLanNative, existing.second)
@@ -44,17 +54,31 @@ internal object MacLanNativeLoader {
                 System.getProperty("os.arch") in setOf("aarch64", "arm64")) { "Scoped TCP requires macOS ARM64" }
             check(MacLanBuildStamp.SOURCE_CLEAN) { "Scoped TCP requires a clean compiled source identity" }
             val resources = MacLanNativeLoader::class.java.classLoader.getResources(RESOURCE).toList()
-            check(resources.size == 1) { "Scoped TCP requires one trusted classpath manifest" }
-            val trusted = resources.single().openStream().use { stream ->
+            if (bundleMode == MacLanInstalledBundle.DEVELOPER_ID_POLICY) {
+                check(resources.size <= 1) { "Scoped TCP requires at most one trusted classpath manifest" }
+            } else {
+                check(resources.size == 1) { "Scoped TCP requires one trusted classpath manifest" }
+            }
+            val manifestResource = resources.singleOrNull()
+            val trusted = manifestResource?.openStream()?.use { stream ->
                 stream.readNBytes(4097).also { check(it.size <= 4096) }
             }
-            fun verify(): MacLanArtifact = if (executable == null) {
-                MacLanArtifact.verify(path, trusted, MacLanBuildStamp.SOURCE_COMMIT)
-            } else {
-                MacLanInstalledBundle.verify(
+            fun verify(): MacLanArtifact = when {
+                executable == null -> MacLanArtifact.verify(
+                    path, checkNotNull(trusted), MacLanBuildStamp.SOURCE_COMMIT,
+                )
+                bundleMode == MacLanInstalledBundle.DEVELOPER_ID_POLICY -> MacLanInstalledBundle.verifyDeveloperId(
+                    executable = executable,
+                    codeSource = checkNotNull(MacLanNativeLoader::class.java.protectionDomain.codeSource).location,
+                    expectedSource = MacLanBuildStamp.SOURCE_COMMIT,
+                    expectedTeamId = expectedTeamId,
+                    manifestResource = manifestResource,
+                    trusted = trusted,
+                )
+                else -> MacLanInstalledBundle.verify(
                     executable,
                     checkNotNull(MacLanNativeLoader::class.java.protectionDomain.codeSource).location,
-                    resources.single(), trusted, MacLanBuildStamp.SOURCE_COMMIT,
+                    checkNotNull(manifestResource), checkNotNull(trusted), MacLanBuildStamp.SOURCE_COMMIT,
                 )
             }
             val verified = verify()
@@ -63,12 +87,20 @@ internal object MacLanNativeLoader {
             check(verify() == verified)
             check(MacBonjourNative.abi() == 1) { "Scoped Bonjour native ABI mismatch" }
             check(MacLanNative.abi() == 2) { "Scoped TCP native ABI mismatch" }
-            check(MacLanNative.source() == "${verified.source}:${verified.tree}") {
-                "Scoped TCP native source mismatch"
+            val nativeSource = MacLanNative.source()
+            if (verified.tree.isNotEmpty()) {
+                check(nativeSource == "${verified.source}:${verified.tree}") {
+                    "Scoped TCP native source mismatch"
+                }
+            } else {
+                check(nativeSource.matches(Regex("${Regex.escape(verified.source)}:[a-f0-9]{40}"))) {
+                    "Scoped TCP native source commit mismatch"
+                }
             }
             val errors = MacLanErrnos(MacLanNative.constants())
             loaded = path to errors
             loadedPolicy = selectedPolicy
+            loadedExpectedTeamId = expectedTeamId
             return MacLanBinding(policy, MacLanNative, errors)
         } catch (failure: Throwable) {
             poisoned = failure

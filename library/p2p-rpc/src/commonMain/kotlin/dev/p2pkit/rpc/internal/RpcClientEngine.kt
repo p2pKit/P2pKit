@@ -22,6 +22,7 @@ import dev.p2pkit.rpc.RpcResultAcceptance
 import dev.p2pkit.rpc.RpcRetry
 import dev.p2pkit.rpc.RpcRetryAdvice
 import dev.p2pkit.rpc.RpcRetrySafety
+import dev.p2pkit.rpc.RpcTransportFailureCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -95,7 +96,7 @@ internal class RpcClientEngine(
     private val totals = MutableStateFlow(RpcRequestTotals())
     val requestTotals = totals.asStateFlow()
     private val stats = MutableStateFlow(RpcDiagnostics())
-    val diagnostics: StateFlow<RpcDiagnostics> = stats.asStateFlow()
+    val diagnostics: StateFlow<RpcDiagnostics> = LiveDiagnosticsStateFlow(stats, budget)
     private val notificationCallback = MutableStateFlow<(suspend (WireMessage) -> Unit)?>(null)
     private val pairingCallback = MutableStateFlow<(suspend (WireMessage) -> Unit)?>(null)
     var onNotification: (suspend (WireMessage) -> Unit)?
@@ -107,6 +108,10 @@ internal class RpcClientEngine(
 
     fun notificationDropped() {
         stats.update { it.copy(droppedNotifications = it.droppedNotifications + 1) }
+    }
+
+    fun recordTransportFailure(code: RpcTransportFailureCode) {
+        stats.update { it.copy(lastTransportFailureCode = code) }
     }
 
     suspend fun attach(current: RpcLink) {
@@ -214,6 +219,7 @@ internal class RpcClientEngine(
                     owner.ready.value = ready
                     readiness.value = ready
                     connection.value = if (message.code == 1) RpcConnectionState.Ready else RpcConnectionState.Pairing
+                    stats.update { it.copy(lastTransportFailureCode = RpcTransportFailureCode.None) }
                     false
                 }
                 if (invalid) protocolFailure(current)
@@ -511,6 +517,7 @@ internal class RpcClientEngine(
             if (active != null && (caught.requestId == null || caught.executionEvidence != active.evidence.value)) {
                 throw RpcFailure(
                     caught.kind, caught.phase, active.id, active.evidence.value, caught.retryAdvice,
+                    caught.diagnosticCode,
                 )
             }
             throw caught

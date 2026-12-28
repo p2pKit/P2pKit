@@ -50,14 +50,23 @@ private class JvmOrganizationLanFactory(
             context.securityProfile, context.localFingerprint,
             advertisedAddress = policy.localAddress.takeIf { context.localFingerprint != null },
         )
-        val macBinding = MacLanNativeLoader.configuredBinding(policy)
+        val macBinding = try {
+            MacLanNativeLoader.configuredBinding(policy)
+        } catch (failure: Throwable) {
+            JvmLanDiag.log("mac-native", "scoped macOS native admission failed")
+            runCatching { context.logger.warn("[lan/mac-native] scoped macOS native admission failed") }
+            throw failure
+        }
         return TransportPair(
-            JvmLanDataTransport(registration, policy = policy, role = role,
-                macBinding = macBinding),
+            JvmLanDataTransport(
+                registration, policy = policy, role = role,
+                macBinding = macBinding, logger = context.logger,
+            ),
             if (macBinding != null && context.localFingerprint != null) {
                 MacBonjourDiscoveryTransport(registration, policy, role)
+            } else {
+                JvmLanDiscoveryTransport(registration, policy = policy, role = role, logger = context.logger)
             }
-            else JvmLanDiscoveryTransport(registration, policy = policy, role = role)
         )
     }
 }
@@ -78,9 +87,10 @@ internal object JvmLanTransportFactory : TransportFactory {
         return TransportPair(
             data = JvmLanDataTransport(
                 registration = registration,
-                selectedLanAddress = { currentJvmLanBindTarget()?.address }
+                selectedLanAddress = { currentJvmLanBindTarget()?.address },
+                logger = context.logger,
             ),
-            discovery = JvmLanDiscoveryTransport(registration)
+            discovery = JvmLanDiscoveryTransport(registration, logger = context.logger)
         )
     }
 }
