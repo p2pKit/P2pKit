@@ -24,15 +24,16 @@ internal class AndroidLanNetworkState(
 ) {
     private val routeLock = Any()
     @Volatile private var selected: AndroidLanDialRoute? = null
-    private var observed: AndroidLanDialRoute? = null
+    @Volatile var observedRoute: AndroidLanDialRoute? = null
+        private set
     @Volatile var routeRevision: Long = 0
         private set
 
     fun selectedRoute(): AndroidLanDialRoute? = synchronized(routeLock) {
         val current = if (requireFresh) resolveCurrentTarget?.invoke()?.toDialRoute()
         else selected ?: resolveCurrentTarget?.invoke()?.toDialRoute()
-        if (!sameContext(current, observed)) routeRevision += 1
-        observed = current
+        if (!sameContext(current, observedRoute)) routeRevision += 1
+        observedRoute = current
         current?.copy(revision = routeRevision)
     }
 
@@ -40,16 +41,16 @@ internal class AndroidLanNetworkState(
 
     fun select(target: AndroidLanBindTarget) = synchronized(routeLock) {
         val current = target.toDialRoute()
-        if (!sameContext(current, observed)) routeRevision += 1
+        if (!sameContext(current, observedRoute)) routeRevision += 1
         selected = current
-        observed = current
+        observedRoute = current
     }
 
     fun clear() = synchronized(routeLock) {
         // Invalidate even if the next fresh lookup rediscovers the same route (network ABA).
         routeRevision += 1
         selected = null
-        observed = null
+        observedRoute = null
     }
 
     private fun sameContext(left: AndroidLanDialRoute?, right: AndroidLanDialRoute?): Boolean = when {

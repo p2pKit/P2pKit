@@ -91,19 +91,33 @@ internal fun readJvmLanInterfaceSnapshots(): List<JvmLanInterfaceSnapshot> = run
     readWindowsIpSocketSnapshot()?.let { return@runCatching it.interfaces }
     NetworkInterface.getNetworkInterfaces().toList().mapNotNull { network ->
         runCatching {
-            JvmLanInterfaceSnapshot(
-                name = network.name.orEmpty(),
-                isUp = network.isUp,
-                isLoopback = network.isLoopback,
-                isPointToPoint = network.isPointToPoint,
-                isVirtual = network.isVirtual,
-                supportsMulticast = network.supportsMulticast(),
-                addresses = network.interfaceAddresses.mapNotNull { entry ->
-                    val address = entry.address ?: return@mapNotNull null
-                    LanInterfaceAddress(address, entry.networkPrefixLength.toInt())
-                },
-                displayName = network.displayName.orEmpty(),
-            )
+            val up = network.isUp
+            if (!up) {
+                JvmLanInterfaceSnapshot(
+                    name = network.name.orEmpty(),
+                    isUp = false,
+                    isLoopback = false,
+                    isPointToPoint = false,
+                    isVirtual = false,
+                    supportsMulticast = false,
+                    addresses = emptyList(),
+                    displayName = network.displayName.orEmpty(),
+                )
+            } else {
+                JvmLanInterfaceSnapshot(
+                    name = network.name.orEmpty(),
+                    isUp = true,
+                    isLoopback = network.isLoopback,
+                    isPointToPoint = network.isPointToPoint,
+                    isVirtual = network.isVirtual,
+                    supportsMulticast = network.supportsMulticast(),
+                    addresses = network.interfaceAddresses.mapNotNull { entry ->
+                        val address = entry.address ?: return@mapNotNull null
+                        LanInterfaceAddress(address, entry.networkPrefixLength.toInt())
+                    },
+                    displayName = network.displayName.orEmpty(),
+                )
+            }
         }.getOrNull()
     }
 }.getOrDefault(emptyList())

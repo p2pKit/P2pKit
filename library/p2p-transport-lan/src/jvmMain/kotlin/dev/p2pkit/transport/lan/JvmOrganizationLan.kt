@@ -152,12 +152,28 @@ private fun readStrictJvmLanInterfaces(): List<JvmLanInterfaceSnapshot>? = runCa
 
 private fun strictJvmLanInterfaces(networks: List<NetworkInterface>): List<JvmLanInterfaceSnapshot> =
     networks.map { network ->
-        JvmLanInterfaceSnapshot(
-            network.name, network.isUp, network.isLoopback, network.isPointToPoint, network.isVirtual,
-            network.supportsMulticast(), network.interfaceAddresses.map { address ->
-                LanInterfaceAddress(checkNotNull(address.address), address.networkPrefixLength.toInt())
-            }
-        )
+        val up = network.isUp
+        if (!up) {
+            // DOWN adapters cannot compete and fail SelectedInterfaceUnsafeOrDown if selected.
+            // Skipping redundant per-adapter Win32 IP Helper queries cuts Windows JDK 17 snapshot
+            // latency dramatically while unfilteredJvmLanAddresses() still inspects every adapter.
+            JvmLanInterfaceSnapshot(
+                name = network.name,
+                isUp = false,
+                isLoopback = false,
+                isPointToPoint = false,
+                isVirtual = false,
+                supportsMulticast = false,
+                addresses = emptyList(),
+            )
+        } else {
+            JvmLanInterfaceSnapshot(
+                network.name, true, network.isLoopback, network.isPointToPoint, network.isVirtual,
+                network.supportsMulticast(), network.interfaceAddresses.map { address ->
+                    LanInterfaceAddress(checkNotNull(address.address), address.networkPrefixLength.toInt())
+                }
+            )
+        }
     }
 
 /** One fresh OS enumeration. Never cached for admission or I/O; an idle watchdog may inspect a cohort. */

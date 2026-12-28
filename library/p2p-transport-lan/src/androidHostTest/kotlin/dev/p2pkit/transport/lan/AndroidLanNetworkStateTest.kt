@@ -40,6 +40,32 @@ class AndroidLanNetworkStateTest {
         assertNull(state.selectedRoute())
     }
 
+    @Test
+    fun observedRouteTracksSelectedRouteAndClearInLockstepWithRouteRevision() {
+        var current: AndroidLanBindTarget? = target(2)
+        val state = AndroidLanNetworkState(requireFresh = true) { current }
+        assertNull(state.observedRoute)
+
+        val first = state.selectedRoute()
+        assertEquals(first?.localAddress, state.observedRoute?.localAddress)
+        val firstRevision = state.routeRevision
+
+        // Unchanged route keeps revision stable for O(1) hot-path checks.
+        state.selectedRoute()
+        assertEquals(firstRevision, state.routeRevision)
+
+        // Route change increments revision and updates observedRoute immediately.
+        current = target(3)
+        val second = state.selectedRoute()
+        assertEquals(second?.localAddress, state.observedRoute?.localAddress)
+        assertEquals(firstRevision + 1, state.routeRevision)
+
+        // Clearing invalidates observedRoute and increments revision.
+        state.clear()
+        assertNull(state.observedRoute)
+        assertEquals(firstRevision + 2, state.routeRevision)
+    }
+
     private fun target(lastOctet: Int): AndroidLanBindTarget {
         val address = InetAddress.getByAddress(byteArrayOf(10, 0, 0, lastOctet.toByte()))
         return AndroidLanBindTarget(

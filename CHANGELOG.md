@@ -3,6 +3,38 @@
 This file records release-facing behavior. Historical internal milestone tags,
 audits, trackers, and implementation evidence remain under `docs/archive/`.
 
+## 0.9.2 — unreleased
+
+### Zero-Enumeration `OrganizationLan` Hot-Path I/O & Slow-Path Diagnostics (#671)
+
+- **Eliminated synchronous per-frame OS `NetworkInterface` enumeration on active
+  `OrganizationLan` connections** (`SocketRawConnection.kt`,
+  `SocketPathWatchdog.kt`, `JvmLanDataTransport.kt`, `AndroidLanDataTransport.kt`,
+  `MacLanBinding.kt`, `AndroidLanNetworkState.kt`):
+  - Removed the duplicate back-to-back `requireAllowedPath()` call inside
+    `SocketRawConnection.write()` so every write validates the path once.
+  - Upgraded `SocketPathWatchdog` with an O(1) lock-free atomic liveness +
+    fail-closed staleness guard (`SocketPathWatch.isAllowed()`, 3 s bound) so
+    active JVM/Windows (including JDK 17) and Android `OrganizationLan` sockets
+    verify topology via the transport's shared 250 ms cohort watchdog (plus O(1)
+    `MacLanBinding.isActiveAndHealthy()` / `AndroidLanNetworkState.routeRevision`
+    checks) instead of calling `NetworkInterface.getNetworkInterfaces()` or
+    `NetworkInterface.getByInetAddress()` four times per RPC round-trip.
+  - Fresh OS verification at admission (`start`, `listen`, `dial`, `accept`,
+    route replay) and fail-closed rejection on topology change, watchdog failure,
+    or staleness remain strictly preserved.
+- **Faster Windows JDK 17 interface enumeration** (`JvmOrganizationLan.kt`,
+  `JvmLanBinding.kt`):
+  - Short-circuited redundant per-adapter flag/address queries (`isLoopback`,
+    `isPointToPoint`, `isVirtual`, `supportsMulticast`, `interfaceAddresses`) for
+    DOWN adapters while `unfilteredJvmLanAddresses()` still inspects every
+    adapter for hairpin rejection.
+- **Throttled slow-path diagnostics (`>= 100 ms`)**:
+  - Added 5-second-throttled, payload-free slow-path warnings (forwarded to
+    `JvmLanDiag`/`AndroidLanDiag` and `P2pLogger`) whenever `requireAllowedPath()`,
+    socket writes, `isAcceptedSocketAllowed()`, `validateDialedSocket()`, or
+    `SocketPathWatchdog` snapshots take `>= 100 ms`.
+
 ## 0.9.1 — 2026-12-28
 
 ### Real macOS `OrganizationLan` & Developer ID Admission (#666)
