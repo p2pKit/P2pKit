@@ -2,23 +2,29 @@
 
 This checklist applies to each future non-snapshot release. It does not authorize
 a tag or Maven Central publication. The current source version and latest
-verified library publication is [`0.9.1`](../releases/0.9.1.md) under
-`io.github.p2pkit`, source `1b3d9918815c8b7904ce909faf7b14802b70af12`, tree
-`7c791b268b71e95093ea1a518d5d18882599b006`. Main qualification
-[52236950730/1](https://github.com/p2pKit/P2pKit/actions/runs/52236950730)
+verified library publication is [`0.9.2`](../releases/0.9.2.md) under
+`io.github.p2pkit`, source `be43395471a7b9983379c11658070949e7ff1f4e`, tree
+`f4696d777d63a16fab21d7672d1217c34b9857ba`. Main qualification
+[52381798984/2](https://github.com/p2pKit/P2pKit/actions/runs/52381798984/attempts/2)
 passed all fourteen mandatory components and four application producers on
 `ubuntu-24.04` (using pinned DarwinKit `v1.2.5`, zero `macos-*` runners) and
 `windows-2025`. Protected Maven
-[52242075258/1](https://github.com/p2pKit/P2pKit/actions/runs/52242075258)
+[52391602227/1](https://github.com/p2pKit/P2pKit/actions/runs/52391602227)
 validated 121 signed originals across 21 coordinates, published deployment
-`0d8448e2-d451-4a3f-becc-3efe93efc311`, and passed remote byte comparison and
+`833a3ae0-8c79-4bd4-8a6f-1967720aab26`, and passed remote byte comparison and
 isolated live consumer builds directly against Maven Central. Separately
-approved [sample delivery 52246750392/1](https://github.com/p2pKit/P2pKit/actions/runs/52246750392)
-published `samples-v0.9.1` with all seven original assets anonymously
-download-verified (`403,695,113` bytes). Installed phone tests retain their
+approved [sample delivery 52396039246/1](https://github.com/p2pKit/P2pKit/actions/runs/52396039246)
+published `samples-v0.9.2` with all seven original assets anonymously
+download-verified (`403,806,162` bytes). Installed phone tests retain their
 own source and artifacts.
 
-Historical [`0.9.0`](../releases/0.9.0.md) under `io.github.p2pkit` (source
+Historical [`0.9.1`](../releases/0.9.1.md) under `io.github.p2pkit` (source
+`1b3d9918815c8b7904ce909faf7b14802b70af12`, Main qualification
+[52236950730/1](https://github.com/p2pKit/P2pKit/actions/runs/52236950730),
+protected Maven [52242075258/1](https://github.com/p2pKit/P2pKit/actions/runs/52242075258),
+deployment `0d8448e2-d451-4a3f-becc-3efe93efc311`, sample delivery
+[52246750392/1](https://github.com/p2pKit/P2pKit/actions/runs/52246750392)),
+[`0.9.0`](../releases/0.9.0.md) under `io.github.p2pkit` (source
 `896a82e847344da01fb6d5e11ef16d5d0a1f95ff`, Main qualification
 [51979557186/2](https://github.com/p2pKit/P2pKit/actions/runs/51979557186/attempts/2),
 protected Maven [51985974098/1](https://github.com/p2pKit/P2pKit/actions/runs/51985974098),

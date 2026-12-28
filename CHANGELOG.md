@@ -3,7 +3,7 @@
 This file records release-facing behavior. Historical internal milestone tags,
 audits, trackers, and implementation evidence remain under `docs/archive/`.
 
-## 0.9.2 — unreleased
+## 0.9.2 — 2026-12-28
 
 ### Zero-Enumeration `OrganizationLan` Hot-Path I/O & Slow-Path Diagnostics (#671)
 

@@ -309,6 +309,15 @@ if [[ "${1:-}" == "--latest-published" ]]; then
             LAN_METADATA_COROUTINES_VERSION="1.11.0"
             LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.9"
             ;;
+        0.9.2)
+            GROUP="io.github.p2pkit"
+            GROUP_PATH="${GROUP//.//}"
+            CURRENT_SOURCE_CONSUMER=1
+            # Immutable be43395471a7 producer; Maven run 52391602227/1 under io.github.p2pkit.
+            LAN_METADATA_KOTLIN_VERSION="2.4.20"
+            LAN_METADATA_COROUTINES_VERSION="1.11.0"
+            LAN_PRIVATE_JMDNS_VERSION="3.6.3-p2pkit.410.9"
+            ;;
         *)
             echo "FAIL: unsupported latest-published consumer contract: $VERSION" >&2
             exit 2
