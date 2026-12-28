@@ -4,8 +4,8 @@ RPC is published under `io.github.p2pkit:p2p-rpc` (migrated from
 `io.github.apdelrahman1911:p2p-rpc` after `0.8.0-rc15`). Use
 [`LATEST_PUBLISHED_VERSION`](../../gradle.properties) consistently for RPC, core
 and LAN; the [release records](../README.md#test-and-release) bind each immutable
-source, hosted qualification and published application set. The example below uses the verified `0.9.1` publication (see
-[`docs/releases/0.9.1.md`](../releases/0.9.1.md) and the
+source, hosted qualification and published application set. The example below uses the verified `0.9.2` publication (see
+[`docs/releases/0.9.2.md`](../releases/0.9.2.md) and the
 [0.8.x-to-0.9.0 migration guide](../guides/migrating-to-0.9.md) for `0.9.x`
 `secure-v2` wire-compatibility requirements and platform updates). Later
 bookkeeping commits do not replace original published source or artifacts.
@@ -111,7 +111,7 @@ Use the matching published core/LAN/RPC version from Maven Central (for
 
 ```kotlin
 commonMain.dependencies {
-    implementation("io.github.p2pkit:p2p-rpc:0.9.1")
+    implementation("io.github.p2pkit:p2p-rpc:0.9.2")
 }
 ```
 
