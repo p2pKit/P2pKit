@@ -1,6 +1,8 @@
 package dev.p2pkit.transport.lan
 
 import dev.p2pkit.core.ConnectionState
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -11,6 +13,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertSame
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class JvmRawConnectionPathWatchTest {
     private class OwnedSocket : Socket() {
         val bytes = ByteArrayOutputStream()
@@ -96,36 +99,39 @@ class JvmRawConnectionPathWatchTest {
         val socket = OwnedSocket()
         var nowNanos = 0L
         var snapshotCalls = 0
-        val watchdogScope = kotlinx.coroutines.CoroutineScope(
-            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val watchdog = SocketPathWatchdog(
+            scope = backgroundScope,
+            nanoTime = { nowNanos },
+            maxStalenessNanos = 3_000_000_000L,
+            readSnapshot = {
+                snapshotCalls++
+                true
+            },
         )
-        try {
-            val watchdog = SocketPathWatchdog(
-                scope = watchdogScope,
-                nanoTime = { nowNanos },
-                maxStalenessNanos = 3_000_000_000L,
-                readSnapshot = {
-                    snapshotCalls++
-                    true
-                },
-            )
-            val connection = JvmRawConnection(
-                socket,
-                pathAllowed = null,
-                watchPath = { rejected -> watchdog.register({ it }, rejected) },
-                nanoTime = { nowNanos },
-            )
-            repeat(20) { connection.write(byteArrayOf(42)) }
-            assertEquals(0, snapshotCalls, "Hot-path writes must never trigger OS snapshot enumeration")
+        val connection = SocketRawConnection(
+            socket = socket,
+            writeTimeoutMillis = 30_000L,
+            connectionScopeForTest = backgroundScope,
+            setupDispatcher = dispatcher,
+            readDispatcher = dispatcher,
+            writeDispatcher = dispatcher,
+            pathAllowed = null,
+            outboundRoute = null,
+            watchPath = { rejected -> watchdog.register({ it }, rejected) },
+            logConn = {},
+            logFrame = { _, _, _ -> },
+            nanoTime = { nowNanos },
+        )
+        repeat(20) { connection.write(byteArrayOf(42)) }
+        assertEquals(0L, testScheduler.currentTime)
+        assertEquals(0, snapshotCalls, "Hot-path writes must never trigger OS snapshot enumeration")
 
-            // Advancing past staleness bound without a completed watchdog refresh fails closed immediately.
-            nowNanos = 3_001_000_000L
-            assertFailsWith<IOException> { connection.write(byteArrayOf(99)) }
-            assertEquals(ConnectionState.Closed, connection.state.value)
-            connection.close()
-        } finally {
-            watchdogScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
-        }
+        // Advancing past staleness bound without a completed watchdog refresh fails closed immediately.
+        nowNanos = 3_001_000_000L
+        assertFailsWith<IOException> { connection.write(byteArrayOf(99)) }
+        assertEquals(ConnectionState.Closed, connection.state.value)
+        connection.close()
     }
 
     @Test fun slowPathDiagnosticsEmitAt100msAndThrottle() = runTest {

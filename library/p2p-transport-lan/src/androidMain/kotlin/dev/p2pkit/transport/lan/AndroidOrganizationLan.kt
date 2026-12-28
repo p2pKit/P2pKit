@@ -14,6 +14,8 @@ internal class AndroidLanIo(restricted: Boolean) {
     val read: CoroutineDispatcher = if (restricted) readers else Dispatchers.IO
     val write: CoroutineDispatcher = if (restricted) writers else Dispatchers.IO
     val setup: CoroutineDispatcher = if (restricted) setups else Dispatchers.IO
+    // Dedicated path-watchdog lane isolated from blocking socket.connect() calls on [setup].
+    val watchdog: CoroutineDispatcher = if (restricted) watchdogs else Dispatchers.IO
     // Accept remains one bounded blocking operation per listening transport (DialOnly creates none).
     val accept: CoroutineDispatcher = if (restricted) Dispatchers.IO.limitedParallelism(1) else Dispatchers.IO
 
@@ -23,6 +25,7 @@ internal class AndroidLanIo(restricted: Boolean) {
         val readers = Dispatchers.IO.limitedParallelism(16)
         val writers = Dispatchers.IO.limitedParallelism(16)
         val setups = Dispatchers.IO.limitedParallelism(16)
+        val watchdogs = Dispatchers.IO.limitedParallelism(2)
     }
 }
 

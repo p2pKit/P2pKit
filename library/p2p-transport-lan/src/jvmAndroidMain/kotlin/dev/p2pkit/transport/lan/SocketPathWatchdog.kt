@@ -99,7 +99,9 @@ internal class SocketPathWatchdog<S>(
                             if (member in members) {
                                 val allowed = try { member.allowed(snapshot) } catch (_: Exception) { false }
                                 if (allowed) {
-                                    member.lastVerifiedNanos = endNanos
+                                    // Stamp snapshot start time so a wedged OS scan older than
+                                    // maxStalenessNanos cannot re-authorize stale topology state.
+                                    member.lastVerifiedNanos = startNanos
                                 } else {
                                     member.valid.set(false)
                                     members -= member

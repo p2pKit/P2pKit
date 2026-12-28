@@ -42,7 +42,7 @@ internal class JvmLanDataTransport(
     private val serverSocket = AtomicReference<ServerSocket?>(null)
     private val io = JvmLanIo(policy != null)
     private val lastSlowDiagNanos = AtomicLong(Long.MIN_VALUE)
-    private val pathWatchdogScope = policy?.let { CoroutineScope(SupervisorJob() + io.setup) }
+    private val pathWatchdogScope = policy?.let { CoroutineScope(SupervisorJob() + io.watchdog) }
     private val pathWatchdog = pathWatchdogScope?.let { scope ->
         SocketPathWatchdog(
             scope = scope,
@@ -287,14 +287,24 @@ internal class JvmLanDataTransport(
 
         override fun isAcceptedSocketAllowed(socket: Socket, acceptContext: Unit): Boolean {
             val startNanos = System.nanoTime()
-            val allowed = if (macBinding == null) isSelectedLanAddress(socket.localAddress, socket.inetAddress)
-            else macBinding.allows(socket)
+            val allowed = if (policy != null) {
+                allowsSocket(policy, socket)
+            } else {
+                isSelectedLanAddress(socket.localAddress, socket.inetAddress)
+            }
             maybeLogSlowTransportStep("accept-check", startNanos)
             return allowed
         }
 
-        override fun wrapAcceptedSocket(socket: Socket, acceptContext: Unit): RawConnection =
-            wrapSocket(socket)
+        override fun wrapAcceptedSocket(socket: Socket, acceptContext: Unit): RawConnection? {
+            if (policy != null) {
+                val startNanos = System.nanoTime()
+                val allowed = allowsSocket(policy, socket)
+                maybeLogSlowTransportStep("accept-claim-check", startNanos)
+                if (!allowed) return null
+            }
+            return wrapSocket(socket)
+        }
 
         override fun beforeStopCleanup() {
             macBinding?.seal() // Before any snapshot/close: no new native candidates may enter this epoch.

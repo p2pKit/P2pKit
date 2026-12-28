@@ -45,7 +45,7 @@ internal class AndroidLanDataTransport(
 
     private val io = AndroidLanIo(policy != null)
     private val lastSlowDiagNanos = AtomicLong(Long.MIN_VALUE)
-    private val pathWatchdogScope = policy?.let { CoroutineScope(SupervisorJob() + io.setup) }
+    private val pathWatchdogScope = policy?.let { CoroutineScope(SupervisorJob() + io.watchdog) }
     private val pathWatchdog = pathWatchdogScope?.let { scope ->
         SocketPathWatchdog(
             scope = scope,
@@ -295,7 +295,7 @@ internal class AndroidLanDataTransport(
             session: AndroidLanDialRoute?,
             candidateContext: Unit,
             route: OutboundRoute?
-        ): RawConnection = wrapSocket(socket, session?.network, route)
+        ): RawConnection = wrapSocket(socket, session?.network, route, admittedRevision = session?.revision)
 
         override fun isRouteContextCurrent(context: RouteContext?): Boolean =
             context == null || networkState?.routeRevision == context.revision
@@ -330,20 +330,31 @@ internal class AndroidLanDataTransport(
             socket: Socket,
             context: RouteContext?,
             route: OutboundRoute
-        ): RawConnection = wrapSocket(socket, context?.network, route)
+        ): RawConnection = wrapSocket(socket, context?.network, route, admittedRevision = context?.revision)
 
         override fun captureAcceptContext(serverSocket: ServerSocket): Network? =
             (serverSocket as? AndroidNetworkServerSocket)?.boundNetwork
 
         override fun isAcceptedSocketAllowed(socket: Socket, acceptContext: Network?): Boolean {
             val startNanos = System.nanoTime()
-            val allowed = isSelectedLanAddress(socket.localAddress, socket.inetAddress, acceptContext)
+            val allowed = if (policy != null) {
+                policy.allowsAndroidSocket(socket, networkState?.selectedRoute(), acceptContext)
+            } else {
+                isSelectedLanAddress(socket.localAddress, socket.inetAddress, acceptContext)
+            }
             maybeLogSlowTransportStep("accept-check", startNanos)
             return allowed
         }
 
-        override fun wrapAcceptedSocket(socket: Socket, acceptContext: Network?): RawConnection =
-            wrapSocket(socket, acceptContext)
+        override fun wrapAcceptedSocket(socket: Socket, acceptContext: Network?): RawConnection? {
+            if (policy == null) return wrapSocket(socket, acceptContext)
+            val startNanos = System.nanoTime()
+            val route = networkState?.selectedRoute()
+            val allowed = policy.allowsAndroidSocket(socket, route, acceptContext)
+            maybeLogSlowTransportStep("accept-claim-check", startNanos)
+            if (!allowed) return null
+            return wrapSocket(socket, acceptContext, admittedRevision = route?.revision)
+        }
 
         override fun afterCloseFinally() {
             pathWatchdogScope?.cancel()
@@ -399,7 +410,8 @@ internal class AndroidLanDataTransport(
     private fun wrapSocket(
         socket: Socket,
         boundNetwork: Network? = null,
-        route: OutboundRoute? = null
+        route: OutboundRoute? = null,
+        admittedRevision: Long? = networkState?.routeRevision,
     ): AndroidRawConnection {
         if (socket.channel != null) {
             runCatching { socket.keepAlive = true }
@@ -414,12 +426,15 @@ internal class AndroidLanDataTransport(
         }
         // Admission just validated this socket against networkState. Hot-path read()/write()
         // checks combine SocketPathWatchdog's O(1) atomic liveness + staleness guard with an
-        // O(1) route-revision check instead of enumerating OS NetworkInterfaces per packet.
-        val admittedRevision = networkState?.routeRevision
+        // O(1) route-revision and bound-network check instead of enumerating NetworkInterfaces.
+        val expectedRevision = admittedRevision
         val hotPathPredicate: (() -> Boolean)? = if (policy != null && networkState != null) {
             {
-                networkState.routeRevision == admittedRevision &&
-                    networkState.observedRoute?.network != null
+                val observed = networkState.observedRoute
+                expectedRevision != null &&
+                    networkState.routeRevision == expectedRevision &&
+                    observed?.network != null &&
+                    (boundNetwork == null || observed.network == boundNetwork)
             }
         } else {
             null

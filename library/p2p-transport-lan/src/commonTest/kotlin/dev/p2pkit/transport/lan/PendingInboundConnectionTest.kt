@@ -62,6 +62,21 @@ class PendingInboundConnectionTest {
         assertEquals(0, limiter.heldForTest("source"))
     }
 
+    @Test
+    fun rejectedClaimReturningNullDisposesSocketAndLeaseCleanly() {
+        val limiter = PerSourceAdmissionLimiter()
+        var closes = 0
+        val pending = PendingInboundConnection(
+            assertNotNull(limiter.tryAcquire("source")),
+            create = { null },
+            closeSocket = { closes++ }
+        )
+        assertNull(pending.claim())
+        pending.discard()
+        assertEquals(1, closes)
+        assertEquals(0, limiter.heldForTest("source"))
+    }
+
     private class Fixture {
         val limiter = PerSourceAdmissionLimiter()
         var closes = 0
