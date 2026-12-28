@@ -8,28 +8,29 @@ P2pKit is a Kotlin Multiplatform library for authenticated peer discovery,
 messaging, and durable file transfer over a reachable local network. It
 supports Android, JVM/Desktop, and iOS through one transport-independent API.
 
-**Current source version:** `0.9.1` (Maven Central namespace `io.github.p2pkit`, unreleased).
-**Latest published version:** `0.9.0`.
+**Current source version:** `0.9.1` (Maven Central namespace `io.github.p2pkit`).
+**Latest published version:** `0.9.1`.
 
-`0.9.0` is available from Maven Central under `io.github.p2pkit`
+`0.9.1` is available from Maven Central under `io.github.p2pkit`
 (historical releases `<= 0.8.0-rc15` remain immutable under
-`io.github.apdelrahman1911`). It introduces coordinated `secure-v2` wire
-upgrades (pipelined `-1 RTT` handshakes and unconditional Noise Rev. 34 §11.3
-periodic `Rekey()` every 65,536 encrypted records per direction; see the
-[0.8.x-to-0.9.0 migration guide](docs/guides/migrating-to-0.9.md)), additive
-Kotlin/Swift API ergonomics, iOS CryptoKit slice-based AEAD acceleration,
-Wave 3 throughput/latency and monolith-decomposition improvements, embedded
-JmDNS `3.6.3-p2pkit.410.9`, cross-platform staging portability fixes, and
-DarwinKit `v1.2.5` Linux CI and publication. The
-[release record](docs/releases/0.9.0.md) binds the reviewed source, regression
+`io.github.apdelrahman1911`). It is 100% wire-compatible with `0.9.0`
+(`secure-v2` with pipelined `-1 RTT` handshakes and unconditional Noise Rev. 34
+§11.3 periodic `Rekey()` every 65,536 encrypted records per direction; see the
+[0.8.x-to-0.9.0 migration guide](docs/guides/migrating-to-0.9.md)) and fixes
+real macOS `OrganizationLan` selection plus `developer-id-v1` native admission
+(`#666`), adds structured `RpcTransportFailureCode` / `P2pLogger` diagnostics
+(`#667`), and publishes live `RpcHost.diagnostics.retainedPayloadBytes`
+immediately on `WireKind.Receipt` (`#669`). The
+[release record](docs/releases/0.9.1.md) binds the reviewed source, regression
 tests, signed Maven originals, remote byte verification, live public consumer
 builds, and verified development sample delivery
-([`samples-v0.9.0`](https://github.com/p2pKit/P2pKit/releases/tag/samples-v0.9.0)).
+([`samples-v0.9.1`](https://github.com/p2pKit/P2pKit/releases/tag/samples-v0.9.1)).
 
 Frozen development sample installers are published in
+[`samples-v0.9.1`](https://github.com/p2pKit/P2pKit/releases/tag/samples-v0.9.1)
+(403,695,113 verified bytes across seven assets). Earlier
 [`samples-v0.9.0`](https://github.com/p2pKit/P2pKit/releases/tag/samples-v0.9.0)
-(403,580,525 verified bytes across seven assets). Earlier
-[rc10 samples](https://github.com/p2pKit/P2pKit/releases/tag/samples-v0.8.0-rc10)
+and [rc10 samples](https://github.com/p2pKit/P2pKit/releases/tag/samples-v0.8.0-rc10)
 keep their original source and bytes. Ongoing phone tests retain their own lab
 builds, profiles and saved results; this release does not replace them.
 
@@ -71,7 +72,7 @@ selected authenticated host, dial-only clients, registered typed procedures,
 bounded recovery, administrator pairing and best-effort notifications. It
 reuses core/LAN rather than changing ordinary P2P defaults.
 
-RPC is included in the `0.9.0` Maven publication and integrated as a section
+RPC is included in the `0.9.1` Maven publication and integrated as a section
 in the existing samples. **Published rc3 Windows RPC Host/Client remains
 unavailable**; its public-provider and start-gate refusals are part of those
 immutable binaries.
@@ -103,11 +104,11 @@ end-to-end SDK integration; see the [Java interop limitations](docs/compatibilit
 
 | Published module | Purpose |
 | --- | --- |
-| `io.github.p2pkit:p2p-core:0.9.0` | Public API, protocol, security, sessions, and file transfer |
-| `io.github.p2pkit:p2p-transport-lan:0.9.0` | Multiplatform LAN discovery and TCP transport |
-| `io.github.p2pkit:p2p-rpc:0.9.0` | Optional typed organization-LAN RPC |
-| `io.github.p2pkit:p2p-network-provisioning-android:0.9.0` | Optional Android provisioning sidecar |
-| `io.github.p2pkit:p2p-network-provisioning-desktop:0.9.0` | Optional JVM/Desktop manual-endpoint sidecar |
+| `io.github.p2pkit:p2p-core:0.9.1` | Public API, protocol, security, sessions, and file transfer |
+| `io.github.p2pkit:p2p-transport-lan:0.9.1` | Multiplatform LAN discovery and TCP transport |
+| `io.github.p2pkit:p2p-rpc:0.9.1` | Optional typed organization-LAN RPC |
+| `io.github.p2pkit:p2p-network-provisioning-android:0.9.1` | Optional Android provisioning sidecar |
+| `io.github.p2pkit:p2p-network-provisioning-desktop:0.9.1` | Optional JVM/Desktop manual-endpoint sidecar |
 
 ### Kotlin Multiplatform
 
@@ -115,8 +116,8 @@ end-to-end SDK integration; see the [Java interop limitations](docs/compatibilit
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.p2pkit:p2p-core:0.9.0")
-            implementation("io.github.p2pkit:p2p-transport-lan:0.9.0")
+            implementation("io.github.p2pkit:p2p-core:0.9.1")
+            implementation("io.github.p2pkit:p2p-transport-lan:0.9.1")
         }
     }
 }
@@ -126,9 +127,9 @@ kotlin {
 
 ```kotlin
 dependencies {
-    implementation("io.github.p2pkit:p2p-transport-lan-android:0.9.0")
+    implementation("io.github.p2pkit:p2p-transport-lan-android:0.9.1")
     // Optional hotspot/Wi-Fi provisioning:
-    implementation("io.github.p2pkit:p2p-network-provisioning-android-android:0.9.0")
+    implementation("io.github.p2pkit:p2p-network-provisioning-android-android:0.9.1")
 }
 ```
 
@@ -136,15 +137,15 @@ dependencies {
 
 ```kotlin
 dependencies {
-    implementation("io.github.p2pkit:p2p-transport-lan-jvm:0.9.0")
+    implementation("io.github.p2pkit:p2p-transport-lan-jvm:0.9.1")
     // Optional manual-endpoint provisioning:
-    implementation("io.github.p2pkit:p2p-network-provisioning-desktop:0.9.0")
+    implementation("io.github.p2pkit:p2p-network-provisioning-desktop:0.9.1")
 }
 ```
 
 Kotlin Multiplatform root coordinates select their platform variants. The
 complete 21-coordinate publication set is recorded in the
-[`0.9.0` release record](docs/releases/0.9.0.md).
+[`0.9.1` release record](docs/releases/0.9.1.md).
 
 ### Direct Swift application
 
@@ -158,7 +159,7 @@ application builds `P2pKitShared.xcframework` from this repository:
 The maintained Swift sample and provenance-checked integration live under
 [`samples/iosApp`](samples/iosApp).
 
-The `0.9.0` release uses Kotlin 2.4.20,
+The `0.9.1` release uses Kotlin 2.4.20,
 with the iOS 14 library floor retained explicitly. Kotlin Multiplatform
 applications that link their own Apple binary must apply the iOS 14 Kotlin/Native
 override documented in
@@ -362,33 +363,32 @@ and unconditional 65,536-record periodic Noise `Rekey()`); see the
 
 ## Validation status
 
-The [`0.9.0` release record](docs/releases/0.9.0.md) binds immutable source
-`896a82e847344da01fb6d5e11ef16d5d0a1f95ff` to all fourteen mandatory
-components ([Main qualification](https://github.com/p2pKit/P2pKit/actions/runs/51979557186),
-artifact `17926966139`), 4-platform UITA LiveUI qualification
-([51975412195](https://github.com/p2pKit/P2pKit/actions/runs/51975412195)), and
-RPC scalable I/O qualification
-([51975417087](https://github.com/p2pKit/P2pKit/actions/runs/51975417087)),
-running on `ubuntu-24.04` (with pinned DarwinKit `v1.2.5`) and `windows-2025`
-with zero `macos-*` runners. Coverage includes API/ABI, strict Dokka,
-dependencies/SBOM, publication shape, isolated consumers, Swift/XCFramework,
-independent Python `secure-v2` interop across JVM/Android ART/iOS `x86sim`,
-and Apple ARM64/x64 execution.
+The [`0.9.1` release record](docs/releases/0.9.1.md) binds immutable source
+`1b3d9918815c8b7904ce909faf7b14802b70af12` to all fourteen mandatory
+components ([Main qualification](https://github.com/p2pKit/P2pKit/actions/runs/52236950730),
+artifact `18028630587`), running on `ubuntu-24.04` (with pinned DarwinKit
+`v1.2.5`) and `windows-2025` with zero `macos-*` runners. Coverage includes
+API/ABI, strict Dokka, dependencies/SBOM, publication shape, isolated
+consumers, Swift/XCFramework, independent Python `secure-v2` interop across
+JVM/Android ART/iOS `x86sim`, and Apple ARM64/x64 execution.
 
-Protected publisher [51985974098/1](https://github.com/p2pKit/P2pKit/actions/runs/51985974098)
+Protected publisher [52242075258/1](https://github.com/p2pKit/P2pKit/actions/runs/52242075258)
 validated 121 signed originals across 21 coordinates under `io.github.p2pkit`,
-retained the signed bundle (`17927770176`) and 88-component CycloneDX 1.6 SBOM,
-uploaded deployment `e670c899-6efb-439e-ae55-7dad1a9383df` to Sonatype Central
-Portal (`PUBLISHED` `2026-12-26T18:18:28Z`, receipt `17927203042`), verified
-all 242 published payload and `.asc` signature files byte for byte against the
-reviewed bundle, and passed live external consumer builds directly against
-Maven Central in the same run. Separate protected sample publisher
-[51989346150/1](https://github.com/p2pKit/P2pKit/actions/runs/51989346150)
-delivered [`samples-v0.9.0`](https://github.com/p2pKit/P2pKit/releases/tag/samples-v0.9.0)
-(`403,580,525` verified bytes across 7 assets). The installed phone-test apps
+retained the signed bundle (`18028273059`) and CycloneDX 1.6 SBOM, uploaded
+deployment `0d8448e2-d451-4a3f-becc-3efe93efc311` to Sonatype Central Portal
+(`PUBLISHED` `2026-12-28T07:08:59Z`, receipt `18029078482`), verified all
+published payload and `.asc` signature files byte for byte against the reviewed
+bundle, and passed live external consumer builds directly against Maven Central
+in the same run. Separate protected sample publisher
+[52246750392/1](https://github.com/p2pKit/P2pKit/actions/runs/52246750392)
+delivered [`samples-v0.9.1`](https://github.com/p2pKit/P2pKit/releases/tag/samples-v0.9.1)
+(`403,695,113` verified bytes across 7 assets). The installed phone-test apps
 and results remain bound to their own lab source.
 
 Earlier published evidence remains preserved in the
+[`0.9.0` release record](docs/releases/0.9.0.md) (source
+`896a82e847344da01fb6d5e11ef16d5d0a1f95ff`, publisher `51985974098/1`,
+[`samples-v0.9.0`](https://github.com/p2pKit/P2pKit/releases/tag/samples-v0.9.0)),
 [`0.8.0-rc16` release record](docs/releases/0.8.0-rc16.md) (source
 `6c2f5ffa1a5e5e4b4d9d7fd310419564df4af910`, publisher `50059030158/1`, live
 consumers `50072970135/1`), the

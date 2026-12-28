@@ -15,24 +15,27 @@ there are no owner VPS commands or special approval windows for routine tests.
 Final protected main merge, tag, signing and publication approvals remain required.
 
 The current source version and latest verified library publication is
-**`0.9.0`** under `io.github.p2pkit`, source
-`896a82e847344da01fb6d5e11ef16d5d0a1f95ff`, tree
-`f26a1f39933a22eedca6d41bc7928dbd9c9dd609` (hosted CI, publication, and
+**`0.9.1`** under `io.github.p2pkit`, source
+`1b3d9918815c8b7904ce909faf7b14802b70af12`, tree
+`7c791b268b71e95093ea1a518d5d18882599b006` (hosted CI, publication, and
 recovery run on `ubuntu-24.04` with pinned DarwinKit `v1.2.5` and
 `windows-2025`, with zero `macos-*` runners). Its
-[release record](../releases/0.9.0.md) binds all fourteen required main
-components ([51979557186/2](https://github.com/p2pKit/P2pKit/actions/runs/51979557186/attempts/2)),
-4-platform UITA LiveUI ([51975412195/1](https://github.com/p2pKit/P2pKit/actions/runs/51975412195)),
-RPC scalable I/O ([51975417087/2](https://github.com/p2pKit/P2pKit/actions/runs/51975417087/attempts/2)),
-dry run ([51985761128/1](https://github.com/p2pKit/P2pKit/actions/runs/51985761128)),
-protected Maven ([51985974098/1](https://github.com/p2pKit/P2pKit/actions/runs/51985974098),
-242-file remote byte comparison and complete isolated live consumer builds),
-and separately approved sample delivery
-([51989346150/1](https://github.com/p2pKit/P2pKit/actions/runs/51989346150),
-`samples-v0.9.0`, `403,580,525` anonymously verified bytes across all seven
+[release record](../releases/0.9.1.md) binds all fourteen required main
+components ([52236950730/1](https://github.com/p2pKit/P2pKit/actions/runs/52236950730)),
+dry run ([52241821819/1](https://github.com/p2pKit/P2pKit/actions/runs/52241821819)),
+protected Maven ([52242075258/1](https://github.com/p2pKit/P2pKit/actions/runs/52242075258),
+remote byte comparison and complete isolated live consumer builds), and
+separately approved sample delivery
+([52246750392/1](https://github.com/p2pKit/P2pKit/actions/runs/52246750392),
+`samples-v0.9.1`, `403,695,113` anonymously verified bytes across all seven
 original assets). Installed phone tests remain separate.
 
-Historical **`0.8.0-rc16`** ([release record](../releases/0.8.0-rc16.md),
+Historical **`0.9.0`** ([release record](../releases/0.9.0.md), source
+`896a82e847344da01fb6d5e11ef16d5d0a1f95ff`, Main qualification
+[51979557186/2](https://github.com/p2pKit/P2pKit/actions/runs/51979557186/attempts/2),
+protected Maven [51985974098/1](https://github.com/p2pKit/P2pKit/actions/runs/51985974098),
+sample delivery [51989346150/1](https://github.com/p2pKit/P2pKit/actions/runs/51989346150))
+and **`0.8.0-rc16`** ([release record](../releases/0.8.0-rc16.md),
 source `6c2f5ffa1a5e5e4b4d9d7fd310419564df4af910`, Main qualification
 [50053202559/1](https://github.com/p2pKit/P2pKit/actions/runs/50053202559),
 protected Maven [50059030158/1](https://github.com/p2pKit/P2pKit/actions/runs/50059030158),

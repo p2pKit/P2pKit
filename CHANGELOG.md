@@ -3,7 +3,7 @@
 This file records release-facing behavior. Historical internal milestone tags,
 audits, trackers, and implementation evidence remain under `docs/archive/`.
 
-## 0.9.1 — unreleased
+## 0.9.1 — 2026-12-28
 
 ### Real macOS `OrganizationLan` & Developer ID Admission (#666)
 
