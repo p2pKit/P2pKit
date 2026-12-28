@@ -49,8 +49,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.concurrent.atomics.AtomicInt
-import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -98,9 +96,7 @@ internal class RpcClientEngine(
     private val totals = MutableStateFlow(RpcRequestTotals())
     val requestTotals = totals.asStateFlow()
     private val stats = MutableStateFlow(RpcDiagnostics())
-    @OptIn(ExperimentalAtomicApi::class)
-    private val pendingRetainedSync = AtomicInt(0)
-    val diagnostics: StateFlow<RpcDiagnostics> = stats.asStateFlow()
+    val diagnostics: StateFlow<RpcDiagnostics> = LiveDiagnosticsStateFlow(stats, budget)
     private val notificationCallback = MutableStateFlow<(suspend (WireMessage) -> Unit)?>(null)
     private val pairingCallback = MutableStateFlow<(suspend (WireMessage) -> Unit)?>(null)
     var onNotification: (suspend (WireMessage) -> Unit)?
@@ -116,17 +112,6 @@ internal class RpcClientEngine(
 
     fun recordTransportFailure(code: RpcTransportFailureCode) {
         stats.update { it.copy(lastTransportFailureCode = code) }
-    }
-
-    @OptIn(ExperimentalAtomicApi::class)
-    fun publishRetainedBytes() {
-        if (pendingRetainedSync.fetchAndAdd(1) != 0) return
-        do {
-            stats.update {
-                val current = budget.retainedBytes.value
-                if (it.retainedPayloadBytes == current) it else it.copy(retainedPayloadBytes = current)
-            }
-        } while (pendingRetainedSync.addAndFetch(-1) > 0)
     }
 
     suspend fun attach(current: RpcLink) {
@@ -366,7 +351,6 @@ internal class RpcClientEngine(
                         it.copy(acceptedCalls = it.acceptedCalls + 1, runningCalls = pending.size,
                             retainedPayloadBytes = budget.retainedBytes.value)
                     }
-                    publishRetainedBytes()
                 }
                 var invoke = true
                 var explicitReinvoke = false
@@ -575,7 +559,7 @@ internal class RpcClientEngine(
                 }
                 frozen?.release()
                 digest?.release()
-                publishRetainedBytes()
+                stats.update { it.copy(retainedPayloadBytes = budget.retainedBytes.value) }
                 slots.release()
             }
         }

@@ -724,10 +724,15 @@ class RpcResultAcceptanceTest {
                     assertEquals(hostBudget.retainedBytes.value, retainedAtAcceptance)
                 }
                 runCurrent()
+                assertEquals(0L, testScheduler.currentTime)
+                assertTrue(host.diagnostics.value.retainedPayloadBytes < retainedAtAcceptance)
+                assertEquals(hostBudget.retainedBytes.value, host.diagnostics.value.retainedPayloadBytes)
                 val afterReceipt = host.diagnostics.first { it.retainedPayloadBytes < retainedAtAcceptance }
+                assertEquals(0L, testScheduler.currentTime)
                 assertTrue(afterReceipt.retainedPayloadBytes < retainedAtAcceptance)
                 assertEquals(hostBudget.retainedBytes.value, afterReceipt.retainedPayloadBytes)
                 if (expectZeroAfterReceipt) {
+                    assertEquals(0L, host.diagnostics.value.retainedPayloadBytes)
                     assertEquals(0L, afterReceipt.retainedPayloadBytes)
                     assertEquals(0L, hostBudget.retainedBytes.value)
                 }

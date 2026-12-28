@@ -29,6 +29,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -499,10 +500,7 @@ class SessionRpcLinkTest {
             clock, { true }, TEST_INCARNATION,
         )
         val session = LinkTestSession()
-        val link = SessionRpcLink(
-            session, backgroundScope, budget, host.notificationBudget, clock,
-            onBudgetReleased = host::publishRetainedBytes,
-        )
+        val link = SessionRpcLink(session, backgroundScope, budget, host.notificationBudget, clock)
         try {
             host.attach(link)
             link.start(onMessage = { host.onMessage(link, it) }, onClosed = { host.detach(link) })
@@ -524,20 +522,49 @@ class SessionRpcLinkTest {
             assertTrue(retainedBeforeReceipt > 0L)
             assertEquals(budget.retainedBytes.value, retainedBeforeReceipt)
 
-            val receiptBody = OwnedBytes.copy(digest, budget)
-            val receipt = WireMessage(
-                WireKind.Receipt, TEST_REQUEST, TEST_INCARNATION, procedure.name, procedure.version,
-                body = receiptBody,
-            )
-            val receiptFrame = RpcWire.encode(receipt)
-            receipt.release()
-            session.incoming.emit(P2pMessage.Binary(receiptFrame))
+            val waiter = async { host.diagnostics.first { it.retainedPayloadBytes == 0L } }
+            runCurrent()
+            assertFalse(waiter.isCompleted)
+
+            // Simulate P2pSessionImpl holding Reassembler's completedLease across incoming.emit(...)
+            // and releasing it AFTER SessionRpcLink's reader finishes processing the small Receipt.
+            val coreInboundLease = assertNotNull(budget.tryReserve(610L))
+            try {
+                val receiptBody = OwnedBytes.copy(digest, budget)
+                val receipt = WireMessage(
+                    WireKind.Receipt, TEST_REQUEST, TEST_INCARNATION, procedure.name, procedure.version,
+                    body = receiptBody,
+                )
+                val receiptFrame = RpcWire.encode(receipt)
+                receipt.release()
+                session.incoming.emit(P2pMessage.Binary(receiptFrame))
+                runCurrent()
+                assertEquals(610L, host.diagnostics.value.retainedPayloadBytes)
+            } finally {
+                coreInboundLease.release()
+            }
             runCurrent()
 
-            // Even though SessionRpcLink's transient inbound lease (~600 B) exceeded the small reply body,
-            // diagnostics must converge immediately to 0 once the Receipt and its inbound lease finish.
+            // Even though both SessionRpcLink's transient inbound lease and p2p-core's Reassembler lease
+            // exceeded the small reply body, diagnostics must converge immediately to 0 with zero time advance.
+            assertEquals(0L, testScheduler.currentTime)
             assertEquals(0L, budget.retainedBytes.value)
             assertEquals(0L, host.diagnostics.value.retainedPayloadBytes)
+            assertEquals(0L, waiter.await().retainedPayloadBytes)
+            assertEquals(0L, testScheduler.currentTime)
+
+            // Simulate a 224 KiB core pump lease released asynchronously during session teardown.
+            val corePumpLease = assertNotNull(budget.tryReserve(224L * 1024L))
+            assertEquals(224L * 1024L, host.diagnostics.value.retainedPayloadBytes)
+            val teardownWaiter = async { host.diagnostics.first { it.retainedPayloadBytes == 0L } }
+            runCurrent()
+            assertFalse(teardownWaiter.isCompleted)
+            corePumpLease.release()
+            runCurrent()
+            assertEquals(0L, testScheduler.currentTime)
+            assertEquals(0L, host.diagnostics.value.retainedPayloadBytes)
+            assertEquals(0L, teardownWaiter.await().retainedPayloadBytes)
+            assertEquals(0L, testScheduler.currentTime)
         } finally {
             host.close()
         }

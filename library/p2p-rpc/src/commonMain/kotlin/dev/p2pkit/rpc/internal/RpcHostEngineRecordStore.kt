@@ -17,12 +17,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlin.concurrent.atomics.AtomicInt
-import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 internal data class RpcHostEngineRecordKey(val peer: PeerFingerprint, val id: String)
 
@@ -111,9 +108,7 @@ internal class RpcHostEngineRecordStore(
     private val links = mutableMapOf<PeerFingerprint, RpcLink>()
     private val ready = mutableSetOf<RpcLink>()
     private val stats = MutableStateFlow(RpcDiagnostics())
-    @OptIn(ExperimentalAtomicApi::class)
-    private val pendingRetainedSync = AtomicInt(0)
-    internal val diagnostics: StateFlow<RpcDiagnostics> = stats.asStateFlow()
+    internal val diagnostics: StateFlow<RpcDiagnostics> = LiveDiagnosticsStateFlow(stats, budget)
     internal val sweepWake: Channel<Unit> = Channel(Channel.CONFLATED)
 
     internal fun notificationDropped() {
@@ -136,16 +131,8 @@ internal class RpcHostEngineRecordStore(
         stats.update { it.copy(lastTransportFailureCode = code) }
     }
 
-    @OptIn(ExperimentalAtomicApi::class)
     internal fun publishRetainedBytes() {
-        // Single-drainer handoff prevents an older reader from overwriting a newer post-release total.
-        if (pendingRetainedSync.fetchAndAdd(1) != 0) return
-        do {
-            stats.update {
-                val current = budget.retainedBytes.value
-                if (it.retainedPayloadBytes == current) it else it.copy(retainedPayloadBytes = current)
-            }
-        } while (pendingRetainedSync.addAndFetch(-1) > 0)
+        stats.update { it.copy(retainedPayloadBytes = budget.retainedBytes.value) }
     }
 
     internal suspend fun recordRefusedInvoke(message: WireMessage, peer: PeerFingerprint, reason: WireFailure) {
@@ -687,7 +674,6 @@ internal class RpcHostEngineRecordStore(
                 retainedRecords = records.size, retainedPayloadBytes = budget.retainedBytes.value,
             )
         }
-        publishRetainedBytes()
     }
 
     private companion object {

@@ -310,10 +310,7 @@ public class RpcClient private constructor(
     }
 
     private suspend fun attach(session: dev.p2pkit.core.P2pSession, enrolling: Boolean): SessionRpcLink {
-        val link = SessionRpcLink(
-            session, scope, budget, notificationBudget, clock,
-            onBudgetReleased = engine::publishRetainedBytes,
-        )
+        val link = SessionRpcLink(session, scope, budget, notificationBudget, clock)
         try {
             val pin = session.peerIdentity.fingerprint
             if (closed.value || kit.state.value == P2pState.Stopped) {

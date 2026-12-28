@@ -49,18 +49,19 @@ audits, trackers, and implementation evidence remain under `docs/archive/`.
 
 ### Immediate `RpcHost.diagnostics.retainedPayloadBytes` Publication on `Receipt` (#669)
 
-- **Immediate post-receipt diagnostics convergence**
-  (`RpcHostEngineRecordStore.kt`, `RpcLink.kt`, `RpcHost.kt`, `RpcClient.kt`,
-  `RpcClientEngine.kt`):
+- **Live `retainedPayloadBytes` projection & immediate control-path publishing**
+  (`LiveDiagnosticsStateFlow.kt`, `RpcHostEngineRecordStore.kt`, `RpcClientEngine.kt`):
   - `RpcHostEngineRecordStore.applyLegacyControl`, `applyScopedControl`,
     `findRecordExpiring`, and `admitInvoke` now publish updated diagnostics
     immediately whenever `WireKind.Receipt` releases a cached reply body or
     hot-path expiry/eviction changes retained state — eliminating the up-to-30s
     stale `RpcHost.diagnostics.value.retainedPayloadBytes` window introduced when
     `0.9.0` switched to event-driven sweeping.
-  - `SessionRpcLink` now triggers a race-free single-drainer `publishRetainedBytes()`
-    handoff after releasing transient inbound/outbound leases so even small replies
-    converge immediately to exact post-release `retainedPayloadBytes`.
+  - Both `RpcHost.diagnostics` and `RpcClient.diagnostics` now project live
+    `PayloadBudget.retainedBytes` via `LiveDiagnosticsStateFlow` (zero overhead
+    when unsubscribed; immediate push on any `p2p-core` or `p2p-rpc` lease
+    release including `Reassembler`, `SessionRpcLink`, `RpcNotifications`, and
+    session teardown).
 
 ## 0.9.0 — 2026-12-26
 

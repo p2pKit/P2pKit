@@ -97,10 +97,7 @@ public class RpcHost private constructor(
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 kit.incomingSessions.collect { session ->
-                    val link = SessionRpcLink(
-                        session, scope, engine.budget, notificationBudget, clock,
-                        onBudgetReleased = engine::publishRetainedBytes,
-                    )
+                    val link = SessionRpcLink(session, scope, engine.budget, notificationBudget, clock)
                     // Continuous nearby admission must not let silent enrollment links occupy all four slots forever.
                     // Cancel the timer on detach so closed/replaced links cannot accumulate retained jobs.
                     val enrollmentExpiry = if (allowNearbyPairing && link.admission == PeerAdmission.EnrollmentOnly) {
@@ -309,10 +306,7 @@ public class RpcHost private constructor(
                 engine.notificationDropped()
                 RpcNotifyResult.DroppedAtCapacity
             } else RpcNotifyResult.Enqueued
-        } finally {
-            message.release()
-            engine.publishRetainedBytes()
-        }
+        } finally { message.release() }
     }
 
     /**

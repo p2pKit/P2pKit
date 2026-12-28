@@ -75,7 +75,6 @@ internal class RpcHostEngineTransport(
             }
         } finally {
             message.release()
-            store.publishRetainedBytes()
         }
     }
 
@@ -137,7 +136,6 @@ internal class RpcHostEngineTransport(
             send(link, message, procedure, authorizationScope, physicalSession)
         } finally {
             message.release()
-            store.publishRetainedBytes()
         }
     }
 
