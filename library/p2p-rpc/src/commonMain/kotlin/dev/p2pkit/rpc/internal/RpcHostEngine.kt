@@ -81,6 +81,10 @@ internal class RpcHostEngine(
         store.recordTransportFailure(code)
     }
 
+    fun publishRetainedBytes() {
+        store.publishRetainedBytes()
+    }
+
     suspend fun attach(link: RpcLink) {
         val fingerprint = checkNotNull(link.identity.fingerprint)
         val (accepted, old) = store.attachLink(link, fingerprint)

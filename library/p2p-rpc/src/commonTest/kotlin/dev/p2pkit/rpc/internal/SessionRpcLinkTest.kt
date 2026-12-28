@@ -11,11 +11,14 @@ import dev.p2pkit.core.PeerIdentity
 import dev.p2pkit.core.Platform
 import dev.p2pkit.core.SessionConnectionInfo
 import dev.p2pkit.core.TransportKind
+import dev.p2pkit.core.security.payloadSha256
 import dev.p2pkit.core.transfer.P2pFileOffer
 import dev.p2pkit.core.transfer.P2pFileTransfer
 import dev.p2pkit.rpc.RpcApplicationSession
 import dev.p2pkit.rpc.RpcLimits
 import dev.p2pkit.rpc.RpcPhysicalSessionClosure
+import dev.p2pkit.rpc.RpcProcedure
+import dev.p2pkit.rpc.RpcReply
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +33,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.io.RawSource
+import kotlinx.serialization.builtins.serializer
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -480,5 +484,62 @@ class SessionRpcLinkTest {
         assertEquals(ConnectionState.Closed, session.state.value)
         assertEquals(1, detached)
         assertEquals(0L, budget.retainedBytes.value)
+    }
+
+    @Test
+    fun receiptOverSessionRpcLinkImmediatelyPublishesZeroRetainedPayloadBytesForSmallReply() = runTest {
+        val procedure = RpcProcedure(
+            "small.echo", 1, String.serializer(), String.serializer(), String.serializer(),
+        )
+        val descriptor = registeredProcedure(procedure, { true }) { _, value -> RpcReply.Success(value) }
+        val budget = PayloadBudget(1024L * 1024L)
+        val clock = RpcClock { testScheduler.currentTime }
+        val host = RpcHostEngine(
+            backgroundScope, mapOf(descriptor.key to descriptor), RpcLimits(), budget,
+            clock, { true }, TEST_INCARNATION,
+        )
+        val session = LinkTestSession()
+        val link = SessionRpcLink(
+            session, backgroundScope, budget, host.notificationBudget, clock,
+            onBudgetReleased = host::publishRetainedBytes,
+        )
+        try {
+            host.attach(link)
+            link.start(onMessage = { host.onMessage(link, it) }, onClosed = { host.detach(link) })
+            session.incoming.emit(P2pMessage.Binary(RpcWire.encode(WireMessage(WireKind.Hello, TEST_REQUEST))))
+            runCurrent()
+
+            val requestBody = RpcBodyCodec.encode(String.serializer(), "ok", 1024, budget)
+            val digest = payloadSha256(requestBody.bytes)
+            val invoke = WireMessage(
+                WireKind.Invoke, TEST_REQUEST, TEST_INCARNATION, procedure.name, procedure.version,
+                budgetMillis = 10_000, attempt = 1, body = requestBody,
+            )
+            val invokeFrame = RpcWire.encode(invoke)
+            invoke.release()
+            session.incoming.emit(P2pMessage.Binary(invokeFrame))
+            runCurrent()
+
+            val retainedBeforeReceipt = host.diagnostics.value.retainedPayloadBytes
+            assertTrue(retainedBeforeReceipt > 0L)
+            assertEquals(budget.retainedBytes.value, retainedBeforeReceipt)
+
+            val receiptBody = OwnedBytes.copy(digest, budget)
+            val receipt = WireMessage(
+                WireKind.Receipt, TEST_REQUEST, TEST_INCARNATION, procedure.name, procedure.version,
+                body = receiptBody,
+            )
+            val receiptFrame = RpcWire.encode(receipt)
+            receipt.release()
+            session.incoming.emit(P2pMessage.Binary(receiptFrame))
+            runCurrent()
+
+            // Even though SessionRpcLink's transient inbound lease (~600 B) exceeded the small reply body,
+            // diagnostics must converge immediately to 0 once the Receipt and its inbound lease finish.
+            assertEquals(0L, budget.retainedBytes.value)
+            assertEquals(0L, host.diagnostics.value.retainedPayloadBytes)
+        } finally {
+            host.close()
+        }
     }
 }

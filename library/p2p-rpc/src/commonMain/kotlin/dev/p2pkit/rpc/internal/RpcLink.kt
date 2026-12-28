@@ -112,6 +112,7 @@ internal class SessionRpcLink(
     private val budget: PayloadBudget,
     private val notificationBudget: PayloadBudget,
     private val clock: RpcClock,
+    private val onBudgetReleased: () -> Unit = {},
 ) : RpcLink {
     private val owner = SupervisorJob(parent.coroutineContext[Job])
     private val scope = CoroutineScope(parent.coroutineContext + owner)
@@ -168,7 +169,10 @@ internal class SessionRpcLink(
                     try {
                         val message = RpcWire.decode(raw.bytes, budget)
                         try { onMessage(message) } finally { message.release() }
-                    } finally { lease.release() }
+                    } finally {
+                        lease.release()
+                        onBudgetReleased()
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -239,6 +243,7 @@ internal class SessionRpcLink(
                             // Also owns the dequeued-but-unstarted item when authorization denies,
                             // throws or is cancelled. A callback Error propagates with no lost lease.
                             item.finish(success)
+                            onBudgetReleased()
                         }
                     }
                     if (failureState.value != null) break
@@ -322,6 +327,7 @@ internal class SessionRpcLink(
             priorityBytes = 0
             notificationBytes = 0
         }
+        onBudgetReleased()
         // Repeated failures reobserve core's retained native cleanup and original deadline.
         try { session.close() } finally { scope.cancel() }
     }
