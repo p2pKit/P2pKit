@@ -18,21 +18,26 @@ enabled for consumer verification). See the
 comments, post-Maven application delivery and partial-failure boundaries.
 
 The current source version and latest completed publication is
-[`0.9.0`](../releases/0.9.0.md) under `io.github.p2pkit`, source
-`896a82e847344da01fb6d5e11ef16d5d0a1f95ff`. Protected Maven
-[51985974098/1](https://github.com/p2pKit/P2pKit/actions/runs/51985974098)
+[`0.9.1`](../releases/0.9.1.md) under `io.github.p2pkit`, source
+`1b3d9918815c8b7904ce909faf7b14802b70af12`. Protected Maven
+[52242075258/1](https://github.com/p2pKit/P2pKit/actions/runs/52242075258)
 ran on `ubuntu-24.04` via DarwinKit `v1.2.5` (zero `macos-*` runners) and
 passed signed-original validation (121 originals across 21 coordinates,
-88-component publication-build SBOM), uploaded deployment
-`e670c899-6efb-439e-ae55-7dad1a9383df` (`PUBLISHED`), and passed 242-file
-remote byte verification plus complete isolated live consumer builds directly
-against Maven Central. Separately approved
-[sample delivery 51989346150/1](https://github.com/p2pKit/P2pKit/actions/runs/51989346150)
-published `samples-v0.9.0` (`403,580,525` anonymously verified bytes across
+CycloneDX 1.6 SBOM), uploaded deployment
+`0d8448e2-d451-4a3f-becc-3efe93efc311` (`PUBLISHED`), and passed remote byte
+verification plus complete isolated live consumer builds directly against Maven
+Central. Separately approved
+[sample delivery 52246750392/1](https://github.com/p2pKit/P2pKit/actions/runs/52246750392)
+published `samples-v0.9.1` (`403,695,113` anonymously verified bytes across
 seven assets); installed phone tests remain bound to their existing lab
 products.
 
-Historical [`0.8.0-rc16`](../releases/0.8.0-rc16.md) under `io.github.p2pkit`
+Historical [`0.9.0`](../releases/0.9.0.md) under `io.github.p2pkit` (source
+`896a82e847344da01fb6d5e11ef16d5d0a1f95ff`, publisher
+[51985974098/1](https://github.com/p2pKit/P2pKit/actions/runs/51985974098),
+deployment `e670c899-6efb-439e-ae55-7dad1a9383df`, sample delivery
+[51989346150/1](https://github.com/p2pKit/P2pKit/actions/runs/51989346150)) and
+[`0.8.0-rc16`](../releases/0.8.0-rc16.md) under `io.github.p2pkit`
 (source `6c2f5ffa1a5e5e4b4d9d7fd310419564df4af910`, publisher
 [50059030158/1](https://github.com/p2pKit/P2pKit/actions/runs/50059030158),
 deployment `8116bd3e-6fca-4182-9fbb-63e4614ada1a`, live consumers
@@ -172,16 +177,17 @@ review its version-to-fixture mapping in `scripts/check-published-consumers.sh`.
 The retained 0.7 RC2/RC3 contracts use upstream JmDNS without RPC under
 `io.github.apdelrahman1911`; `0.8.0-rc2` through `0.8.0-rc15` use the qualified
 embedded-LAN/RPC contract under `io.github.apdelrahman1911`; `0.8.0-rc16` uses
-`io.github.p2pkit` with embedded JmDNS `3.6.3-p2pkit.410.8`; and `0.9.0` uses
-`io.github.p2pkit` with embedded JmDNS `3.6.3-p2pkit.410.9`.
+`io.github.p2pkit` with embedded JmDNS `3.6.3-p2pkit.410.8`; and `0.9.0` /
+`0.9.1` use `io.github.p2pkit` with embedded JmDNS `3.6.3-p2pkit.410.9`.
 Unknown versions fail rather than silently selecting a historical graph. This
 mapping does not change the ordinary exact-source complete consumer gate used
 during publication.
 
 After publication, retain the deployment ID, bundle SHA-256, file counts,
 workflow URL, source/tag SHA, and remote byte/consumer verification in a release
-record. See [`0.9.0`](../releases/0.9.0.md) for the latest completed library
-publication, and the [`0.8.0-rc16`](../releases/0.8.0-rc16.md),
+record. See [`0.9.1`](../releases/0.9.1.md) for the latest completed library
+publication, and the [`0.9.0`](../releases/0.9.0.md),
+[`0.8.0-rc16`](../releases/0.8.0-rc16.md),
 [rc15](../releases/0.8.0-rc15.md),
 [rc13](../releases/0.8.0-rc13.md), [rc8](../releases/0.8.0-rc8.md),
 [rc7](../releases/0.8.0-rc7.md), [rc6](../releases/0.8.0-rc6.md), and

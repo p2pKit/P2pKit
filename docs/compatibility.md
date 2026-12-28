@@ -32,8 +32,8 @@ make documented breaking changes before `1.0.0` in a new version.
 | `0.7.0-rc2`–`0.7.0-rc3` (immutable) | `io.github.apdelrahman1911` | Kotlin `2.4.10`, JVM 17, Android API 24+, iOS 14.0+ | Sequential preface + Noise XX, no periodic `Rekey()`, no RPC module |
 | `0.8.0-rc2`–`0.8.0-rc15` (immutable) | `io.github.apdelrahman1911` | Kotlin `2.4.10` (rc2) / `2.4.20` (rc3–rc15), JVM 17, Android API 24+ (NDK `29.0.14206865` from rc4), iOS 14.0+ | Sequential preface + Noise XX, no periodic `Rekey()`, includes `p2p-rpc` |
 | `0.8.0-rc16` (immutable) | `io.github.p2pkit` | Kotlin `2.4.20`, JVM 17, Android API 24+ (NDK `29.0.14206865`), iOS 14.0+ | Sequential preface + Noise XX, no periodic `Rekey()`, includes `p2p-rpc` |
-| `0.9.0` (latest published) | `io.github.p2pkit` | Kotlin `2.4.20`, JVM 17, Android API 24+ (NDK `29.0.14206865`), iOS 14.0+ | **Requires `0.9.x` on both endpoints**: pipelined `-1 RTT` handshake + unconditional 65,536-record periodic Noise `Rekey()`; additive Kotlin/Swift public API |
-| `0.9.1` (current source, unreleased) | `io.github.p2pkit` | Kotlin `2.4.20`, JVM 17, Android API 24+ (NDK `29.0.14206865`), iOS 14.0+ | Wire-compatible with `0.9.0`; fixes real macOS `OrganizationLan` selection + `developer-id-v1` native admission (`#666`) and adds `RpcTransportFailureCode` / `P2pLogger` diagnostics (`#667`) |
+| `0.9.0` (immutable) | `io.github.p2pkit` | Kotlin `2.4.20`, JVM 17, Android API 24+ (NDK `29.0.14206865`), iOS 14.0+ | **Requires `0.9.x` on both endpoints**: pipelined `-1 RTT` handshake + unconditional 65,536-record periodic Noise `Rekey()`; additive Kotlin/Swift public API |
+| `0.9.1` (latest published) | `io.github.p2pkit` | Kotlin `2.4.20`, JVM 17, Android API 24+ (NDK `29.0.14206865`), iOS 14.0+ | Wire-compatible with `0.9.0`; fixes real macOS `OrganizationLan` selection + `developer-id-v1` native admission (`#666`), adds `RpcTransportFailureCode` / `P2pLogger` diagnostics (`#667`), and publishes live `retainedPayloadBytes` immediately on `Receipt` (`#669`) |
 
 Supported build targets for the maintained `0.8.0-rc16` / `0.9.0` line remain
 Android API 24+, JVM 17, and iOS/iPadOS 14+ through `iosArm64`,
