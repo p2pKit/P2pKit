@@ -9,6 +9,7 @@ import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
@@ -56,6 +57,7 @@ internal open class SocketRawConnection(
     private val beforeSocketRead: (suspend () -> Unit)? = null,
     private val afterSocketClosed: (() -> Unit)? = null,
     private val nanoTime: () -> Long = System::nanoTime,
+    private val logSlowPath: ((String) -> Unit)? = null,
 ) : OutboundRouteConnection {
 
     private val _state = MutableStateFlow(ConnectionState.Connected)
@@ -74,6 +76,7 @@ internal open class SocketRawConnection(
     private val closeFinished = CountDownLatch(1)
     @Volatile private var closeFailure: Throwable? = null
     @Volatile private var pathWatch: SocketPathWatch? = null
+    private val lastSlowPathLogNanos = AtomicLong(Long.MIN_VALUE)
 
     /**
      * CAS gate so the socket fd is released exactly once no matter which path
@@ -161,12 +164,18 @@ internal open class SocketRawConnection(
             try {
                 try {
                     withContext(if (asynchronous == null) writeDispatcher else SocketIoWorkers.write) {
-                        requireAllowedPath()
                         logFrame("write", label, bytes.size)
+                        val writeStartNanos = if (logSlowPath != null) nanoTime() else 0L
                         if (asynchronous != null) asynchronous.write(bytes) else {
                             val out = socket.getOutputStream()
                             out.write(bytes)
                             out.flush()
+                        }
+                        if (logSlowPath != null) {
+                            val elapsedMillis = (nanoTime() - writeStartNanos) / NANOS_PER_MILLISECOND
+                            if (elapsedMillis >= SLOW_PATH_THRESHOLD_MILLIS) {
+                                maybeLogSlowPath("slow socket-write elapsed=${elapsedMillis}ms bytes=${bytes.size}")
+                            }
                         }
                     }
                 } catch (cancelled: CancellationException) {
@@ -365,16 +374,42 @@ internal open class SocketRawConnection(
     }
 
     private fun requireAllowedPath() {
-        if (pathAllowed != null && !runCatching(pathAllowed).getOrDefault(false)) {
+        val watch = pathWatch
+        val predicate = pathAllowed
+        if (watch == null && predicate == null) return
+        val startNanos = if (logSlowPath != null) nanoTime() else 0L
+        val watchAllowed = watch == null || runCatching(watch::isAllowed).getOrDefault(false)
+        val predicateAllowed = !watchAllowed || predicate == null || runCatching(predicate).getOrDefault(false)
+        if (logSlowPath != null) {
+            val elapsedMillis = (nanoTime() - startNanos) / NANOS_PER_MILLISECOND
+            if (elapsedMillis >= SLOW_PATH_THRESHOLD_MILLIS) {
+                maybeLogSlowPath("slow path-check elapsed=${elapsedMillis}ms")
+            }
+        }
+        if (!watchAllowed || !predicateAllowed) {
             closeSocketOnce()
             _state.value = ConnectionState.Closed
             throw IOException("Organization LAN path is unavailable or prohibited")
         }
     }
 
+    private fun maybeLogSlowPath(message: String) {
+        val sink = logSlowPath ?: return
+        val now = nanoTime()
+        val previous = lastSlowPathLogNanos.get()
+        if (previous == Long.MIN_VALUE || (now - previous) >= SLOW_LOG_THROTTLE_NANOS) {
+            if (lastSlowPathLogNanos.compareAndSet(previous, now)) {
+                runCatching { sink.invoke(message) }
+            }
+        }
+    }
+
     private companion object {
         // Fits an entire coalesced 5-record 64 KiB FILE_DATA frame (~65.7 KiB) in one read syscall.
         const val BUFFER_SIZE = 72 * 1024
+        const val NANOS_PER_MILLISECOND = 1_000_000L
+        const val SLOW_PATH_THRESHOLD_MILLIS = 100L
+        const val SLOW_LOG_THROTTLE_NANOS = 5_000L * NANOS_PER_MILLISECOND
 
         /** [write] outcome markers raced between the writer and its watchdog. */
         const val WRITE_INFLIGHT = 0

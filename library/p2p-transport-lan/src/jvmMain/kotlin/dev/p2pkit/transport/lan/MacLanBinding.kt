@@ -48,6 +48,10 @@ internal class MacLanBinding(
         }
     }
 
+    /** O(1) hot-path check paired with the transport's shared [SocketPathWatchdog]. */
+    fun isActiveAndHealthy(): Boolean =
+        synchronized(ownershipGate) { active } && synchronized(cleanupFailures) { cleanupFailures.isEmpty() }
+
     private fun target(snapshot: JvmLanSocketSnapshot): Pair<JvmLanBindTarget, Int>? {
         val selected = snapshot.interfaces.singleOrNull { it.name == policy.interfaceName } ?: return null
         if (!selected.isUp || selected.isLoopback || selected.isVirtual || selected.isPointToPoint ||

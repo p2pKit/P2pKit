@@ -27,6 +27,8 @@ internal class AndroidRawConnection(
     pathAllowed: (() -> Boolean)? = null,
     outboundRoute: OutboundRoute? = null,
     watchPath: ((() -> Unit) -> SocketPathWatch)? = null,
+    nanoTime: () -> Long = System::nanoTime,
+    logSlowPath: ((String) -> Unit)? = null,
 ) : SocketRawConnection(
     socket = socket,
     writeTimeoutMillis = writeTimeoutMillis,
@@ -43,6 +45,8 @@ internal class AndroidRawConnection(
             Log.frame(TAG, "$label $direction ${byteCount}B")
         }
     },
+    nanoTime = nanoTime,
+    logSlowPath = logSlowPath,
 ) {
     private companion object {
         const val TAG = "P2pKitLanConn"

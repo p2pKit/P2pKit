@@ -16,6 +16,7 @@ import java.net.Socket
 import java.net.SocketAddress
 import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -40,11 +41,18 @@ internal class JvmLanDataTransport(
     // Retained directly on JvmLanDataTransport because JvmLanAcceptLoopResilienceTest reflects it.
     private val serverSocket = AtomicReference<ServerSocket?>(null)
     private val io = JvmLanIo(policy != null)
-    private val pathWatchdogScope = policy?.let { CoroutineScope(SupervisorJob() + io.setup) }
+    private val lastSlowDiagNanos = AtomicLong(Long.MIN_VALUE)
+    private val pathWatchdogScope = policy?.let { CoroutineScope(SupervisorJob() + io.watchdog) }
     private val pathWatchdog = pathWatchdogScope?.let { scope ->
-        SocketPathWatchdog(scope) {
-            if (macBinding == null) readJvmLanSocketSnapshot() else macBinding.pathSnapshot()
-        }
+        SocketPathWatchdog(
+            scope = scope,
+            readSnapshot = {
+                if (macBinding == null) readJvmLanSocketSnapshot() else macBinding.pathSnapshot()
+            },
+            onSlowSnapshot = { elapsedMillis ->
+                emitSlowPathDiagnostic("slow path-watchdog snapshot elapsed=${elapsedMillis}ms")
+            },
+        )
     }
 
     private data class RouteContext(
@@ -215,7 +223,11 @@ internal class JvmLanDataTransport(
         }
 
         override fun validateDialedSocket(socket: Socket, session: Unit) {
-            if (policy != null && !allowsSocket(policy, socket)) {
+            if (policy == null) return
+            val startNanos = System.nanoTime()
+            val allowed = allowsSocket(policy, socket)
+            maybeLogSlowTransportStep("validate-dial", startNanos)
+            if (!allowed) {
                 throw P2pError.ConnectionFailed("Organization LAN path validation failed")
             }
         }
@@ -273,12 +285,26 @@ internal class JvmLanDataTransport(
 
         override fun captureAcceptContext(serverSocket: ServerSocket) = Unit
 
-        override fun isAcceptedSocketAllowed(socket: Socket, acceptContext: Unit): Boolean =
-            if (macBinding == null) isSelectedLanAddress(socket.localAddress, socket.inetAddress)
-            else macBinding.allows(socket)
+        override fun isAcceptedSocketAllowed(socket: Socket, acceptContext: Unit): Boolean {
+            val startNanos = System.nanoTime()
+            val allowed = if (policy != null) {
+                allowsSocket(policy, socket)
+            } else {
+                isSelectedLanAddress(socket.localAddress, socket.inetAddress)
+            }
+            maybeLogSlowTransportStep("accept-check", startNanos)
+            return allowed
+        }
 
-        override fun wrapAcceptedSocket(socket: Socket, acceptContext: Unit): RawConnection =
-            wrapSocket(socket)
+        override fun wrapAcceptedSocket(socket: Socket, acceptContext: Unit): RawConnection? {
+            if (policy != null) {
+                val startNanos = System.nanoTime()
+                val allowed = allowsSocket(policy, socket)
+                maybeLogSlowTransportStep("accept-claim-check", startNanos)
+                if (!allowed) return null
+            }
+            return wrapSocket(socket)
+        }
 
         override fun beforeStopCleanup() {
             macBinding?.seal() // Before any snapshot/close: no new native candidates may enter this epoch.
@@ -347,6 +373,26 @@ internal class JvmLanDataTransport(
         return null to selection.failureCode
     }
 
+    private fun maybeLogSlowTransportStep(stage: String, startNanos: Long) {
+        val now = System.nanoTime()
+        val elapsedMillis = (now - startNanos) / NANOS_PER_MILLISECOND
+        if (elapsedMillis < SLOW_PATH_THRESHOLD_MILLIS) return
+        val previous = lastSlowDiagNanos.get()
+        if (previous == Long.MIN_VALUE || (now - previous) >= SLOW_LOG_THROTTLE_NANOS) {
+            if (lastSlowDiagNanos.compareAndSet(previous, now)) {
+                emitSlowPathDiagnostic("slow $stage elapsed=${elapsedMillis}ms")
+            }
+        }
+    }
+
+    private fun emitSlowPathDiagnostic(message: String) {
+        val safeMessage = sanitizeLanDiagnostic(message)
+        JvmLanDiag.log("slow-path", safeMessage)
+        if (logger !== P2pLogger.NoOp) {
+            runCatching { logger.warn("[lan/slow-path] $safeMessage") }
+        }
+    }
+
     private fun allowsSocket(selected: OrganizationLan, socket: Socket): Boolean =
         if (macBinding == null) selected.allowsJvmSocket(socket) else macBinding.allows(socket)
 
@@ -364,8 +410,18 @@ internal class JvmLanDataTransport(
                 }
             }
         }
+        // Admission just validated this socket against a fresh OS snapshot. Per-frame hot-path
+        // I/O checks use the shared SocketPathWatchdog's O(1) atomic liveness + staleness guard
+        // (and MacLanBinding's O(1) active check when present) instead of enumerating OS adapters.
+        val hotPathPredicate: (() -> Boolean)? = if (policy != null && macBinding != null) {
+            { macBinding.isActiveAndHealthy() }
+        } else {
+            null
+        }
         return JvmRawConnection(
-            socket, io = io, pathAllowed = policy?.let { selected -> { allowsSocket(selected, socket) } },
+            socket,
+            io = io,
+            pathAllowed = hotPathPredicate,
             outboundRoute = route,
             readPause = readPause,
             watchPath = pathWatchdog?.let { monitor -> { rejected ->
@@ -374,6 +430,7 @@ internal class JvmLanDataTransport(
                     else macBinding.allows(socket, snapshot)
                 }, rejected)
             } },
+            logSlowPath = ::emitSlowPathDiagnostic,
         )
     }
 
@@ -381,4 +438,10 @@ internal class JvmLanDataTransport(
         actual: InetAddress,
         remote: InetAddress
     ): Boolean = isSelectedLanAddress(actual, remote)
+
+    private companion object {
+        const val NANOS_PER_MILLISECOND = 1_000_000L
+        const val SLOW_PATH_THRESHOLD_MILLIS = 100L
+        const val SLOW_LOG_THROTTLE_NANOS = 5_000L * NANOS_PER_MILLISECOND
+    }
 }

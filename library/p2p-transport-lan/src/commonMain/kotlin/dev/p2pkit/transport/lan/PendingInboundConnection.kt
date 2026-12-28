@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 /** Native socket/lease ownership before a raw connection is handed to the collector. */
 internal class PendingInboundConnection(
     private val lease: SourceAdmissionLease,
-    private val create: () -> RawConnection,
+    private val create: () -> RawConnection?,
     private val closeSocket: () -> Unit
 ) {
     private val pending = MutableStateFlow(true)
@@ -19,7 +19,13 @@ internal class PendingInboundConnection(
     fun claim(): RawConnection? {
         if (!pending.compareAndSet(expect = true, update = false)) return null
         return try {
-            AdmissionControlledRawConnection(create(), lease)
+            val raw = create()
+            if (raw == null) {
+                release()
+                null
+            } else {
+                AdmissionControlledRawConnection(raw, lease)
+            }
         } catch (failure: Throwable) {
             try {
                 release()

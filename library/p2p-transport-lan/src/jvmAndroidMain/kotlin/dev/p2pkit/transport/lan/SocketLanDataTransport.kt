@@ -102,7 +102,7 @@ internal interface SocketLanPlatformHooks<BindCtx, DialSession, DialCandidateCtx
     // Inbound accept
     fun captureAcceptContext(serverSocket: ServerSocket): AcceptCtx
     fun isAcceptedSocketAllowed(socket: Socket, acceptContext: AcceptCtx): Boolean
-    fun wrapAcceptedSocket(socket: Socket, acceptContext: AcceptCtx): RawConnection
+    fun wrapAcceptedSocket(socket: Socket, acceptContext: AcceptCtx): RawConnection?
 
     // Teardown
     fun beforeStopCleanup() = Unit

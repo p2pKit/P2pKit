@@ -17,6 +17,7 @@ import java.net.Socket
 import java.net.SocketAddress
 import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -43,11 +44,16 @@ internal class AndroidLanDataTransport(
 ) : DataTransport, HasLocalTcpEndpoint {
 
     private val io = AndroidLanIo(policy != null)
-    private val pathWatchdogScope = policy?.let { CoroutineScope(SupervisorJob() + io.setup) }
+    private val lastSlowDiagNanos = AtomicLong(Long.MIN_VALUE)
+    private val pathWatchdogScope = policy?.let { CoroutineScope(SupervisorJob() + io.watchdog) }
     private val pathWatchdog = pathWatchdogScope?.let { scope ->
-        SocketPathWatchdog(scope) {
-            readAndroidSocketPathSnapshot(networkState)
-        }
+        SocketPathWatchdog(
+            scope = scope,
+            readSnapshot = { readAndroidSocketPathSnapshot(networkState) },
+            onSlowSnapshot = { elapsedMillis ->
+                emitSlowPathDiagnostic("slow path-watchdog snapshot elapsed=${elapsedMillis}ms")
+            },
+        )
     }
 
     private data class RouteContext(
@@ -259,9 +265,11 @@ internal class AndroidLanDataTransport(
         }
 
         override fun validateDialedSocket(socket: Socket, session: AndroidLanDialRoute?) {
-            if (policy != null &&
-                !policy.allowsAndroidSocket(socket, networkState?.selectedRoute(), session?.network)
-            ) {
+            if (policy == null) return
+            val startNanos = System.nanoTime()
+            val allowed = policy.allowsAndroidSocket(socket, networkState?.selectedRoute(), session?.network)
+            maybeLogSlowTransportStep("validate-dial", startNanos)
+            if (!allowed) {
                 throw P2pError.ConnectionFailed("Organization LAN path validation failed")
             }
         }
@@ -287,7 +295,7 @@ internal class AndroidLanDataTransport(
             session: AndroidLanDialRoute?,
             candidateContext: Unit,
             route: OutboundRoute?
-        ): RawConnection = wrapSocket(socket, session?.network, route)
+        ): RawConnection = wrapSocket(socket, session?.network, route, admittedRevision = session?.revision)
 
         override fun isRouteContextCurrent(context: RouteContext?): Boolean =
             context == null || networkState?.routeRevision == context.revision
@@ -322,16 +330,31 @@ internal class AndroidLanDataTransport(
             socket: Socket,
             context: RouteContext?,
             route: OutboundRoute
-        ): RawConnection = wrapSocket(socket, context?.network, route)
+        ): RawConnection = wrapSocket(socket, context?.network, route, admittedRevision = context?.revision)
 
         override fun captureAcceptContext(serverSocket: ServerSocket): Network? =
             (serverSocket as? AndroidNetworkServerSocket)?.boundNetwork
 
-        override fun isAcceptedSocketAllowed(socket: Socket, acceptContext: Network?): Boolean =
-            isSelectedLanAddress(socket.localAddress, socket.inetAddress, acceptContext)
+        override fun isAcceptedSocketAllowed(socket: Socket, acceptContext: Network?): Boolean {
+            val startNanos = System.nanoTime()
+            val allowed = if (policy != null) {
+                policy.allowsAndroidSocket(socket, networkState?.selectedRoute(), acceptContext)
+            } else {
+                isSelectedLanAddress(socket.localAddress, socket.inetAddress, acceptContext)
+            }
+            maybeLogSlowTransportStep("accept-check", startNanos)
+            return allowed
+        }
 
-        override fun wrapAcceptedSocket(socket: Socket, acceptContext: Network?): RawConnection =
-            wrapSocket(socket, acceptContext)
+        override fun wrapAcceptedSocket(socket: Socket, acceptContext: Network?): RawConnection? {
+            if (policy == null) return wrapSocket(socket, acceptContext)
+            val startNanos = System.nanoTime()
+            val route = networkState?.selectedRoute()
+            val allowed = policy.allowsAndroidSocket(socket, route, acceptContext)
+            maybeLogSlowTransportStep("accept-claim-check", startNanos)
+            if (!allowed) return null
+            return wrapSocket(socket, acceptContext, admittedRevision = route?.revision)
+        }
 
         override fun afterCloseFinally() {
             pathWatchdogScope?.cancel()
@@ -364,10 +387,31 @@ internal class AndroidLanDataTransport(
         return route.localAddresses.any { it.address.lanNumericAddress() == actualKey }
     }
 
+    private fun maybeLogSlowTransportStep(stage: String, startNanos: Long) {
+        val now = System.nanoTime()
+        val elapsedMillis = (now - startNanos) / NANOS_PER_MILLISECOND
+        if (elapsedMillis < SLOW_PATH_THRESHOLD_MILLIS) return
+        val previous = lastSlowDiagNanos.get()
+        if (previous == Long.MIN_VALUE || (now - previous) >= SLOW_LOG_THROTTLE_NANOS) {
+            if (lastSlowDiagNanos.compareAndSet(previous, now)) {
+                emitSlowPathDiagnostic("slow $stage elapsed=${elapsedMillis}ms")
+            }
+        }
+    }
+
+    private fun emitSlowPathDiagnostic(message: String) {
+        val safeMessage = sanitizeLanDiagnostic(message)
+        runCatching { Log.w(TAG, safeMessage) }
+        if (logger !== P2pLogger.NoOp) {
+            runCatching { logger.warn("[lan/slow-path] $safeMessage") }
+        }
+    }
+
     private fun wrapSocket(
         socket: Socket,
         boundNetwork: Network? = null,
-        route: OutboundRoute? = null
+        route: OutboundRoute? = null,
+        admittedRevision: Long? = networkState?.routeRevision,
     ): AndroidRawConnection {
         if (socket.channel != null) {
             runCatching { socket.keepAlive = true }
@@ -380,10 +424,26 @@ internal class AndroidLanDataTransport(
                 }
             }
         }
+        // Admission just validated this socket against networkState. Hot-path read()/write()
+        // checks combine SocketPathWatchdog's O(1) atomic liveness + staleness guard with an
+        // O(1) route-revision and bound-network check instead of enumerating NetworkInterfaces.
+        val expectedRevision = admittedRevision
+        val hotPathPredicate: (() -> Boolean)? = if (policy != null && networkState != null) {
+            {
+                val observed = networkState.observedRoute
+                expectedRevision != null &&
+                    networkState.routeRevision == expectedRevision &&
+                    observed?.network != null &&
+                    (boundNetwork == null || observed.network == boundNetwork)
+            }
+        } else {
+            null
+        }
         return AndroidRawConnection(
-            socket, io = io, pathAllowed = policy?.let { selected ->
-                { selected.allowsAndroidSocket(socket, networkState?.selectedRoute(), boundNetwork) }
-            }, outboundRoute = route,
+            socket,
+            io = io,
+            pathAllowed = hotPathPredicate,
+            outboundRoute = route,
             watchPath = pathWatchdog?.let { monitor -> { rejected ->
                 monitor.register({ snapshot ->
                     checkNotNull(policy).allowsAndroidSocket(socket, snapshot.route, boundNetwork) { remote ->
@@ -392,6 +452,7 @@ internal class AndroidLanDataTransport(
                     }
                 }, rejected)
             } },
+            logSlowPath = ::emitSlowPathDiagnostic,
         )
     }
 
@@ -402,5 +463,8 @@ internal class AndroidLanDataTransport(
 
     private companion object {
         const val TAG = "P2pKitLanData"
+        const val NANOS_PER_MILLISECOND = 1_000_000L
+        const val SLOW_PATH_THRESHOLD_MILLIS = 100L
+        const val SLOW_LOG_THROTTLE_NANOS = 5_000L * NANOS_PER_MILLISECOND
     }
 }

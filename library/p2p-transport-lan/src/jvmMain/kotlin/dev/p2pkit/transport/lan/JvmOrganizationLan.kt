@@ -14,6 +14,8 @@ internal class JvmLanIo(restricted: Boolean) {
     val read: CoroutineDispatcher = if (restricted) readers else Dispatchers.IO
     val write: CoroutineDispatcher = if (restricted) writers else Dispatchers.IO
     val setup: CoroutineDispatcher = if (restricted) setups else Dispatchers.IO
+    // Dedicated path-watchdog lane isolated from blocking socket.connect() calls on [setup].
+    val watchdog: CoroutineDispatcher = if (restricted) watchdogs else Dispatchers.IO
     // Accept remains one bounded blocking operation per listening transport (DialOnly creates none).
     val accept: CoroutineDispatcher = if (restricted) Dispatchers.IO.limitedParallelism(1) else Dispatchers.IO
 
@@ -23,6 +25,7 @@ internal class JvmLanIo(restricted: Boolean) {
         val readers = Dispatchers.IO.limitedParallelism(16)
         val writers = Dispatchers.IO.limitedParallelism(16)
         val setups = Dispatchers.IO.limitedParallelism(16)
+        val watchdogs = Dispatchers.IO.limitedParallelism(2)
     }
 }
 
@@ -152,12 +155,28 @@ private fun readStrictJvmLanInterfaces(): List<JvmLanInterfaceSnapshot>? = runCa
 
 private fun strictJvmLanInterfaces(networks: List<NetworkInterface>): List<JvmLanInterfaceSnapshot> =
     networks.map { network ->
-        JvmLanInterfaceSnapshot(
-            network.name, network.isUp, network.isLoopback, network.isPointToPoint, network.isVirtual,
-            network.supportsMulticast(), network.interfaceAddresses.map { address ->
-                LanInterfaceAddress(checkNotNull(address.address), address.networkPrefixLength.toInt())
-            }
-        )
+        val up = network.isUp
+        if (!up) {
+            // DOWN adapters cannot compete and fail SelectedInterfaceUnsafeOrDown if selected.
+            // Skipping redundant per-adapter Win32 IP Helper queries cuts Windows JDK 17 snapshot
+            // latency dramatically while unfilteredJvmLanAddresses() still inspects every adapter.
+            JvmLanInterfaceSnapshot(
+                name = network.name,
+                isUp = false,
+                isLoopback = false,
+                isPointToPoint = false,
+                isVirtual = false,
+                supportsMulticast = false,
+                addresses = emptyList(),
+            )
+        } else {
+            JvmLanInterfaceSnapshot(
+                network.name, true, network.isLoopback, network.isPointToPoint, network.isVirtual,
+                network.supportsMulticast(), network.interfaceAddresses.map { address ->
+                    LanInterfaceAddress(checkNotNull(address.address), address.networkPrefixLength.toInt())
+                }
+            )
+        }
     }
 
 /** One fresh OS enumeration. Never cached for admission or I/O; an idle watchdog may inspect a cohort. */

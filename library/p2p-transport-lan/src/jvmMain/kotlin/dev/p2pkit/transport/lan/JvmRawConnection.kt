@@ -27,6 +27,8 @@ internal class JvmRawConnection(
     outboundRoute: OutboundRoute? = null,
     watchPath: ((() -> Unit) -> SocketPathWatch)? = null,
     readPause: JvmLanReadPause? = null,
+    nanoTime: () -> Long = System::nanoTime,
+    logSlowPath: ((String) -> Unit)? = null,
 ) : SocketRawConnection(
     socket = socket,
     writeTimeoutMillis = writeTimeoutMillis,
@@ -45,6 +47,8 @@ internal class JvmRawConnection(
     },
     beforeSocketRead = readPause?.let { pause -> { pause.beforeSocketRead() } },
     afterSocketClosed = { (socket as? JvmSocketCleanupEvidence)?.requireReleased() },
+    nanoTime = nanoTime,
+    logSlowPath = logSlowPath,
 ) {
     private companion object {
         /**
